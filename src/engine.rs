@@ -206,7 +206,6 @@ impl Drop for TaskScope {
     }
 }
 
-pub use crate::resolve::picker::Lookup;
 use crate::resolve::picker::{Ask, Origin, PerlPick, Pick, Picker};
 
 /// One thing to install: a module (or a path, URL, git repository or PAUSE path, as on
@@ -386,9 +385,6 @@ pub struct Engine {
     pub opts: Options,
     pub perl: Perl,
     checker: ModuleChecker,
-    /// --target-perl's perl, as `$]`: requirements on perl are checked against it,
-    /// and its core list is the one the Picker counts core by
-    target_perl: Option<String>,
     /// which release each requirement is served by: the sources, in order, the cooldown
     /// and the perl ceiling; and the list core is counted by (docs/RESOLVER.md). Asked from
     /// the tasks' threads.
@@ -558,28 +554,14 @@ impl Engine {
     /// its builds, made from the same options (`Picker::from_options`). None: its own.
     pub(crate) fn with_picker(mut opts: Options, paths: Paths, picker: Option<Arc<Picker>>) -> Result<Engine> {
         let perl = match paths.perl {
-            Some(p) if opts.perl.is_none() => p,
-            _ => Perl::find(opts.perl.as_deref())?,
+            Some(p) => p,
+            None => Perl::find(None)?,
         };
         opts.store_install |= opts.final_lib.is_some();
         lib_paths_fit(&opts, &paths.home)?;
-        let target_core = match &opts.target_perl {
-            Some(t) => {
-                let c = crate::perl::CoreList::load_for(&perl, Some(t));
-                if !c.known {
-                    anyhow::bail!("Module::CoreList (of {}) does not have target perl {t}", perl.path.display());
-                }
-                opts.self_contained = true;
-                Some(c)
-            }
-            None => None,
-        };
         // cpanm's --verify checked archives against CHECKSUMS from the same mirror, which
         // can't catch a malicious mirror (and its CHECKSUMS signature check was CVE-2020-16154).
         // Accepted for compatibility; it checks nothing.
-        if opts.sudo && let Some(why) = crate::platform::unsupported("--sudo") {
-            anyhow::bail!("{why}: run bead from an elevated shell");
-        }
         if opts.verify {
             eprintln!("! --verify is ignored: CHECKSUMS come from the same mirror as the archives, so they can't detect a tampered mirror.");
             opts.verify = false;
@@ -618,7 +600,7 @@ impl Engine {
         // work directory and build.log, laid out like ~/.cpanm
         let home = paths.home.clone();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        prune_work_dirs(&home.join("work"), opts.auto_cleanup);
+        prune_work_dirs(&home.join("work"), 7);
         let base = new_work_dir(&home.join("work"), now)?;
         let log_path = base.join("build.log");
         let log = Logger::new(&log_path, opts.verbose)?;
@@ -630,11 +612,6 @@ impl Engine {
         let _ = crate::platform::symlink(&log_path, &final_log);
 
         let picker = picker.unwrap_or_else(|| Arc::new(Picker::from_options(&opts, paths.cache_dir.clone())));
-        let target_perl = target_core.map(|c| {
-            let v = c.perl_version.clone();
-            picker.set_core(c);
-            v
-        });
         let log = Arc::new(log);
         picker.set_logger(log.clone());
         let checker = ModuleChecker::spawn(&perl)?;
@@ -667,7 +644,6 @@ impl Engine {
             opts,
             perl,
             checker,
-            target_perl,
             http,
             log,
             base,
@@ -724,18 +700,14 @@ impl Engine {
         h.push_str(&format!("Perl: {}\n", self.perl.path.display()));
         let only = if o.mirror_only { " (mirror only)" } else { "" };
         h.push_str(&format!("Mirrors: {}{only}\n", o.mirrors.iter().map(|m| crate::log::strip_userinfo(m)).collect::<Vec<_>>().join(", ")));
-        let tests = match (o.notest, o.test_only) {
-            (_, true) => "run, nothing installed (--test-only)",
-            (true, _) => "skipped (--notest)",
-            _ => "run",
-        };
+        let tests = if o.notest { "skipped (--notest)" } else { "run" };
         h.push_str(&format!("Tests: {tests}\n"));
         let repo = |r: &Option<PathBuf>| r.as_ref().map(|r| r.display().to_string()).unwrap_or_default();
         let into = match (&o.final_lib, &self.local_lib) {
             (Some(l), _) => format!("{l}, from builds in {}", repo(&o.artifact_repo)),
             (None, _) if o.store_install => format!("the artifact repository {}", repo(&o.artifact_repo)),
             (None, Some(l)) => format!("{l}{}", if o.self_contained { " (self-contained)" } else { "" }),
-            (None, None) => format!("perl's site lib{}", if o.sudo { " (sudo)" } else { "" }),
+            (None, None) => "perl's site lib".to_string(),
         };
         h.push_str(&format!("Installing into: {into}\n"));
         h.push_str(&format!("Jobs: {}\n", o.jobs));
@@ -799,7 +771,7 @@ impl Engine {
 
     fn bootstrap_local_lib(&mut self) {
         let mut perl_lib = vec![self.perl.cfg("archlibexp").to_string(), self.perl.cfg("privlibexp").to_string()];
-        if self.opts.self_contained && !self.opts.exclude_vendor {
+        if self.opts.self_contained {
             perl_lib.insert(0, self.perl.cfg("vendorlibexp").to_string());
             perl_lib.insert(0, self.perl.cfg("vendorarch").to_string());
         }
@@ -819,7 +791,7 @@ impl Engine {
             let p = Path::new(p);
             p.is_dir() && std::fs::metadata(p).map(|m| !m.permissions().readonly()).unwrap_or(false) && access_w(p)
         };
-        if self.opts.sudo || (writable(self.perl.cfg("installsitelib")) && writable(self.perl.cfg("installsitebin"))) {
+        if writable(self.perl.cfg("installsitelib")) && writable(self.perl.cfg("installsitebin")) {
             return;
         }
         if std::env::var("PERL_MM_OPT").is_ok() && (std::env::var("MODULEBUILDRC").is_ok() || std::env::var("PERL_MB_OPT").is_ok()) {
@@ -1214,7 +1186,7 @@ impl Engine {
             // a git checkout's version can't be compared, so it's installed again
             KeepSatisfying::All => !self.picker.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.git.is_some()),
         };
-        if self.opts.skip_satisfied || (depth == 0 && keep) {
+        if depth == 0 && keep {
             let (ok, local) = self.check_module(module, version.unwrap_or("0"));
             if ok {
                 let installed = local.unwrap_or_default();
@@ -1466,7 +1438,7 @@ impl Engine {
             let dir = match dist.dir.clone() {
                 // a pure-Perl build of a directory of the user's: in a clean copy of it, as a
                 // compiled build there left blib/arch with its extension in it
-                Some(d) if self.opts.pure_perl && !d.starts_with(&self.base) && !self.deps_only(w.depth) => {
+                Some(d) if self.opts.pure_perl && !d.starts_with(&self.base) && !self.opts.scandeps => {
                     let copy = self.base.join(format!(".pure-perl-{}", sanitize(&d.to_string_lossy())));
                     match crate::store::clean_source_copy(&d, &copy) {
                         Ok(()) => Some(copy),
@@ -1936,12 +1908,6 @@ impl Engine {
         crate::resolve::GraphRec::from_builds(&self.artifacts(), &self.edges.lock().unwrap(), roots)
     }
 
-    /// The index a `snapshot` resolver (Lookup::Pins where it's listed) reads, without the
-    /// pins-first lookup set_local_index adds. Both are the same snapshot when both are set.
-    pub fn set_pins_index(&mut self, index: PackagesIndex, mirror: Option<String>) {
-        self.picker.set_pins_index(index, mirror);
-    }
-
     /// Count a module in perl's own lib as core only at `core`'s version: a project's core
     /// floor (`requires 'perl'`), the list its resolver goes by (`App::core`)
     pub fn set_core_floor(&mut self, core: crate::perl::CoreList) {
@@ -2323,23 +2289,6 @@ impl Engine {
             // only an archive that unpacked (and matched its lock) is kept for later runs
             self.cache_store(dist, &uri, &dest);
 
-            if let Some(save) = &self.opts.save_dists {
-                let path = match &dist.pathname {
-                    Some(p) => format!("{save}/authors/id/{p}"),
-                    None => format!("{save}/vendor/{name}"),
-                };
-                match crate::dist::contained(Path::new(save), Path::new(&path)) {
-                    Ok(_) => {
-                        job.chat(&format!("Copying {name} to {path}\n"));
-                        if let Some(parent) = Path::new(&path).parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        let _ = std::fs::copy(&dest, &path);
-                    }
-                    Err(e) => job.diag(&format!("Not saving {name}: {e}\n"), true),
-                }
-            }
-
             // dist name/version from the directory if we didn't know it (URL / file)
             if dist.distvname.is_empty() {
                 let d = crate::dist::DistnameInfo::new(&name);
@@ -2442,7 +2391,6 @@ impl Engine {
             Path::new(&file).is_file().then_some((d, file))
         });
         let Some((dir, file)) = hit else {
-            self.warn_removed_core(module);
             return CoreCount::Absent;
         };
         // a pure-Perl lib install: what's in the lib's arch directory is a compiled build's
@@ -2508,29 +2456,8 @@ impl Engine {
         !ok
     }
 
-    /// cpm's warning for a module that's core in --target-perl's perl but not in this one
-    fn warn_removed_core(&self, module: &str) {
-        static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-        let Some(core) = self.target_perl.as_ref().and_then(|_| self.picker.core()) else { return };
-        if !core.versions.contains_key(module) || self.checker.is_core(module) {
-            return;
-        }
-        if WARNED.lock().unwrap().get_or_insert_with(HashSet::new).insert(module.to_string()) {
-            eprintln!("WARN {module} used to be core in {}, but not in {}, so will be installed", normal_version(&core.perl_version), normal_version(&self.perl.version));
-        }
-    }
-
     fn check_perl_version(&self, want: &str) -> bool {
-        satisfy_version(self.perl_version(), want)
-    }
-
-    /// The perl version requirements are checked against: --target-perl's, or this perl's
-    pub fn requirement_perl_version(&self) -> &str {
-        self.perl_version()
-    }
-
-    fn perl_version(&self) -> &str {
-        self.target_perl.as_ref().unwrap_or(&self.perl.version)
+        satisfy_version(&self.perl.version, want)
     }
 
     /// CPAN::Meta::Check::check_requirements over the requires-type deps, once they're
@@ -2544,8 +2471,8 @@ impl Engine {
         let mut fail = vec![];
         for (module, want) in &reqs.map {
             if module == "perl" {
-                if !satisfy_version(self.perl_version(), want) {
-                    fail.push(format!("Your Perl ({}) is not in the range '{}'", self.perl_version(), want));
+                if !satisfy_version(&self.perl.version, want) {
+                    fail.push(format!("Your Perl ({}) is not in the range '{}'", self.perl.version, want));
                 }
                 continue;
             }
@@ -2585,7 +2512,7 @@ impl Engine {
             }
             if dep.module == "perl" {
                 if dep.is_requirement() && !self.check_perl_version(&dep.version) {
-                    job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl_version()), false);
+                    job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl.version), false);
                     fail.push("perl".to_string());
                     self.perl_needed.lock().unwrap().insert(target.to_string(), dep.version.clone());
                 }
@@ -2765,10 +2692,6 @@ impl Engine {
         }
     }
 
-    fn deps_only(&self, depth: usize) -> bool {
-        (self.opts.installdeps && depth == 0) || self.opts.scandeps
-    }
-
     /// The dist is unpacked (cpanm's build_stuff). The requirements a static META declares
     /// (`dynamic_config: 0`, so they're exactly what MYMETA will say) start at once: they
     /// configure and build while this dist does, and a long build deep in the tree
@@ -2783,7 +2706,7 @@ impl Engine {
             && self.opts.notest
             && self.opts.jobs > 1
             && self.opts.cmd == Cmd::Install
-            && !(self.opts.scandeps || self.opts.installdeps || self.opts.test_only || self.deps_only(depth))
+            && !self.opts.scandeps
             && !self.opts.settings.disabled("static-early");
         let meta = if early { Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
         // one its requirements can't be merged for goes the usual way, which fails it once
@@ -2834,9 +2757,9 @@ impl Engine {
 
         let features = self.features_for(&meta, depth);
 
-        let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
+        let cpanfile_root = self.opts.scandeps && dir.join("cpanfile").exists();
         // configure_args go to a Makefile.PL, which a static install doesn't run
-        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && self.opts.static_install && !self.opts.settings.disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::platform::unsupported("static install").is_none() && crate::static_install::opts_in(dir, &meta);
+        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && !self.opts.settings.disabled("static") && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.opts.scandeps && crate::platform::unsupported("static install").is_none() && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             match meta.effective_prereqs(&features).and_then(|p| deps_from_prereqs(&p, &["configure"], &self.opts.install_types)) {
                 Ok(d) => d,
@@ -2863,7 +2786,7 @@ impl Engine {
         let target = if !meta.name.is_empty() { format!("{}-{}", meta.name, meta.version) } else { dir.display().to_string() };
 
         let no_dynamic = meta.dynamic_config == Some(false);
-        let skip_configure = self.opts.skip_configure || static_install || (no_dynamic && self.deps_only(depth));
+        let skip_configure = static_install || (no_dynamic && self.opts.scandeps);
         // a static install needs no configure deps, but a project's snapshot pins them (as
         // Carmel's does): build them into the artifact repository anyway, so the snapshot is the same
         // whether or not this dist happened to install statically. Nothing here needs
@@ -2923,7 +2846,7 @@ impl Engine {
         let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
         let job = &mut w.job;
         job.start(Step::Configure(b.target.clone()));
-        let st = self.configure_this(job, &dist, &dir, &b.meta, w.depth);
+        let st = self.configure_this(job, &dist, &dir, &b.meta);
         if !st.configured_ok {
             job.record_failure(&format!("Configuring {}", b.target));
         }
@@ -2952,13 +2875,7 @@ impl Engine {
 
         // a dry run's plan (`--format plan`) has the test requirements only with tests on, as
         // the install would
-        let mut want_phases: Vec<&str> = if self.opts.notest && (!self.deps_only(depth) || self.opts.scandeps) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
-        if self.opts.with_develop && depth == 0 {
-            want_phases.push("develop");
-        }
-        if self.opts.with_configure && depth == 0 {
-            want_phases.push("configure");
-        }
+        let want_phases: Vec<&str> = if self.opts.notest && (!self.opts.scandeps || self.opts.scandeps) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
 
         let mut deps = match &b.state.cpanfile {
             Some(cf) => {
@@ -3051,7 +2968,7 @@ impl Engine {
             && self.opts.notest
             && self.opts.jobs > 1
             && b.state.cpanfile.is_none()
-            && !(self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
+            && !self.opts.scandeps
             && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
             && !self.opts.settings.disabled("split-deps");
         let deps = if split {
@@ -3135,19 +3052,8 @@ impl Engine {
             return Next::Done(w, DepOutcome::Satisfied);
         }
 
-        if self.opts.installdeps && depth == 0 {
-            if b.state.configured_ok {
-                job.diag(&format!("<== Installed dependencies for {}. Finishing.\n", w.module), false);
-                return Next::Done(w, DepOutcome::Satisfied);
-            } else {
-                job.diag(&format!("! Configuring {} failed. See {} for details.\n", b.distname, self.log.path.display()), true);
-                return Next::Done(w, DepOutcome::Failed);
-            }
-        }
-
         // another process built it while this one let go of the lock for the dependencies
-        if !self.opts.test_only
-            && job.build_lock.is_some()
+        if job.build_lock.is_some()
             && let Some(prebuilt) = self.prebuilt(&dist)
         {
             job.build_lock = None;
@@ -3239,22 +3145,22 @@ impl Engine {
     fn run_build_steps(&self, w: &mut Work) -> Option<bool> {
         let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_ref()) else { return None };
         let dir = dir.as_path();
-        let (job, depth, meta, distname) = (&mut w.job, w.depth, &b.meta, b.distname.as_str());
+        let (job, meta, distname) = (&mut w.job, &b.meta, b.distname.as_str());
         let perl = self.perl.path.to_string_lossy().into_owned();
         let building = Step::Build { dist: distname.to_string(), test: !self.opts.notest };
         Some(if b.static_install {
             job.start(building);
-            self.static_build(job, dir, meta, distname, depth)
+            self.static_build(job, dir, meta, distname)
         } else if b.state.use_module_build && dir.join("Build").is_file() {
             job.start(building);
-            self.build(job, dir, meta, vec![perl.clone(), "./Build".into()], depth)
-                && self.test(job, dir, meta, vec![perl.clone(), "./Build".into(), "test".into()], distname, depth)
-                && self.install(job, dir, meta, vec![perl.clone(), "./Build".into(), "install".into()], &["--uninst", "1"], depth)
+            self.build(job, dir, meta, vec![perl.clone(), "./Build".into()])
+                && self.test(job, dir, meta, vec![perl.clone(), "./Build".into(), "test".into()], distname)
+                && self.install(job, dir, meta, vec![perl.clone(), "./Build".into(), "install".into()])
         } else if dir.join("Makefile").exists() {
             job.start(building);
-            self.make_build(job, dir, meta, depth)
-                && self.test(job, dir, meta, vec![self.make.clone(), "test".into()], distname, depth)
-                && self.install(job, dir, meta, vec![self.make.clone(), "install".into()], &["UNINST=1"], depth)
+            self.make_build(job, dir, meta)
+                && self.test(job, dir, meta, vec![self.make.clone(), "test".into()], distname)
+                && self.install(job, dir, meta, vec![self.make.clone(), "install".into()])
         } else {
             let why = if b.state.configured && !b.state.configured_ok {
                 format!("Configure failed for {distname}.")
@@ -3290,11 +3196,7 @@ impl Engine {
             let found: Vec<String> = provides.as_ref().map(|p| p.keys().cloned().collect()).unwrap_or_default();
             self.named_check(stuff, &after.1, found, vec![dir.join("blib/lib"), dir.join("blib/arch")]);
         }
-        let outcome = if installed && self.opts.test_only {
-            job.ok("");
-            job.emit(&Event::Finished { dist: &distname, how: Done::Tested });
-            DepOutcome::Satisfied
-        } else if installed {
+        let outcome = if installed {
             let local = dist.module.as_ref().and_then(|m| self.local_versions.lock().unwrap().get(m).cloned().flatten());
             let version = dist.module_version.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| if !meta_version.is_empty() { meta_version.clone() } else { dist.version.clone() });
             let how = match &local {
@@ -3338,7 +3240,7 @@ impl Engine {
             if job.tests_failed {
                 self.tests_failed.lock().unwrap().extend([stuff.to_string(), distname.clone()]);
             }
-            let msg = failure_message(stuff, &self.log.path.display().to_string(), self.opts.test_only, job.tests_failed, self.opts.force_flag);
+            let msg = failure_message(stuff, &self.log.path.display().to_string(), job.tests_failed, self.opts.force_flag);
             job.fail(&msg, true);
             DepOutcome::Failed
         };
@@ -3348,7 +3250,7 @@ impl Engine {
     }
 
     /// Build blib for a dist that opts in to static install (x_static_install: 1)
-    fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str, depth: usize) -> bool {
+    fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str) -> bool {
         if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path, &Some(self.perl.cfg("startperl").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#!{}", self.perl.path.display()))) {
             job.fail(&format!("Static build failed: {e}"), true);
             return false;
@@ -3370,12 +3272,9 @@ impl Engine {
                 "undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')".into(),
             ];
             cmd.extend(files);
-            if !self.test(job, dir, meta, cmd, distname, depth) {
+            if !self.test(job, dir, meta, cmd, distname) {
                 return false;
             }
-        }
-        if depth == 0 && self.opts.test_only {
-            return true;
         }
         if self.opts.no_staging {
             return true;
@@ -3398,10 +3297,7 @@ impl Engine {
     /// too. A failure is logged, as in cpanm, and doesn't fail the install.
     fn install_meta(&self, job: &Job, dir: &Path, distvname: &str) {
         let dest = self.meta_root().join(distvname);
-        let mut cmd = vec![self.perl.path.display().to_string(), "-MExtUtils::Install=install".into(), "-e".into(), "install({ 'blib/meta' => shift })".into(), dest.display().to_string()];
-        if self.opts.sudo {
-            cmd.insert(0, "sudo".into());
-        }
+        let cmd = vec![self.perl.path.display().to_string(), "-MExtUtils::Install=install".into(), "-e".into(), "install({ 'blib/meta' => shift })".into(), dest.display().to_string()];
         let spec = self.spec(job, dir, cmd, vec![], None);
         let _g = self.install_lock.lock().unwrap();
         runner::run(&self.log, &spec, None);
@@ -3661,8 +3557,7 @@ impl Engine {
             Some(a) if !a.is_empty() => Argv::Shell(format!("{} {}", argv.iter().map(|s| runner::shell_quote(s)).collect::<Vec<_>>().join(" "), a)),
             _ => Argv::List(argv),
         };
-        // --interactive: every step reads stdin, as the commands cpanm runs do
-        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false, stdin: self.opts.interactive }
+        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false, stdin: false }
     }
 
     /// Whether the current thread's work is on a configure dependency's path.
@@ -3735,12 +3630,12 @@ impl Engine {
         runner::run(&self.log, spec, t)
     }
 
-    fn configure_this(&self, job: &mut Job, dist: &Dist, dir: &Path, meta: &Meta, depth: usize) -> ConfigureState {
-        let cf_path = dir.join(&self.opts.cpanfile_path);
+    fn configure_this(&self, job: &mut Job, dist: &Dist, dir: &Path, meta: &Meta) -> ConfigureState {
+        let cf_path = dir.join("cpanfile");
         // a cpanfile is the project's in a directory (or a git checkout) named as the
         // target; one shipped in a release (a tarball, a CPAN name) is the author's, and its
         // Makefile.PL is what says what the release needs (cpanminus #300)
-        if cf_path.exists() && self.deps_only(depth) && dist.dir.is_some() {
+        if cf_path.exists() && self.opts.scandeps && dist.dir.is_some() {
             return match CpanFile::load(&cf_path, Some(&self.perl.path)) {
                 Ok(cf) => {
                     let _ = self.picker.cpanfile.set(cf.clone());
@@ -3752,12 +3647,7 @@ impl Engine {
                 }
             };
         }
-        if self.opts.skip_configure {
-            let eumm = dir.join("Makefile").exists();
-            let mb = dir.join("Build").is_file();
-            return ConfigureState { configured: true, configured_ok: eumm || mb, use_module_build: mb, cpanfile: None };
-        }
-        if self.deps_only(depth) && meta.dynamic_config == Some(false) {
+        if self.opts.scandeps && meta.dynamic_config == Some(false) {
             // Menlo: configured_ok => exists $dist->{meta}{prereqs}
             return ConfigureState { configured: true, configured_ok: meta.has_prereqs, use_module_build: false, cpanfile: None };
         }
@@ -3778,33 +3668,24 @@ impl Engine {
             ("PERL5_CPAN_IS_RUNNING".to_string(), pid.clone()),
             ("PERL5_CPANPLUS_IS_RUNNING".to_string(), pid.clone()),
             ("PERL5_CPANM_IS_RUNNING".to_string(), pid),
-            ("PERL_MM_USE_DEFAULT".to_string(), if self.opts.interactive { "".into() } else { "1".into() }),
+            ("PERL_MM_USE_DEFAULT".to_string(), "1".into()),
             ("PERL_MM_OPT".to_string(), mm_opt),
             ("PERL_MB_OPT".to_string(), mb_opt),
             ("PERL_USE_UNSAFE_INC".to_string(), unsafe_inc),
         ];
         let mut env = env;
-        let run_args = if depth == 0 { self.opts.build_args.get("configure") } else { None };
         if let Some(a) = &job.pref {
             env.extend(a.env_for("pl"));
         }
         // the cpanfile's configure_args for this dist (else its distroprefs' pl.args), then
         // the run's --configure-args
         let own = job.configure_args.clone().or_else(|| job.pref.as_ref().and_then(|a| a.args_for("pl").cloned()));
-        let joined = match (&own, run_args) {
-            (Some(c), Some(r)) => Some(format!("{c} {r}")),
-            (Some(c), None) => Some(c.clone()),
-            (None, r) => r.cloned(),
-        };
-        let args = joined.as_ref();
+        let args = own.as_ref();
         let perl = self.perl.path.to_string_lossy().into_owned();
 
         if dir.join("Build.PL").exists() {
             job.chat("Running Build.PL\n");
-            let mut spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
-            // --interactive: the script asks its questions on the terminal, as under cpanm,
-            // which runs it verbose and without a timeout
-            spec.interactive = self.opts.interactive;
+            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
             match self.run_step(&spec, self.opts.timeouts().configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
                 Outcome::TimedOut => self.timed_out(job, self.opts.timeouts().configure),
@@ -3815,10 +3696,7 @@ impl Engine {
         }
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
-            let mut spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
-            // --interactive: the script asks its questions on the terminal, as under cpanm,
-            // which runs it verbose and without a timeout
-            spec.interactive = self.opts.interactive;
+            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
             match self.run_step(&spec, self.opts.timeouts().configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
                 Outcome::TimedOut => self.timed_out(job, self.opts.timeouts().configure),
@@ -3854,11 +3732,11 @@ impl Engine {
 
     fn base_env(&self, job: &mut Job, meta: &Meta, test: bool) -> Vec<(String, String)> {
         let mut env = vec![
-            ("PERL_MM_USE_DEFAULT".to_string(), if self.opts.interactive { "".into() } else { "1".into() }),
+            ("PERL_MM_USE_DEFAULT".to_string(), "1".into()),
             ("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta)),
         ];
         if test {
-            env.push(("NONINTERACTIVE_TESTING".into(), if self.opts.interactive { "".into() } else { "1".into() }));
+            env.push(("NONINTERACTIVE_TESTING".into(), "1".into()));
         }
         env
     }
@@ -3867,8 +3745,8 @@ impl Engine {
     /// held while it runs), so a big XS dist at the end of the tree (Moose: 1.9s -> 0.9s)
     /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
     /// retried serially.
-    fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
-        let macros = self.makemaker_macros(job, dir, depth);
+    fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta) -> bool {
+        let macros = self.makemaker_macros(job, dir);
         if self.opts.jobs > 1 && !self.opts.settings.disabled("make-j") {
             let quiet = self.quiet_cc_for(dir);
             // the step holds its own slot; the free ones go on top
@@ -3878,7 +3756,7 @@ impl Engine {
             // start in a busy moment shouldn't run serially after the others finish
             let j = (extra.1 + 1).max(4.min(self.opts.jobs));
             if j > 1 {
-                let ok = self.build_held(job, dir, meta, self.make_cmd(&macros, Some(j)), depth, quiet);
+                let ok = self.build_held(job, dir, meta, self.make_cmd(&macros, Some(j)), quiet);
                 drop(extra);
                 if ok {
                     return true;
@@ -3888,7 +3766,7 @@ impl Engine {
                 self.log.log("-> parallel make failed; retrying with plain make\n");
             }
         }
-        self.build(job, dir, meta, self.make_cmd(&macros, None), depth)
+        self.build(job, dir, meta, self.make_cmd(&macros, None))
     }
 
     /// The macros `make` gets for a Makefile MakeMaker wrote, each a shortcut that leaves the
@@ -3905,7 +3783,7 @@ impl Engine {
     /// of eight directories otherwise. `engine/makemaker.rs` has the conditions. The last
     /// two only for a make that's run as bead runs it: extra arguments or make's own
     /// environment variables (a distroprefs' `make: args`, MAKEFLAGS) may set anything.
-    fn makemaker_macros(&self, job: &Job, dir: &Path, depth: usize) -> Vec<String> {
+    fn makemaker_macros(&self, job: &Job, dir: &Path) -> Vec<String> {
         let off = |name: &str| self.opts.settings.disabled(name);
         let mut macros = vec![];
         // the shortcuts are Unix shell commands and modes; MakeMaker's Windows Makefile is
@@ -3918,7 +3796,7 @@ impl Engine {
             return macros;
         }
         macros.push("MKPATH=mkdir -p".to_string());
-        let args = self.step_args(job, "make", if depth == 0 { self.opts.build_args.get("build") } else { None });
+        let args = self.step_args(job, "make");
         let pref_env = job.pref.as_ref().map(|a| a.env_for("make")).unwrap_or_default();
         let make_env = ["MAKEFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MFLAGS", "MAKEOVERRIDES"].iter().any(|key| {
             let set = |env: &[(String, String)]| env.iter().any(|(k, v)| k == key && !v.is_empty());
@@ -3983,18 +3861,18 @@ impl Engine {
     }
 
     /// The build command (`make`, `./Build`); the step that runs it holds a build slot
-    fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
+    fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>) -> bool {
         let quiet = self.quiet_cc_for(dir);
-        self.build_held(job, dir, meta, cmd, depth, quiet)
+        self.build_held(job, dir, meta, cmd, quiet)
     }
 
     /// `quiet` is `quiet_cc_for`'s answer
-    fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize, quiet: bool) -> bool {
+    fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, quiet: bool) -> bool {
         let mut env = self.base_env(job, meta, false);
         if quiet {
             env.push(("CCC_OVERRIDE_OPTIONS".into(), format!("#+{QUIET_CC_FLAG}")));
         }
-        let args = self.step_args(job, "make", if depth == 0 { self.opts.build_args.get("build") } else { None });
+        let args = self.step_args(job, "make");
         if let Some(a) = &job.pref {
             env.extend(a.env_for("make"));
         }
@@ -4011,15 +3889,11 @@ impl Engine {
     }
 
     /// A step's extra arguments: its distroprefs' `args` for the phase, then the run's own
-    fn step_args(&self, job: &Job, phase: &str, run: Option<&String>) -> Option<String> {
-        match (job.pref.as_ref().and_then(|a| a.args_for(phase)), run) {
-            (Some(p), Some(r)) => Some(format!("{p} {r}")),
-            (Some(p), None) => Some(p.clone()),
-            (None, r) => r.cloned(),
-        }
+    fn step_args(&self, job: &Job, phase: &str) -> Option<String> {
+        job.pref.as_ref().and_then(|a| a.args_for(phase)).cloned()
     }
 
-    fn test(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, distname: &str, depth: usize) -> bool {
+    fn test(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, distname: &str) -> bool {
         if self.opts.notest {
             return true;
         }
@@ -4028,7 +3902,7 @@ impl Engine {
             return true;
         }
         let mut env = self.base_env(job, meta, true);
-        let args = self.step_args(job, "test", if depth == 0 { self.opts.build_args.get("test") } else { None });
+        let args = self.step_args(job, "test");
         if let Some(a) = &job.pref {
             env.extend(a.env_for("test"));
         }
@@ -4051,29 +3925,23 @@ impl Engine {
         }
     }
 
-    fn install(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, uninst: &[&str], depth: usize) -> bool {
-        if (depth == 0 && self.opts.test_only) || self.opts.no_staging {
+    fn install(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>) -> bool {
+        if self.opts.no_staging {
             return true;
         }
-        self.run_install(job, dir, meta, cmd, uninst, depth, vec![], &[])
+        self.run_install(job, dir, meta, cmd, vec![], &[])
     }
 
     /// cpanm's install step: `make install` / `./Build install` with the install env and args
     /// of the dist's distroprefs, under sudo with --sudo, one at a time
     #[allow(clippy::too_many_arguments)]
-    fn run_install(&self, job: &mut Job, dir: &Path, meta: &Meta, mut cmd: Vec<String>, uninst: &[&str], depth: usize, extra_env: Vec<(String, String)>, env_remove: &[&str]) -> bool {
+    fn run_install(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, extra_env: Vec<(String, String)>, env_remove: &[&str]) -> bool {
         let mut env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
         env.extend(extra_env);
         if let Some(a) = &job.pref {
             env.extend(a.env_for("install"));
         }
-        if self.opts.sudo {
-            cmd.insert(0, "sudo".into());
-        }
-        if self.opts.uninstall_shadows && self.env_get("PERL_MM_OPT").is_none() {
-            cmd.extend(uninst.iter().map(|s| s.to_string()));
-        }
-        let args = self.step_args(job, "install", if depth == 0 { self.opts.build_args.get("install") } else { None });
+        let args = self.step_args(job, "install");
         let mut spec = self.spec(job, dir, cmd, env, args.as_ref());
         spec.env.retain(|(k, _)| !env_remove.contains(&k.as_str()));
         spec.env_remove.extend(env_remove.iter().map(|k| k.to_string()));
@@ -4133,7 +4001,7 @@ impl Engine {
                 (vec![], &["PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"])
             }
         };
-        let ok = self.run_install(&mut job, artifact, &meta, cmd, if mb { &["--uninst", "1"] } else { &["UNINST=1"] }, 0, env, remove);
+        let ok = self.run_install(&mut job, artifact, &meta, cmd, env, remove);
         if ok { Ok(true) } else { Err(format!("{} install failed. See {} for details.", if mb { "./Build" } else { "make" }, self.log.path.display())) }
     }
 
@@ -4439,12 +4307,12 @@ pub fn perl_too_new(want: &str, ceiling: &Version) -> bool {
 /// with --force"; the main CLI's (`main_cli`) says when the tests failed, naming -f only
 /// where the command takes it (`force_flag`), and leaves --force out of a configure or
 /// build failure, which it can't help
-fn failure_message(what: &str, log: &str, test_only: bool, tests_failed: bool, force_flag: bool) -> String {
+fn failure_message(what: &str, log: &str, tests_failed: bool, force_flag: bool) -> String {
     if tests_failed {
         let force = if force_flag { " Retry with -f to install it anyway." } else { "" };
         return format!("{what}'s tests failed. See {log} for details.{force}");
     }
-    format!("{} {what} failed. See {log} for details.", if test_only { "Testing" } else { "Installing" })
+    format!("Installing {what} failed. See {log} for details.")
 }
 
 /// A path for PERL_MM_OPT, escaped as local::lib does (`_mm_escape_path`): MakeMaker splits
@@ -4604,14 +4472,6 @@ fn with_cpan_fallback(uris: &[String]) -> Vec<String> {
         }
     }
     out
-}
-
-/// "5.010001" -> "v5.10.1", as version->parse($])->normal
-fn normal_version(v: &str) -> String {
-    let (major, frac) = v.split_once('.').unwrap_or((v, ""));
-    let frac = format!("{frac:0<6}");
-    let n = |s: &str| s.parse::<u32>().unwrap_or(0);
-    format!("v{}.{}.{}", major, n(&frac[0..3]), n(&frac[3..6]))
 }
 
 /// A dist in `bead lib install --dry-run`'s plan, indented two spaces a level: its name, and
@@ -4908,19 +4768,10 @@ mod tests {
     #[test]
     fn failure_message_names_force_only_for_tests() {
         // a build failure has no --force
-        assert_eq!(failure_message("Foo", "/l", false, false, true), "Installing Foo failed. See /l for details.");
+        assert_eq!(failure_message("Foo", "/l", false, true), "Installing Foo failed. See /l for details.");
         // failed tests, with -f where the command takes it
-        assert_eq!(failure_message("Foo", "/l", false, true, true), "Foo's tests failed. See /l for details. Retry with -f to install it anyway.");
-        assert_eq!(failure_message("Foo", "/l", false, true, false), "Foo's tests failed. See /l for details.");
-    }
-
-
-    #[test]
-    fn normal_version() {
-        assert_eq!(super::normal_version("5.010001"), "v5.10.1");
-        assert_eq!(super::normal_version("5.034001"), "v5.34.1");
-        assert_eq!(super::normal_version("5.008"), "v5.8.0");
-        assert_eq!(super::normal_version("5.036000"), "v5.36.0");
+        assert_eq!(failure_message("Foo", "/l", true, true), "Foo's tests failed. See /l for details. Retry with -f to install it anyway.");
+        assert_eq!(failure_message("Foo", "/l", true, false), "Foo's tests failed. See /l for details.");
     }
 
     #[test]

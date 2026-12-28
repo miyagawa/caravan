@@ -22,12 +22,8 @@ pub enum KeepSatisfying {
 pub struct Options {
     pub cmd: Cmd,
     pub notest: bool,
-    pub test_only: bool,
-    pub installdeps: bool,
     pub force: bool,
-    pub sudo: bool,
     pub verbose: bool,
-    pub interactive: bool,
     pub mirrors: Vec<String>,
     pub mirror_only: bool,
     /// the main CLI's package indexes: its lookups, pins and download order, in
@@ -63,66 +59,36 @@ pub struct Options {
     pub store_install: bool,
     /// build against dependencies' blibs instead of installing them into a staging lib
     pub no_staging: bool,
-    /// an explicit lookup order (cpm's `--resolver`); empty: cpanm's
-    pub resolvers: Vec<crate::engine::Lookup>,
-    /// whether the usual lookups come after `resolvers`: Some(false), never, even with no
-    /// resolver; Some(true), always; None, unless a resolver that isn't a set of pins is given
-    pub default_resolvers: Option<bool>,
-    /// --perl: the perl to install for
-    pub perl: Option<String>,
     pub local_lib: Option<String>,
     pub self_contained: bool,
-    /// cpm's --target-perl: resolve as if the perl were this version (core modules and
-    /// `requires 'perl'` from its Module::CoreList entry); implies self_contained
-    pub target_perl: Option<String>,
-    pub exclude_vendor: bool,
     /// the main CLI: the command takes -f (`bead install`, `bead lib install`), so a failed
     /// test's message names it
     pub force_flag: bool,
-    /// --configure-timeout / --build-timeout / --test-timeout (cpanm, cpm); None: the
-    /// settings' (`Options::timeouts`)
-    pub configure_timeout: Option<u64>,
-    pub build_timeout: Option<u64>,
-    pub test_timeout: Option<u64>,
-    pub uninstall_shadows: bool,
     pub skip_installed: bool,
-    pub skip_satisfied: bool,
     /// which targets keep an installed version that satisfies them (cpm)
     pub keep_satisfying_targets: KeepSatisfying,
     /// targets are a cpanfile's requirements (bead install, carmel, carton): one that's already
     /// satisfied is skipped silently, as `cpanm --installdeps` does, not "is up to date"
     pub quiet_satisfied_targets: bool,
-    /// honor a dist's `x_static_install: 1` (cpanm's --static-install; on by default)
-    pub static_install: bool,
     pub pod2man: bool,
     pub install_types: Vec<String>,
-    pub with_develop: bool,
-    pub with_configure: bool,
     pub scandeps: bool,
     /// `bead lib install --dry-run -v`: the plan lists each dist's requirements
     pub scan_requirements: bool,
-    /// work directories older than this many days are removed (cpanm --auto-cleanup)
-    pub auto_cleanup: u64,
     /// the caller reports what was installed (the main CLI)
     pub no_summary: bool,
     /// the caller says why a fetch failed, once, after the run (a main CLI project command's
     /// error): the failed step is marked without the reason, and only where steps are shown
     pub fetch_failures_explained: bool,
-    pub save_dists: Option<String>,
-    pub skip_configure: bool,
     pub verify: bool,
     pub dev_release: bool,
-    /// modules whose dev releases count (cpm's `Module@dev`, a cpanfile's `dev => 1`)
-    pub dev_modules: Vec<String>,
     pub metacpan: bool,
-    pub build_args: BTreeMap<String, String>,
     pub features: BTreeMap<String, bool>,
     pub pure_perl: bool,
     /// with `pure_perl` (`bead lib install --pure-perl`): a module installed in the final
     /// lib's arch directory (a compiled build's) doesn't count as installed, so its
     /// pure-Perl build replaces it
     pub replace_compiled: bool,
-    pub cpanfile_path: String,
     /// The project whose committed `vendor/prefs` distroprefs builds follow: project
     /// commands only, never `bead lib`, cpanm or cpm (distroprefs::for_project)
     pub prefs_project: Option<std::path::PathBuf>,
@@ -144,12 +110,8 @@ impl Default for Options {
         Options {
             cmd: Cmd::Install,
             notest: false,
-            test_only: false,
-            installdeps: false,
             force: false,
-            sudo: false,
             verbose: false,
-            interactive: false,
             mirrors: vec![],
             mirror_only: false,
             indexes: None,
@@ -166,43 +128,24 @@ impl Default for Options {
             final_lib: None,
             store_install: false,
             no_staging: false,
-            resolvers: vec![],
-            default_resolvers: None,
-            perl: None,
             local_lib: None,
             self_contained: false,
-            target_perl: None,
-            exclude_vendor: false,
             force_flag: false,
-            configure_timeout: None,
-            build_timeout: None,
-            test_timeout: None,
-            uninstall_shadows: false, // only default on perl < 5.12
             skip_installed: true,
-            skip_satisfied: false,
             keep_satisfying_targets: KeepSatisfying::No,
             quiet_satisfied_targets: false,
-            static_install: true,
             pod2man: true,
             install_types: vec!["requires".into()],
-            with_develop: false,
-            with_configure: false,
             scandeps: false,
             scan_requirements: false,
-            auto_cleanup: 7,
             no_summary: false,
             fetch_failures_explained: false,
-            save_dists: None,
-            skip_configure: false,
             verify: false,
             dev_release: false,
-            dev_modules: vec![],
             metacpan: false,
-            build_args: BTreeMap::new(),
             features: BTreeMap::new(),
             pure_perl: false,
             replace_compiled: false,
-            cpanfile_path: "cpanfile".into(),
             prefs_project: None,
             prefs_dirs: None,
             settings: crate::settings::Settings::env(),
@@ -240,15 +183,11 @@ pub fn expand_tilde(p: &str) -> String {
 }
 
 impl Options {
-    /// The step timeouts: the command line's, else the settings' (BEAD_*_TIMEOUT, bead.toml);
-    /// with neither, a configure runs for up to 300s without output
+    /// The step timeouts: the settings' (BEAD_*_TIMEOUT, bead.toml); without one, a
+    /// configure runs for up to 300s without output
     pub fn timeouts(&self) -> crate::settings::Timeouts {
         let t = self.settings.timeouts();
-        crate::settings::Timeouts {
-            configure: self.configure_timeout.unwrap_or(if !self.settings.configure_timeout_given() { crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT } else { t.configure }),
-            build: self.build_timeout.unwrap_or(t.build),
-            test: self.test_timeout.unwrap_or(t.test),
-        }
+        crate::settings::Timeouts { configure: if self.settings.configure_timeout_given() { t.configure } else { crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT }, ..t }
     }
 }
 
@@ -265,8 +204,6 @@ mod tests {
         }
         let o = Options::default();
         assert_eq!(o.timeouts().configure, crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT, "longer than cpanm's 60s");
-        let o = Options { configure_timeout: Some(30), ..Options::default() };
-        assert_eq!(o.timeouts().configure, 30, "a flag wins");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! `bead lib`: modules outside a project, installed into a perl's site library or a
-//! local::lib. Builds come from the artifact repository through `install_with`, as
-//! for `bead cpm install -g` / `-L`; what differs is the policy: which perl, where the modules
-//! go, what counts as installed already, and what happens when that place isn't writable.
+//! local::lib. Builds come from the artifact repository through `install_with`; the
+//! destination sets the policy: which perl, where the modules go, what counts as installed
+//! already, and what happens when that place isn't writable.
 //! `lib list` and `lib uninstall` read the .packlist and `.meta/<dist>/install.json` records
 //! an install leaves in the destination.
 
@@ -316,7 +316,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
     // --pure-perl, or the shell's PUREPERL_ONLY=1 / --pureperl-only, which the builds don't
     // see (isolate_env): pure-Perl builds, and a warning for one that compiled XS anyway
     let pure_perl = a.pure_perl || shell().pure_perl;
-    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, pure_perl, pure_perl_check: pure_perl, dev: a.dev, ..Default::default() })
+    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest, use_install_command: a.use_install_command, indexes, pure_perl, dev: a.dev })
 }
 
 /// `bead lib look`: the engine's look (cpanm --look) for one target, with the perl, the
@@ -336,7 +336,7 @@ fn look(a: LibLookArgs) -> ExitCode {
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(false, a.verbose));
     let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
     warn_dev_unused(a.dev, indexes.as_ref());
-    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(Dest::Site), indexes, dev: a.dev, ..Default::default() })
+    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest: Dest::Site, use_install_command: false, indexes, pure_perl: false, dev: a.dev })
 }
 
 /// `--dev` takes developer releases from MetaCPAN, which a default index other than public

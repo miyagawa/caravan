@@ -604,11 +604,6 @@ impl ModuleChecker {
         Ok(ModuleChecker { perl: perl.clone(), proc: Mutex::new(None), core: std::sync::OnceLock::new(), verify: std::env::var_os("BEAD_CHECKER_VERIFY").is_some() })
     }
 
-    /// Is the module core in this perl?
-    pub fn is_core(&self, module: &str) -> bool {
-        self.core().versions.contains_key(module)
-    }
-
     /// This perl's Module::CoreList
     pub fn core(&self) -> &CoreList {
         self.core.get_or_init(|| CoreList::load(&self.perl))

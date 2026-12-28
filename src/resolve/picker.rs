@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// An index or a lookup service that knows which release has a module (cpm's resolvers)
+/// An index or a lookup service that knows which release has a module
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lookup {
     /// an index of pinned versions (a snapshot, `--mirror-index`); strict: stop if it's not there
@@ -202,14 +202,9 @@ pub(crate) struct Picker {
     metacpan: bool,
     mirror_first: bool,
     metadb_newest_first: bool,
-    dev_modules: Vec<String>,
     cpanmetadb: String,
-    resolvers: Vec<Lookup>,
-    default_resolvers: Option<bool>,
     /// the pins' index, as the log names it (`--mirror-index`'s file, "cpanfile.snapshot")
     pins_name: Mutex<Option<String>>,
-    /// the mirror a `snapshot,MIRROR` resolver's dists come from
-    pins_mirror: Mutex<Option<String>>,
     /// `Options::strict_pins_no_dev`
     strict_pins_no_dev: bool,
     /// `latest_checked`'s answers, by module: each is asked once a run
@@ -315,12 +310,8 @@ impl Picker {
             metacpan: opts.metacpan,
             mirror_first: opts.mirror_first,
             metadb_newest_first: opts.metadb_newest_first,
-            dev_modules: opts.dev_modules.clone(),
             cpanmetadb: opts.cpanmetadb.clone(),
-            resolvers: opts.resolvers.clone(),
-            default_resolvers: opts.default_resolvers,
             pins_name: Mutex::new(opts.mirror_index.clone()),
-            pins_mirror: Mutex::new(None),
             owners: Default::default(),
             strict_pins_no_dev: opts.strict_pins_no_dev,
             mirrors,
@@ -399,14 +390,6 @@ impl Picker {
         let _ = self.pins_index.set(Some(index));
     }
 
-    /// The index a `snapshot` resolver (`Lookup::Pins` where it's listed) reads, without the
-    /// pins-first lookup `set_local_index` adds; `mirror`: where its dists are fetched from
-    /// (`snapshot,MIRROR`), else the run's mirrors
-    pub(crate) fn set_pins_index(&self, index: PackagesIndex, mirror: Option<String>) {
-        let _ = self.pins_index.set(Some(index));
-        *self.pins_mirror.lock().unwrap() = mirror.map(|m| m.trim_end_matches('/').to_string());
-    }
-
     /// Pass over releases that need a newer perl than `v` (the cpanfile's `requires 'perl'`,
     /// or with `running`, the perl in use) for the newest older release that fits
     pub(crate) fn set_perl_ceiling(&self, v: Version, running: bool) {
@@ -463,8 +446,7 @@ impl Picker {
     // ---- the list -------------------------------------------------------------------
 
     /// The sources, in the order they're asked: the picks and pins, the artifact repository,
-    /// then where releases are looked up: `--resolver`'s, then (unless cpm's
-    /// `--no-default-resolvers`) cpanm's: the pins' index, a preferred project mirror,
+    /// then where releases are looked up: the pins' index, a preferred project mirror,
     /// MetaDB/MetaCPAN, then each mirror's 02packages
     pub(crate) fn sources(&self) -> &[Source] {
         self.sources.get_or_init(|| {
@@ -500,15 +482,6 @@ impl Picker {
                 }
             }
             v.push(Lookup::Index(plan.default_url().to_string()));
-            return v;
-        }
-        if !self.resolvers.is_empty() {
-            v.extend(self.resolvers.iter().cloned());
-            if self.default_resolvers.is_none() {
-                return v;
-            }
-        }
-        if self.default_resolvers == Some(false) {
             return v;
         }
         if self.mirror_first
@@ -686,7 +659,7 @@ impl Picker {
                 Source::Dev => {
                     let asked = !self.dev_release
                         && self.services.allows(Service::MetaCPAN)
-                        && (self.dev_modules.iter().any(|m| m == module) || self.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dev));
+                        && self.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dev);
                     // the main CLI: none with a strict snapshot (--frozen: the snapshot
                     // has the last word), not over the snapshot's release (the pins' lookup,
                     // which comes later, has it), and only for a module public CPAN would answer
@@ -940,13 +913,7 @@ impl Picker {
                 job.chat(&redact_uri(&format!("Searching {module} on mirror index {name} ...\n")));
                 let index = self.pins_index.get_or_init(|| PackagesIndex::load_file(Path::new(name)).ok());
                 let f = index.as_ref().and_then(|i| i.lookup(module));
-                let mirror = self.pins_mirror.lock().unwrap().clone();
                 let fits = self.fitting(job, f.clone(), version, None);
-                // from the mirror `snapshot,MIRROR` names, when it names one
-                let fits = match (&mirror, &f) {
-                    (Some(m), Some(f)) => fits.map(|_| self.cpan_module_from(f, Some(m))),
-                    _ => fits,
-                };
                 if let Some(mut d) = fits {
                     d.pinned = true;
                     return found(d, false);
@@ -1795,9 +1762,6 @@ mod tests {
             o.mirrors = vec![dark.clone()];
         });
         assert_eq!(p.sources()[head.len()..], [Source::Index(Lookup::Index(dark))]);
-        // resolvers replace the lookups
-        let p = picker(|o| o.resolvers = vec![Lookup::MetaCPAN]);
-        assert_eq!(p.sources()[head.len()..], [Source::Index(Lookup::MetaCPAN)]);
     }
 
     /// cpanm's --cascade-search is a mode of the list: the pins' index isn't the last word,

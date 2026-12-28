@@ -205,8 +205,6 @@ pub enum Done<'a> {
     Built,
     /// installed into the lib: cpanm's "installed Foo-1.0", "installed Foo-1.0 (upgraded from 0.9)"
     Installed(&'a str),
-    /// --test-only
-    Tested,
     /// a prebuilt artifact used as it is; `into_lib`: and installed into the lib (cpanm)
     Prebuilt { into_lib: bool },
 }
@@ -642,7 +640,6 @@ fn finished_text(dist: &str, how: Done) -> String {
     match how {
         Done::Built => format!("Built {dist}\n"),
         Done::Installed(how) => format!("Successfully {how}\n"),
-        Done::Tested => format!("Successfully tested {dist}\n"),
         Done::Prebuilt { into_lib: false } => format!("Using prebuilt {dist}\n"),
         Done::Prebuilt { into_lib: true } => format!("Successfully installed {dist} (prebuilt)\n"),
     }
@@ -780,7 +777,6 @@ impl Json {
                 let (how, detail) = match how {
                     Done::Built => ("built", None),
                     Done::Installed(h) => ("installed", Some(*h)),
-                    Done::Tested => ("tested", None),
                     Done::Prebuilt { into_lib: false } => ("prebuilt", None),
                     Done::Prebuilt { into_lib: true } => ("prebuilt_installed", None),
                 };
