@@ -206,7 +206,7 @@ impl Drop for TaskScope {
     }
 }
 
-use crate::resolve::picker::{Ask, Origin, PerlPick, Pick, Picker};
+use crate::resolve::picker::{Ask, Origin, Pick, Picker};
 
 /// One thing to install: a module (or a path, URL, git repository or PAUSE path, as on
 /// cpanm's command line), and what's known about it beforehand
@@ -594,8 +594,7 @@ impl Engine {
             opts.mirrors.push("https://www.cpan.org/".into());
         }
         let mirrors: Vec<String> = opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect();
-        // what the run may contact: the cooldown's and the perl ceiling's MetaCPAN
-        // requests go by the process-wide mode, which this makes at least as strict
+        // what the run may contact: the cooldown's MetaCPAN requests go by the process-wide mode, which this makes at least as strict
         let sources = match &opts.indexes {
             Some(set) => crate::sources::Sources::for_indexes(set),
             None => crate::sources::Sources::for_mirrors(if opts.mirror_only { crate::sources::Mode::MirrorOnly } else { crate::sources::Mode::Normal }, &mirrors.iter().map(String::as_str).collect::<Vec<_>>()),
@@ -1265,11 +1264,6 @@ impl Engine {
             w.redirect = Some(DepReq::new(&pinned, None, None));
             return self.redirect_poll(w);
         }
-        // a release that needs a newer perl than the cpanfile's requires 'perl' is passed over,
-        // by what's known before it's fetched (the artifact's META when it's built,
-        // else MetaCPAN's answer if it's cached), then by the archive's META. Each pass of
-        // `release_step` is a release; a few, in case META lies
-        w.use_ceiling = self.picker.ceiling_applies(&ask, &dist);
         // another package of a dist whose main module is asked for at a version this release
         // isn't (Test::Deep::NoTest, with Test::Deep@1.130 asked for): the release that
         // satisfies that, when it has the package at a version that fits, not a second
@@ -1326,10 +1320,7 @@ impl Engine {
         let version = version.as_deref();
         let id = w.id;
         let Some(mut dist) = w.dist.take() else { return Next::Done(w, DepOutcome::Failed) };
-        let ceiling = w.use_ceiling;
-        let dir = loop {
-            // a pass for another release lets go of the last one's lock before it waits on anything
-            w.job.build_lock = None;
+        let dir = {
             if self.global_merge()
                 && let Some(v) = dist.module_version.clone().or_else(|| (!dist.version.is_empty()).then(|| dist.version.clone()))
             {
@@ -1396,21 +1387,12 @@ impl Engine {
                 return Next::Done(w, DepOutcome::Satisfied);
             }
 
-            if ceiling && w.tries < 4 {
-                let want = match self.prebuilt(&dist) {
-                    Some(p) => crate::store::load_meta(&p).and_then(|m| meta_perl(&m)),
-                    None => dist.pathname.as_deref().and_then(|p| crate::cooldown::cached_release_perl(&self.cache_dir, &crate::dist::expand_pause_path(p))),
-                };
-                match self.picker.older_for_perl(&mut w.job, module, version, &dist, want) {
-                    PerlPick::Older(older) => {
-                        dist = *older;
-                        w.tries += 1;
-                        self.close_dist_log(&mut w.job);
-                        continue;
-                    }
-                    PerlPick::Refused => return Next::Done(w, DepOutcome::Failed),
-                    PerlPick::Fits => {}
-                }
+            // a release that needs a newer perl than the cpanfile's requires 'perl' fails, by
+            // its build's MYMETA here, else by the archive's META once it's fetched
+            if let Some(p) = self.prebuilt(&dist)
+                && !self.picker.check_perl(&mut w.job, module, &dist, crate::store::load_meta(&p).and_then(|m| meta_perl(&m)))
+            {
+                return Next::Done(w, DepOutcome::Failed);
             }
 
             let pref = self.pref(&dist);
@@ -1499,19 +1481,10 @@ impl Engine {
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
                 return Next::Done(w, DepOutcome::Failed);
             };
-            if ceiling && w.tries < 4 {
-                match self.picker.older_for_perl(&mut w.job, module, version, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m))) {
-                    PerlPick::Older(older) => {
-                        dist = *older;
-                        w.tries += 1;
-                        self.close_dist_log(&mut w.job);
-                        continue;
-                    }
-                    PerlPick::Refused => return Next::Done(w, DepOutcome::Failed),
-                    PerlPick::Fits => {}
-                }
+            if !self.picker.check_perl(&mut w.job, module, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m))) {
+                return Next::Done(w, DepOutcome::Failed);
             }
-            break dir;
+            dir
         };
         // a source named for the module: what it has (META's provides, else its packages,
         // or the module's file, indexed or not), before it's built or looked at. One that
@@ -2000,10 +1973,10 @@ impl Engine {
         self.fetch_failed.lock().unwrap().clone()
     }
 
-    /// the modules passed over unbuilt because no release in their range runs on the perl
-    /// ceiling: module => (the range, the lowest perl a release in it needs)
-    pub fn perl_refused(&self) -> BTreeMap<String, (String, String)> {
-        self.picker.perl_refused()
+    /// the releases that failed, unbuilt, for needing a newer perl than the cpanfile's
+    /// requires 'perl': distvname => (the module, its version there, the perl its META needs)
+    pub fn perl_too_new(&self) -> BTreeMap<String, (String, String, String)> {
+        self.picker.perl_too_new()
     }
 
     /// Distributions built (not reused) in this run
@@ -2070,13 +2043,6 @@ impl Engine {
                 self.log.log_run(&format!("! Couldn't make a build log for {name}: {e}\n"));
             }
         }
-    }
-
-    /// The job goes on with another release (an older one, for the perl): what it does next
-    /// isn't the rejected one's to log
-    fn close_dist_log(&self, job: &mut Job) {
-        job.dist_log = None;
-        let _ = crate::log::set_dist_log(None);
     }
 
     pub fn perl(&self) -> &Perl {

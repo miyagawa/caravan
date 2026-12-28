@@ -418,10 +418,8 @@ pub(super) struct Work {
     pub redirect: Option<DepReq>,
     /// the task that's building its dist
     pub waiting_on: Option<TaskId>,
-    /// the release picked for it; a few are tried when one needs a newer perl
+    /// the release picked for it
     pub dist: Option<Dist>,
-    pub use_ceiling: bool,
-    pub tries: usize,
     pub working: bool,
     pub lock_announced: bool,
     /// the unpacked dist
@@ -456,8 +454,6 @@ impl Work {
             redirect: None,
             waiting_on: None,
             dist: None,
-            use_ceiling: false,
-            tries: 0,
             working: false,
             lock_announced: false,
             dir: None,

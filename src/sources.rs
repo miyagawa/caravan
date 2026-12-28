@@ -20,8 +20,8 @@
 //! Finding a release stays on the indexes in every case, as the engine's lookups do
 //! (`Picker::lookups`).
 //!
-//! The mode in effect is process-wide (`restrict`, `current`): the cooldown's and the perl
-//! ceiling's MetaCPAN requests deep down consult it. It only ever gets stricter.
+//! The mode in effect is process-wide (`restrict`, `current`): the cooldown's MetaCPAN
+//! requests deep down consult it. It only ever gets stricter.
 
 use std::sync::Mutex;
 

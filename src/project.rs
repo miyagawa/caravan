@@ -12,7 +12,7 @@ use crate::cpanfile::CpanFile;
 use crate::http::Http;
 use crate::perl::Perl;
 use crate::requirements::{Requirement, Requirements};
-use crate::resolve::{check_one_release_each, same_pause_path, show_req, split_distvname, too_new_for_perl, Constraint, GraphRec, Pin, ResolvedGraph, Resolver};
+use crate::resolve::{check_one_release_each, same_pause_path, show_req, split_distvname, too_new_for_perl, Constraint, Pin, ResolvedGraph, Resolver};
 use crate::snapshot::{Snapshot, SnapshotDist};
 use crate::store::{Artifact, Repository};
 use crate::version::Version;
@@ -518,7 +518,7 @@ struct App {
     unreachable: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// the last build's modules no release of which, in the range asked, runs on the
     /// cpanfile's requires 'perl': module => (range, the lowest perl one needs)
-    perl_refused: std::cell::RefCell<BTreeMap<String, (String, String)>>,
+    perl_too_new: std::cell::RefCell<BTreeMap<String, (String, String, String)>>,
     /// dists that weren't built because they need a newer perl than the one in use: name =>
     /// their requirement on perl
     perl_needed: std::cell::RefCell<BTreeMap<String, String>>,
@@ -596,7 +596,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -963,7 +963,7 @@ impl App {
 
     /// The Picker a project asks what's latest, and what the newest release that fits
     /// is (`bead update`'s floor, `bead outdated`, why a module is missing): the project's
-    /// mirrors and the perl ceiling, no snapshot. A resolve's own Picker (`picker`) shares
+    /// mirrors, no snapshot. A resolve's own Picker (`picker`) shares
     /// its indexes.
     fn lookups(&self) -> &crate::resolve::Picker {
         self.lookups.get_or_init(|| self.picker(None, self.mirror().as_deref(), false, true))
@@ -1034,7 +1034,7 @@ impl App {
     /// What the run may contact: `bead install --cached` is offline; the main
     /// CLI's default index, when it isn't public CPAN, replaces public CPAN's services.
     /// Made the process-wide mode,
-    /// which the cooldown's and the perl ceiling's lookups go by.
+    /// which the cooldown's lookups go by.
     fn sources(&self) -> crate::sources::Sources {
         use crate::sources::{Mode, Sources};
         let s = if self.ctx.cached || self.ctx.package_cached {
@@ -1315,11 +1315,10 @@ impl App {
     }
 
     /// The Picker of a resolve: the walk asks it for builds, and the engine that builds
-    /// what's missing, for releases (`builder`). `perl_ceiling`: releases that need a newer
-    /// perl than the cpanfile's `requires 'perl'` are passed over: the release's
-    /// META says which perl it needs; MetaCPAN, which perl the older ones need. Not with
-    /// --cached (offline, vendor/cache has what it has) or --frozen (the snapshot decides):
-    /// the check after the build still stands
+    /// what's missing, for releases (`builder`). `perl_ceiling`: a release whose META needs a
+    /// newer perl than the cpanfile's `requires 'perl'` fails before it's configured. Not
+    /// with --cached (offline, vendor/cache has what it has) or --frozen (the snapshot
+    /// decides): the check before the snapshot is written still stands
     fn picker(&self, snapshot: Option<&Snapshot>, mirror: Option<&str>, rebuild: bool, perl_ceiling: bool) -> std::sync::Arc<crate::resolve::Picker> {
         // the source policy holds before any lookup the Picker makes, the first walk's too
         let _ = self.sources();
@@ -1329,8 +1328,7 @@ impl App {
         picker.share_git_revs(&self.git_revs);
         if perl_ceiling && let Some(v) = self.perl_ceiling() {
             // the cpanfile's `requires 'perl'`, not the perl in use
-            picker.set_perl_ceiling(v, false);
-
+            picker.set_perl_ceiling(v);
         }
         std::sync::Arc::new(picker)
     }
@@ -1402,7 +1400,7 @@ impl App {
     }
 
     /// Have `b` build `targets`; what it built or reused so far. A failure is reported
-    /// here and remembered (`build_failure`, `bailed`, `perl_refused`), not returned: the
+    /// here and remembered (`build_failure`, `bailed`, `perl_too_new`), not returned: the
     /// walk that follows says what's still missing, and why.
     fn run_builder(&self, b: &mut Builder, targets: Vec<crate::engine::Target>) -> Vec<PathBuf> {
         let ok = b.engine.build_targets(targets).ok();
@@ -1417,7 +1415,7 @@ impl App {
         *self.tests_failed.borrow_mut() = b.engine.tests_failed();
         *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
         *self.unreachable.borrow_mut() = b.engine.unreachable();
-        *self.perl_refused.borrow_mut() = b.engine.perl_refused();
+        *self.perl_too_new.borrow_mut() = b.engine.perl_too_new();
         self.reload_repo();
         // remembered so that a resulting "Can't find an artifact" points at the real failure
         if !ok {
@@ -1484,8 +1482,9 @@ impl App {
                 None => format!("error: {module} (from {src}) didn't install\n"),
             };
         }
-        if let Some(e) = self.explain_perl_refused(module) {
-            return e;
+        // its release needs a newer perl: the list of those says so (`perl_too_new_error`)
+        if self.perl_too_new.borrow().values().any(|(m, _, _)| m == module) {
+            return String::new();
         }
         let req = Requirement::parse(req).unwrap_or_default();
         // the main CLI's --frozen: the snapshot says which release it is; no index is asked
@@ -1545,7 +1544,7 @@ impl App {
                         if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
                             return e;
                         }
-                        if let Some(e) = self.explain_perl_too_new(&name, &f.distfile, module, &req, &v) {
+                        if let Some(e) = self.explain_perl_too_new(&name, module, &v) {
                             return e;
                         }
                         return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
@@ -1604,40 +1603,28 @@ impl App {
         ))
     }
 
-    /// The main CLI, with no `requires 'perl'` in the cpanfile (none to pick releases by):
-    /// `dist` (`module`'s release, at `version`, from `pathname`) wasn't built because it needs a newer perl
-    /// than the one in use. Says so, with the line that has releases picked for this perl,
-    /// and the newest older release that runs on it when MetaCPAN knows one.
-    fn explain_perl_too_new(&self, dist: &str, pathname: &str, module: &str, req: &Requirement, version: &str) -> Option<String> {
+    /// The main CLI, with no `requires 'perl'` in the cpanfile (none to check releases by):
+    /// `dist` (`module`'s release, at `version`) wasn't built because it needs a newer perl
+    /// than the one in use. Says so, with the line that keeps an older release.
+    fn explain_perl_too_new(&self, dist: &str, module: &str, version: &str) -> Option<String> {
         if self.min_perl().is_some() {
             return None;
         }
         let want = self.perl_needed.borrow().get(dist)?.clone();
         let running = Version::parse(&self.perl().version)?;
-        // the cpanfile's range for it, when it names it: `req` is what the walk wanted, the
-        // release it picked included
-        let named = self.cpanfile().ok().and_then(|cf| ["runtime", "test", "develop"].iter().find_map(|p| cf.prereqs.get(p, "requires").and_then(|r| r.get(module).cloned())));
-        let range = match named {
-            Some(r) => Some(r).filter(|r| !r.is_empty() && r != "0"),
-            None => (!req.is_any()).then(|| req.as_string()),
-        };
-        let older = crate::cooldown::older_release_for_perl(Some(self.ctx.settings.cooldown()).filter(|c| c.applies(module, Some(&crate::cooldown::dist_name(pathname)))), &self.http, &cache_dir(), module, range.as_deref(), version, &running)
-            .map(|f| format!(" ({} does)", crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&f.distfile)).distvname))
-            .unwrap_or_default();
-        Some(format!(
-            "error: {dist} (for {module}) needs perl {want}, and the perl in use is {}. To pick releases that run on it{older}, add requires 'perl', '{}' to the cpanfile\n",
-            crate::perl::dotted(&running.canonical()),
-            running.canonical()
-        ))
+        Some(format!("error: {dist} (for {module}) needs perl {want}, and the perl in use is {}. To keep an older release, add requires '{module}', '< {version}' to the cpanfile\n", crate::perl::dotted(&running.canonical())))
     }
 
-    /// The main CLI: `module` wasn't built because no release in the range asked
-    /// runs on the cpanfile's requires 'perl'
-    fn explain_perl_refused(&self, module: &str) -> Option<String> {
-        let refused = self.perl_refused.borrow();
-        let (range, lowest) = refused.get(module)?;
+    /// The main CLI: the releases whose META needs a newer perl than the cpanfile's
+    /// requires 'perl' (`Engine::perl_too_new`), all of them, and what to do
+    fn explain_perl_too_new_releases(&self) -> Option<String> {
         let min = self.min_perl()?;
-        Some(format!("error: no release of {module} satisfies {} and runs on perl {}, the cpanfile's requires 'perl'; the oldest needs perl {lowest}\n", show_req(range), min.canonical()))
+        let found = self.perl_too_new.borrow();
+        if found.is_empty() {
+            return None;
+        }
+        let list: Vec<(String, String, String, String)> = found.iter().map(|(d, (m, v, want))| (d.clone(), m.clone(), v.clone(), want.clone())).collect();
+        Some(format!("error: {}", perl_too_new_error(&min, &list)))
     }
 
     // ---- install / update -----------------------------------------------------------
@@ -1946,7 +1933,7 @@ impl App {
                 GitRefresh::Named(names)
             };
         }
-        // the mode in effect before any lookup, the perl ceiling's prefetch included
+        // the mode in effect before any lookup, the cooldown's prefetch included
         let _ = self.sources();
         let mut requirements = self.requirements()?;
 
@@ -1975,11 +1962,9 @@ impl App {
                 _ => None,
             };
             // the newest release on CPAN (or the project's mirror) that fits, and that the
-            // cooldown and the perl ceiling allow
+            // cooldown allows: which perl it needs is its META's to say, once it's fetched
             let found = self.lookups().newest(module, version.as_deref().or(range.as_deref()), &mut |line| crate::event::say(line));
             let Ok(found) = found else {
-                // no release it allows is known to run on the perl ceiling: the requirement
-                // stays as asked, and the engine or the check after the build says why
                 // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN"
                 let sources = self.sources();
                 let place = match (self.index_set().is_some(), self.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal)) {
@@ -2163,12 +2148,10 @@ impl App {
                 });
             }
             checks.extend(missing.map.keys().cloned());
-            // which perl each release needs, from MetaCPAN in a request or two, not one
-            // each; or, under a cooldown, when each was released, asked all at once
-            let ceiling = self.perl_ceiling().is_some();
-            if ceiling || self.ctx.settings.cooldown().active() {
+            // under a cooldown, when each release was released, asked all at once
+            if self.ctx.settings.cooldown().active() {
                 let lookups = self.lookups();
-                let wanted = |m: &str, f: &crate::index::Found| ceiling || self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)));
+                let wanted = |m: &str, f: &crate::index::Found| self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)));
                 let paths: std::collections::BTreeSet<String> = match self.index_set() {
                     // the main CLI's indexes: each module's latest, from the index that has it
                     Some(_) => checks.iter().filter_map(|m| lookups.latest(m).map(|(f, _)| f).filter(|f| wanted(m, f))).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect(),
@@ -2179,11 +2162,7 @@ impl App {
                     }
                 };
                 let paths: Vec<String> = paths.into_iter().collect();
-                if ceiling {
-                    crate::cooldown::prefetch(&self.http, &cache_dir(), &paths);
-                } else {
-                    crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &paths);
-                }
+                crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &paths);
             }
             for m in checks {
                 check(&mut requirements, &m, false, None)?;
@@ -2351,17 +2330,14 @@ impl App {
     /// nothing is missing or the engine couldn't build what it was asked for.
     /// `test_deps`: the extra requirements `bead test-deps` puts on @INC (no "latest"
     /// floor, no Using lines).
-    fn resolve_and_build(&self, mut root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<ResolvedGraph> {
+    fn resolve_and_build(&self, root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<ResolvedGraph> {
         self.resolve_git_pins()?;
         if !test_deps {
             self.check_vendor_cache(snapshot, &root)?;
         }
         let mirror = self.mirror();
-        // what keeps out the releases that need a newer perl than the cpanfile's requires
-        // 'perl', added as the walks find them (`deferred`: the modules they narrow), and,
-        // for `bead run --with` in a project, the project's versions, which it keeps
-        let mut constraints: Vec<Constraint> = self.ctx.locked.as_ref().map(|l| l.constraints()).unwrap_or_default();
-        let mut deferred: HashSet<String> = HashSet::new();
+        // `bead run --with` in a project: the project's versions, which it keeps
+        let constraints: Vec<Constraint> = self.ctx.locked.as_ref().map(|l| l.constraints()).unwrap_or_default();
         let mut builder: Option<Builder> = None;
         // what the engine built or reused so far: its picks
         let mut picked: Option<HashSet<PathBuf>> = None;
@@ -2374,36 +2350,26 @@ impl App {
         // for the releases of what's missing
         let picker = self.picker(snapshot, mirror.as_deref(), false, !test_deps);
         loop {
-            let (artifacts, missing, graph, merged, pins) = {
+            let (missing, graph, merged, pins) = {
                 let mut merged = root.clone();
                 let mut missing = Requirements::default();
-                let mut artifacts = vec![];
                 let repo = self.repo();
                 // new requirements (all of them, without a snapshot) resolve to the latest (Carmel #65)
                 let mut resolver = self.resolver(&repo, snapshot);
                 resolver.picked = picked.as_ref();
-                resolver.deferred = deferred.clone();
                 resolver.constraints = constraints.clone();
                 resolver.picker = &picker;
                 resolver.latest = self.prefer_latest.get() && !self.frozen.get() && !test_deps;
                 resolver.resolve(
                     &mut merged,
-                    &mut |a, _| {
-                        artifacts.push(a.path.clone());
-                    },
+                    &mut |_, _| {},
                     &mut |m, v, _| missing.add(m, v),
                 )?;
                 let pins = resolver.unbuilt_pins.take();
                 *self.on_core.borrow_mut() = resolver.on_core.take();
                 let rec = resolver.graph.into_inner();
-                (artifacts, missing, ResolvedGraph { repo: repo.clone(), rec }, merged, pins)
+                (missing, ResolvedGraph { repo: repo.clone(), rec }, merged, pins)
             };
-            if missing.map.is_empty() && !test_deps && !self.frozen.get() && self.narrow_for_perl(&artifacts, &graph.rec, &mut root, &mut constraints, &mut deferred)? {
-                // walked again with the new constraints: the engine picks the narrowed
-                // modules, as it knows what's on CPAN, where the artifact repository may have
-                // no older release at all
-                continue;
-            }
             if missing.map.is_empty() {
                 return Ok(graph);
             }
@@ -2439,10 +2405,10 @@ impl App {
                     .collect();
                 // bead run --with: a module the project's versions narrow, which says what to do
                 let hint = self.ctx.locked.as_ref().map(|l| &l.held).filter(|h| constraints.iter().any(|c| missing.map.contains_key(&c.module) && h.is_snapshot(&c.why))).map(|h| format!("{}\n", h.hint));
-                // a dependency no release of which runs on the cpanfile's perl: what it's for
-                // shows as "wasn't built" below
-                let refused: Vec<String> = self.perl_refused.borrow().keys().filter(|m| !missing.map.contains_key(*m)).cloned().collect();
-                lines.extend(refused.iter().filter_map(|m| self.explain_perl_refused(m)));
+                // the releases that need a newer perl than the cpanfile's, all at once: what
+                // a dependency of them is for shows as "wasn't built" below
+                lines.retain(|l| !l.is_empty());
+                lines.extend(self.explain_perl_too_new_releases());
                 // a dependency the engine found whose archive didn't download (the walk's
                 // missing modules say only that what they need failed): its cause, once
                 lines.extend(self.unexplained_fetch_failures(&missing));
@@ -2547,48 +2513,6 @@ impl App {
 
     }
 
-    /// A release in this pass that needs a newer perl than the cpanfile's
-    /// `requires 'perl'` allows gets a constraint below it on each module it was picked for,
-    /// so the next pass picks an older release. Not for a module the cpanfile pins (`dist`,
-    /// `url`, `git`) or asks for at a version only that release has (`== 3.24`): those stay,
-    /// and the snapshot check says why it isn't written. True if a constraint was added.
-    fn narrow_for_perl(&self, artifacts: &[PathBuf], graph: &GraphRec, root: &mut Requirements, constraints: &mut Vec<Constraint>, deferred: &mut HashSet<String>) -> Result<bool> {
-        let Some(min) = self.min_perl() else { return Ok(false) };
-        let repo = self.repo();
-        let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.by_path(p)).collect();
-        let too_new = too_new_for_perl(&arts, &min);
-        if too_new.is_empty() {
-            return Ok(false);
-        }
-        let cpanfile = self.requirements()?;
-        let resolver = self.resolver(&repo, None);
-        let mut added = false;
-        for (a, need) in too_new {
-            let Some(&node) = graph.index.get(&a.path) else { continue };
-            let modules: std::collections::BTreeSet<&str> = graph.roots.iter().chain(graph.edges.iter().flatten()).filter(|e| e.to == Some(node)).map(|e| e.module.as_str()).collect();
-            for m in modules {
-                let v = a.version_str_for(m);
-                if v == "0" || resolver.pin_for(m).is_some() {
-                    continue;
-                }
-                let req = format!("< {v}");
-                if cpanfile.clone().try_add(m, &req).is_err() {
-                    continue;
-                }
-                // `bead update` asked for the latest: back to what the cpanfile asks
-                if root.clone().try_add(m, &req).is_err() {
-                    root.map.insert(m.to_string(), cpanfile.get(m).unwrap_or("0").to_string());
-                }
-                crate::event::say(&format!("{} needs perl {need}, and the cpanfile's requires 'perl' allows {}: looking for an older {m}", a.distname(), min.canonical()));
-                let why = format!("the cpanfile's requires 'perl' allows {}, and {} needs perl {need}", min.canonical(), a.distname());
-                constraints.push(Constraint { module: m.to_string(), req, why });
-                deferred.insert(m.to_string());
-                added = true;
-            }
-        }
-        Ok(added)
-    }
-
     // ---- outputs --------------------------------------------------------------------
 
     /// Write the snapshot of `artifacts` and its .sha256 (`stage_snapshot`), now
@@ -2604,16 +2528,9 @@ impl App {
         check_one_release_each(artifacts, self.core())?;
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot there
         if let Some(min) = self.min_perl() {
-            let too_new: Vec<String> = too_new_for_perl(artifacts, &min)
-                .into_iter()
-                .map(|(a, want)| format!("  {} needs perl {want}; to keep an older release: requires '{}', '< {}';\n", a.distname(), a.package().replace('-', "::"), a.version_str()))
-                .collect();
+            let too_new: Vec<(String, String, String, String)> = too_new_for_perl(artifacts, &min).into_iter().map(|(a, want)| (a.distname(), a.package().replace('-', "::"), a.version_str().to_string(), want)).collect();
             if !too_new.is_empty() {
-                bail!(
-                    "cpanfile.snapshot isn't written: the cpanfile's requires 'perl' allows perl {}, and\n{}Add that to the cpanfile, or raise requires 'perl'.\n",
-                    min.canonical(),
-                    too_new.concat()
-                );
+                bail!("cpanfile.snapshot isn't written: {}", perl_too_new_error(&min, &too_new));
             }
         }
         let mut snap = Snapshot::new();
@@ -3602,6 +3519,14 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
     }))
 }
 
+
+/// What's wrong with `releases` (distvname, a module of it, its version, the perl its META
+/// needs), each of which needs a newer perl than `min`, the cpanfile's requires 'perl', and
+/// the cpanfile lines that keep older ones
+fn perl_too_new_error(min: &Version, releases: &[(String, String, String, String)]) -> String {
+    let lines: String = releases.iter().map(|(d, m, v, want)| format!("  {d} needs perl {want}; to keep an older release: requires '{m}', '< {v}';\n")).collect();
+    format!("the cpanfile's requires 'perl' allows perl {}, and\n{lines}Add that to the cpanfile, or raise requires 'perl'.\n", min.canonical())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

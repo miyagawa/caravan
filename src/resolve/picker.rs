@@ -4,10 +4,10 @@
 //! (`Resolver`) asks for a build (`Picker::build`); what none of the sources has built is
 //! missing, and the engine's task for it asks the same list for a release
 //! (`Picker::release`), from its own thread: the lookups run in parallel, as the builds do.
-//! The policies that pass a release over for an older one are here too: the cooldown and
-//! the perl ceiling. cpanm's `--cascade-search` is a mode of the list (`Picker::cascade`).
+//! The policy that passes a release over for an older one is here too, the cooldown, and
+//! the perl ceiling's check of a release's META. cpanm's `--cascade-search` is a mode of the list (`Picker::cascade`).
 
-use super::{artifact_perl_too_new, same_pause_path, Query, Resolver};
+use super::{same_pause_path, Query, Resolver};
 use crate::cpanfile::CpanFile;
 use crate::dist::Dist;
 use crate::engine::{perl_too_new, satisfy_version};
@@ -65,8 +65,7 @@ pub(crate) enum Source {
     /// date; a module in `Resolver::deferred`. No build.
     Deferred,
     /// the artifact repository: the newest build that fits, at the index's latest version
-    /// when there's a "latest" floor (Carmel #65), and not one too new for the perl ceiling.
-    /// A build only.
+    /// when there's a "latest" floor (Carmel #65). A build only.
     Artifacts,
     /// what's asked for says where it is: a git repository, a URL, a directory or an
     /// archive, a PAUSE path. A release only.
@@ -140,14 +139,6 @@ impl Tally {
     }
 }
 
-/// What the perl ceiling makes of a release: go on with it, an older release in its
-/// place, or none (no release in the range runs on the ceiling)
-pub(crate) enum PerlPick {
-    Fits,
-    Older(Box<Dist>),
-    Refused,
-}
-
 /// A mirror's 02packages, loaded at most once and shared between jobs (or why it couldn't be).
 type IndexCell = Arc<OnceLock<Result<Arc<PackagesIndex>, String>>>;
 
@@ -162,8 +153,6 @@ pub(crate) enum Unfit {
     NotFound,
     /// every one that fits is within the cooldown (said to the caller)
     Cooldown,
-    /// none that fits is known to run on the perl ceiling
-    Perl,
     /// an index that owns modules couldn't be read: why
     Unreachable(String),
 }
@@ -238,17 +227,16 @@ pub(crate) struct Picker {
     pub(crate) cpanfile: OnceLock<CpanFile>,
     /// the run's targets that are sources, by how they were spelled (`engine::Target`)
     pub(crate) typed: Mutex<HashMap<String, crate::target::Source>>,
-    /// the cpanfile's `requires 'perl'`, or the perl in use (then the flag is set): a
-    /// release from CPAN that needs a newer perl is passed over for the newest older one
-    /// that fits, before it's built
-    ceiling: OnceLock<(Version, bool)>,
+    /// the cpanfile's `requires 'perl'`: a release whose META needs a newer perl fails,
+    /// before it's configured (`check_perl`)
+    ceiling: OnceLock<Version>,
     /// module -> the snapshot's release for it, where the walk found that dist isn't built
     snapshot_pins: Mutex<HashMap<String, Found>>,
     /// module -> the build the walk picked for it, and the module's version there
     picks: Mutex<HashMap<String, (PathBuf, String)>>,
-    /// modules no release of which, within what's asked of them, runs on the perl ceiling:
-    /// module => (the range, the lowest perl a release in it needs)
-    perl_refused: Mutex<BTreeMap<String, (String, String)>>,
+    /// the releases that failed for needing a newer perl than the ceiling: distvname =>
+    /// (the module it was for, its version there, the perl its META needs)
+    perl_too_new: Mutex<BTreeMap<String, (String, String, String)>>,
     /// the list core is counted by (`perl::core_count`): `--target-perl`'s perl, a
     /// project's `requires 'perl'` floor (the list `App::core` gives the walk), or for any
     /// other self-contained lib this perl's own. Unset where what's installed in perl's
@@ -331,7 +319,7 @@ impl Picker {
             ceiling: OnceLock::new(),
             snapshot_pins: Mutex::new(HashMap::new()),
             picks: Mutex::new(HashMap::new()),
-            perl_refused: Mutex::new(BTreeMap::new()),
+            perl_too_new: Mutex::new(BTreeMap::new()),
             core: OnceLock::new(),
             settings: opts.settings.clone(),
             git_revs: Default::default(),
@@ -348,12 +336,6 @@ impl Picker {
     /// The run's cooldown and its exemptions
     fn cooldown_policy(&self) -> &crate::cooldown::Policy {
         self.settings.cooldown()
-    }
-
-    /// The run's cooldown, when it applies to `module` (from `dist`, when known)
-    fn cooldown_for(&self, module: &str, dist: Option<&str>) -> Option<&crate::cooldown::Policy> {
-        let c = self.cooldown_policy();
-        c.applies(module, dist).then_some(c)
     }
 
     // ---- what a run sets before it asks ---------------------------------------------
@@ -390,10 +372,9 @@ impl Picker {
         let _ = self.pins_index.set(Some(index));
     }
 
-    /// Pass over releases that need a newer perl than `v` (the cpanfile's `requires 'perl'`,
-    /// or with `running`, the perl in use) for the newest older release that fits
-    pub(crate) fn set_perl_ceiling(&self, v: Version, running: bool) {
-        let _ = self.ceiling.set((v, running));
+    /// Fail a release whose META needs a newer perl than `v`, the cpanfile's `requires 'perl'`
+    pub(crate) fn set_perl_ceiling(&self, v: Version) {
+        let _ = self.ceiling.set(v);
     }
 
     /// Count core by `list` (see `core`). The first list set stays: `--target-perl`'s
@@ -413,9 +394,6 @@ impl Picker {
         self.core.get_or_init(own)
     }
 
-    pub(crate) fn ceiling(&self) -> Option<&Version> {
-        self.ceiling.get().map(|(v, _)| v)
-    }
 
     /// The walk's pick for each module: a task uses that build as it is, while it fits
     /// what's wanted of the module (`Source::Picked`)
@@ -429,8 +407,8 @@ impl Picker {
         self.snapshot_pins.lock().unwrap().extend(pins);
     }
 
-    pub(crate) fn perl_refused(&self) -> BTreeMap<String, (String, String)> {
-        self.perl_refused.lock().unwrap().clone()
+    pub(crate) fn perl_too_new(&self) -> BTreeMap<String, (String, String, String)> {
+        self.perl_too_new.lock().unwrap().clone()
     }
 
     fn http(&self) -> &Http {
@@ -524,7 +502,7 @@ impl Picker {
     /// Ask one source for a build of `q.module`: None when it doesn't apply (the next one is
     /// asked), Some(None) when it applies and has none (the module is missing)
     fn build_from<'a>(&self, src: &Source, r: &Resolver<'a>, q: &Query<'_, 'a>) -> Option<Option<&'a Artifact>> {
-        let (module, want, root) = (q.module, q.want, q.root);
+        let (module, root) = (q.module, q.root);
         let ok = |a: &Artifact| r.usable(a, q.pin);
         let repo = r.repo;
         match src {
@@ -601,29 +579,7 @@ impl Picker {
                     f.version.clone().filter(|v| v != "undef" && root.accepts_module(module, v) && root.map.keys().all(|m| m == module || fits(m)))
                 });
                 let floor = latest.as_deref().and_then(Version::parse);
-                let pick = |floor: Option<&Version>, fits: &dyn Fn(&Artifact) -> bool| {
-                    repo.find_match(module, |a| ok(a) && from_owner(a) && r.accepts(root, module, &a.distname(), a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
-                };
-                // not a release that needs a newer perl than the cpanfile's: a task
-                // would pass it over
-                let ceiling = self.ceiling().filter(|_| !want.trim_start().starts_with("=="));
-                Some(match ceiling {
-                    None => pick(floor.as_ref(), &|_| true),
-                    Some(c) => {
-                        let fits = |a: &Artifact| artifact_perl_too_new(a, c).is_none();
-                        pick(floor.as_ref(), &fits).or_else(|| {
-                            // the latest needs a newer perl: the newest release that fits
-                            let newest = pick(floor.as_ref(), &|_| true)?;
-                            // an index other than CPAN owns it: no public release stands in
-                            if self.privately_owned(module) {
-                                return None;
-                            }
-                            let dist = crate::cooldown::dist_name(newest.pathname());
-                            let older = crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&dist)), self.http(), &crate::cache_dir(), module, Some(want), latest.as_deref()?, c)?;
-                            pick(Some(&Version::parse(older.version.as_deref()?)?), &fits)
-                        })
-                    }
-                })
+                Some(repo.find_match(module, |a| ok(a) && from_owner(a) && r.accepts(root, module, &a.distname(), a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) == f)))
             }
             Source::Dev | Source::Target | Source::Index(_) => None,
         }
@@ -1377,22 +1333,15 @@ impl Picker {
         Ok(self.index(&url).ok())
     }
 
-    /// Whether the main CLI takes `module` from an index that isn't public CPAN, or from the
-    /// one it's pinned to, whatever its host: no release from elsewhere stands in for it (an
-    /// older one for the cooldown or the perl ceiling)
-    fn privately_owned(&self, module: &str) -> bool {
-        self.plan.is_some() && (self.pin(module).is_some() || self.private_owner(module).is_some_and(|o| o.is_ok_and(|o| o.is_some_and(|o| !o.public))))
-    }
-
     /// The newest release with `module` that fits `version`, asked of the index sources with
     /// no requirer and nothing built: the floor `bead update` raises a module to. The
     /// mirrors' latest when it fits, which is what the history would give; else the
     /// lookup services in the list (cpanmetadb, MetaCPAN: none under mirror-only),
     /// which know the older releases. Then the policies a task's lookup goes by: the
-    /// cooldown (`cooled`) and the perl ceiling, here by MetaCPAN's word on each release,
-    /// as nothing is fetched. What's passed over is said through `say`.
+    /// cooldown (`cooled`). Not the perl ceiling: the release's own META says which perl
+    /// it needs, once a task fetches it (`check_perl`). What's passed over is said through
+    /// `say`.
     pub(crate) fn newest(&self, module: &str, version: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Found, Unfit> {
-        let exact = version.is_some_and(|v| v.trim_start().starts_with("=="));
         let fits = |f: &Found, v: &str| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")));
         let latest = self.latest_checked(module).map_err(Unfit::Unreachable)?;
         let (found, public) = match (latest, version) {
@@ -1427,20 +1376,7 @@ impl Picker {
                 older.ok_or(Unfit::Cooldown)?
             }
         };
-        // the newest release that runs on the perl ceiling (a task passes the newer
-        // ones over too, but only within what it's asked for)
-        let Some(ceiling) = self.ceiling().filter(|_| !exact) else { return Ok(found) };
-        let path = crate::dist::expand_pause_path(&found.distfile);
-        if !crate::cooldown::release_perl(self.http(), &self.cache_dir, &path).is_some_and(|p| !p.is_empty() && perl_too_new(&p, ceiling)) {
-            return Ok(found);
-        }
-        let below = found.version.clone().unwrap_or_default();
-        // an index other than CPAN owns it, or it's pinned: no public release stands in
-        if self.plan.is_some() && (self.pin(module).is_some() || self.privately_owned(module)) {
-            return Err(Unfit::Perl);
-        }
-        crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, ceiling.canonical()));
-        crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&crate::cooldown::dist_name(&found.distfile))), self.http(), &self.cache_dir, module, version, &below, ceiling).ok_or(Unfit::Perl)
+        Ok(found)
     }
 
     /// A lookup service's release of `module` within the range `version`, for `newest`;
@@ -1520,53 +1456,17 @@ impl Picker {
         }
     }
 
-    /// Whether the perl ceiling can pass `dist` over for an older release: a
-    /// release found on CPAN for the module, not one the snapshot pins, the cpanfile takes
-    /// from a dist, url or git, or a requirement asks for exactly (`== 3.24`)
-    pub(crate) fn ceiling_applies(&self, q: &Ask, dist: &Dist) -> bool {
-        self.ceiling.get().is_some()
-            && dist.source == crate::dist::Source::Cpan
-            && !dist.pinned
-            && dist.dir.is_none()
-            && dist.pathname.is_some()
-            && !q.version.is_some_and(|v| v.trim_start().starts_with("=="))
-            && !q.origin.is_some_and(|o| o.elsewhere())
-            && !self.cpanfile.get().and_then(|cf| cf.options_for(q.module)).is_some_and(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some())
-            && !self.privately_owned(q.module)
-    }
-
-    /// When `want` (`dist`'s requirement on perl) asks for a newer perl than the
-    /// ceiling, the newest older release of `module` that fits `version` and, by MetaCPAN,
-    /// the ceiling (and the cooldown, when there is one). Refused, unbuilt, when MetaCPAN says
-    /// no release within `version` runs on the ceiling. Fits to go on with `dist`: it fits,
-    /// or nothing older is known to fit (offline, say), and the lock's check after the build
-    /// says why.
-    pub(crate) fn older_for_perl(&self, job: &mut Job, module: &str, version: Option<&str>, dist: &Dist, want: Option<String>) -> PerlPick {
-        let Some((ceiling, running)) = self.ceiling.get() else { return PerlPick::Fits };
-        let Some(want) = want.filter(|w| perl_too_new(w, ceiling)) else { return PerlPick::Fits };
-        // the ceiling's version, in messages: the perl in use as 5.34.1 (not its `$]`,
-        // 5.034001); `requires 'perl'` as the cpanfile writes it
-        let shown = if *running { crate::perl::dotted(&ceiling.canonical()) } else { ceiling.canonical() };
-        let name = if *running { "the perl in use" } else { "the cpanfile's requires 'perl'" };
-        let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
-        let found = crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&dist.dist)), self.http(), &self.cache_dir, module, version, &below, ceiling);
-        let Some(found) = found else {
-            // every release the range allows needs a newer perl: building one only fails the lock
-            if let Some(lowest) = crate::cooldown::lowest_perl_in_range(self.http(), &self.cache_dir, module, version).filter(|p| perl_too_new(p, ceiling)) {
-                let range = version.unwrap_or("0").to_string();
-                let asked = if range.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", range.trim()) } else { range.clone() };
-                job.fail(&format!("No release of {module} matching {asked} runs on perl {shown}, {name}: the oldest needs perl {lowest}"), true);
-                self.perl_refused.lock().unwrap().insert(module.to_string(), (range, lowest));
-                return PerlPick::Refused;
-            }
-            job.chat(&format!("{} needs perl {want}, newer than {name} ({shown}), and no older {module} is known to fit: using it\n", dist.distvname));
-            return PerlPick::Fits;
-        };
-        let older = self.cpan_module_from(&found, None);
-        let allows = if *running { format!("the perl in use is {shown}") } else { format!("the cpanfile's requires 'perl' allows {shown}") };
-        job.diag(&format!("Skipping {} for {module}: it needs perl {want}, and {allows}; using {}\n", dist.distvname, older.distvname), true);
-        job.emit(&Event::Resolved { module, dist: &older.distvname, pathname: older.pathname.as_deref(), uri: None });
-        PerlPick::Older(Box::new(older))
+    /// Whether `dist` runs on the perl ceiling, by `want`, its requirement on perl from its
+    /// own META (or its build's MYMETA). When it needs a newer perl, `job` fails saying so,
+    /// and the release is remembered for the project's error (`perl_too_new`): no older
+    /// release is looked for, as which perl one needs is known only from its archive.
+    pub(crate) fn check_perl(&self, job: &mut Job, module: &str, dist: &Dist, want: Option<String>) -> bool {
+        let Some(ceiling) = self.ceiling.get() else { return true };
+        let Some(want) = want.filter(|w| perl_too_new(w, ceiling)) else { return true };
+        let version = dist.module_version.clone().filter(|v| !v.is_empty() && v != "undef").unwrap_or_else(|| dist.version.clone());
+        job.fail(&format!("{} needs perl {want}, and the cpanfile's requires 'perl' allows {}", dist.distvname, ceiling.canonical()), true);
+        self.perl_too_new.lock().unwrap().entry(dist.distvname.clone()).or_insert_with(|| (module.to_string(), version, want));
+        false
     }
 }
 

@@ -100,6 +100,9 @@ Each step keeps the four suites green on its own.
    exact version (`== 3.24`) still fail in `save_snapshot`, with the same message as before;
    a range only too-new releases fit fails in the engine, before a build (step 6). Guarded by
    `tests/bead/t/core_modules.t` ("an older release when the newest needs a newer perl").
+   **Removed since:** the perl ceiling no longer picks an older release. `App::narrow_for_perl`
+   is gone, and a too-new release fails the install (step 6). `Constraint` stays, for
+   `bead run --with`.
 
 2. **Phase and relationship on edges. Done.** The project
    resolver's edges carry the phases that ask for them (`Artifact::phased_requirements`,
@@ -213,7 +216,7 @@ Each step keeps the four suites green on its own.
    | Dev | | MetaCPAN's newest, for a module whose dev releases count |
    | Snapshot | the snapshot's dist | that dist's release, where the walk found it unbuilt |
    | CpanfilePin | a build from the cpanfile's `dist`, `url` or `git` | that release, archive or repository; for a `mirror` alone, that mirror's release when its index has one that fits |
-   | Deferred | none: the engine picks (cooldown, perl ceiling) | |
+   | Deferred | none: the engine picks (cooldown) | |
    | Artifacts | the newest build that fits, at the "latest" floor (a module's own `mirror`'s, when its index has the module) | |
    | Target | | what the target names: a URL, a path, a repository, a PAUSE path |
    | Index | | the index's or service's release, which the cooldown may pass over |
@@ -223,8 +226,8 @@ Each step keeps the four suites green on its own.
    it calls `Picker::release` (the old `Engine::picked`, `resolve_name`, `search_module` and
    `cooldown`) from its own thread, so the lookups stay parallel; what's said goes to the
    task's `Job`, and the network errors of a lookup come back in its result (`Miss`) rather
-   than through a thread-local. `Picker::older_for_perl` is the perl ceiling, which a task
-   applies again once it has the archive's META. `Picker::peek` answers from the indexes
+   than through a thread-local. `Picker::check_perl` is the perl ceiling, which a task
+   applies once it has the archive's META. `Picker::peek` answers from the indexes
    already loaded, for the lookahead. `App::resolve_and_build` makes one Picker
    (`App::picker`, from the options its engine gets) and gives it to the walk and to the
    engine (`Engine::with_picker`): the walk's unbuilt snapshot pins go to it
@@ -436,6 +439,16 @@ Each step keeps the four suites green on its own.
    place, this is a filter on the Index/MetaDB/MetaCPAN sources rather than a second look in
    the engine. Guarded by the same subtest in bead `core_modules.t`, which now checks the
    `finished` events: 3.24 and 3.22 are never built.
+   **Removed since:** picking an older release for the perl ceiling, and with it every guess
+   from MetaCPAN about which perl a release needs: `older_for_perl`, `PerlPick`,
+   `cooldown::older_release_for_perl`, `cooldown::lowest_perl_in_range`, `cooldown::prefetch`,
+   `release_perl` and its `release-perl-metacpan` cache, the ceiling in `Picker::newest` and in
+   the walk's artifact source, and `App::narrow_for_perl`. The archive's META (its build's
+   MYMETA) is the only word on the perl a release needs, and a release that needs a newer perl
+   than `requires 'perl'` fails the install before it's configured, all of them listed at once
+   with the line that keeps an older one (`Picker::check_perl`, `Engine::perl_too_new`). What
+   it saved (an older release found without asking) didn't pay for the guessing, which was
+   wrong whenever MetaCPAN lagged the index or didn't know the release.
 
 ## Risks
 

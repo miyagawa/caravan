@@ -304,8 +304,7 @@ pub(crate) struct Resolver<'a> {
     pub(crate) unbuilt_pins: std::cell::RefCell<HashMap<String, crate::index::Found>>,
     /// requirements that narrow a module without asking for it
     pub(crate) constraints: Vec<Constraint>,
-    /// the sources, in order, and the perl ceiling: an artifact that needs a newer perl
-    /// isn't taken for a module nothing pins
+    /// the sources, in order
     pub(crate) picker: &'a Picker,
     /// what the walk chose: the commands that show the project read it
     pub(crate) graph: std::cell::RefCell<GraphRec>,
@@ -582,11 +581,10 @@ impl ResolvedGraph {
     }
 }
 
-/// One lookup of the walk: the module, its merged requirement, the snapshot's dist for it
+/// One lookup of the walk: the module, the snapshot's dist for it
 /// (when that dist fits), the cpanfile's pin, and every requirement merged so far
 pub(crate) struct Query<'q, 'a> {
     pub(crate) module: &'q str,
-    pub(crate) want: &'q str,
     pub(crate) dist: Option<&'a SnapshotDist>,
     pub(crate) pin: Option<&'q Pin>,
     pub(crate) root: &'q Requirements,
@@ -792,7 +790,7 @@ impl<'a> Resolver<'a> {
                 let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds" };
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot{hint}\n");
             }
-            let q = Query { module, want: &want, dist, pin, root: &work.wanted };
+            let q = Query { module, dist, pin, root: &work.wanted };
             let Some(a) = self.picker.build(self, &q) else {
                 if let Some(d) = dist {
                     want = d.provides.get(module).cloned().flatten().unwrap_or_else(|| "0".into());
