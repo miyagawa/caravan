@@ -89,7 +89,8 @@ impl Manifest {
             let rel: Vec<String> = files
                 .iter()
                 .filter(|f| f.file_name().is_none_or(|n| n != ".exists"))
-                .filter_map(|f| f.strip_prefix(&root).ok().map(|r| r.to_string_lossy().into_owned()))
+                // "Foo/Bar.pm" with `/` on every platform, as perl's %INC has it
+                .filter_map(|f| f.strip_prefix(&root).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")))
                 .collect();
             if !rel.is_empty() {
                 m.dirs.insert(d.to_string(), rel);

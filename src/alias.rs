@@ -212,7 +212,8 @@ fn spell(tool: &str, arg: &str) -> Result<String, Stop> {
             None => format!("git+{url}"),
         },
         Target::Source(Source::Url(u)) => match crate::http::file_url_path(&u) {
-            Some(Ok(p)) if p.is_absolute() || p.starts_with(".") || p.starts_with("..") => path(&p),
+            // a rooted path (`/srv/x` on Windows has a root but no drive) is passed on as one
+            Some(Ok(p)) if p.has_root() || p.starts_with(".") || p.starts_with("..") => path(&p),
             Some(Ok(p)) => format!("./{}", path(&p)),
             Some(Err(e)) => return Err(usage(tool, &e.to_string())),
             None => u,
