@@ -317,6 +317,10 @@ pub(crate) struct Picker {
     /// `latest_checked`'s answers, by module: each is asked once a run
     owners: Mutex<HashMap<String, Result<Option<Owned>, String>>>,
     pub(crate) mirrors: Vec<String>,
+    /// where a release named by its PAUSE path (`dist:AUTHOR/FILE`) is fetched from: the
+    /// mirrors, or, for CPAN by default, CPAN's archive chain, so a release purged from CPAN
+    /// is still on BackPAN
+    release_mirrors: Vec<String>,
     /// the main CLI's package indexes: its lookups, pins and archive URLs. None: a
     /// front end's mirrors and modes
     pub(crate) plan: Option<crate::indexes::IndexSet>,
@@ -382,9 +386,17 @@ impl Picker {
             Some(p) => p.download_mirrors(),
             None => opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect(),
         };
+        // CPAN by default: none given, or www.cpan.org alone (the engine's default)
+        let cpan_default = opts.mirrors.iter().all(|m| m.trim_end_matches('/') == crate::indexes::CPAN.trim_end_matches('/'));
+        let release_mirrors = if plan.is_none() && cpan_default && !opts.offline && !opts.mirror_only {
+            crate::indexes::CPAN_ARCHIVES.iter().map(|s| s.to_string()).collect()
+        } else {
+            mirrors.clone()
+        };
         if mirrors.is_empty() {
             mirrors.push(crate::indexes::CPAN.to_string());
         }
+        let release_mirrors = if release_mirrors.is_empty() { mirrors.clone() } else { release_mirrors };
         // what the run may contact
         let services = match &plan {
             Some(p) => crate::sources::Sources::for_indexes(p),
@@ -414,6 +426,7 @@ impl Picker {
             owners: Default::default(),
             strict_pins_no_dev: opts.strict_pins_no_dev,
             mirrors,
+            release_mirrors,
             plan,
             cpan_index,
             services,
@@ -968,7 +981,7 @@ impl Picker {
                 }
                 dist(d)
             }
-            S::Dist(p) => dist(cpan_dist(job, module, &p, None, &self.mirrors)),
+            S::Dist(p) => dist(cpan_dist(job, module, &p, None, &self.release_mirrors)),
         }
     }
 
