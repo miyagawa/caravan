@@ -82,7 +82,8 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
     let app = App::new(verbose, ctx);
     // one install at a time per project; `bead run` waits on it too. Every
-    // command that writes the snapshot takes it: test-deps pins its dists there, and
+    // command that writes the snapshot takes it, and test-deps, which reads it and
+    // builds what the suites need, so it never reads a half-written one;
     // audit --fix updates
     let writes_snapshot = matches!(cmd.as_str(), "install" | "update" | "reinstall" | "add" | "remove" | "test-deps") || cmd == "audit" && args.iter().any(|a| a == "--fix");
     // bead add's arguments and names, before the lock: a bad one leaves nothing behind, not

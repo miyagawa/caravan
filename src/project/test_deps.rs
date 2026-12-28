@@ -1,20 +1,23 @@
-//! `bead test-deps` (the main CLI's; Carmel has none): the test suites of the resolved dependencies, run against exactly that set.
+//! `bead test-deps` (the main CLI's; Carmel has none): the test suites of the project's dependencies, run with the project's versions.
 
 use super::*;
 use anyhow::Context as _;
 
 impl App {
-    /// Run the test suites of the resolved dependency set against exactly that set.
+    /// Run the test suites of the selected features' dependencies with the project's
+    /// versions, and the test requirements they need on top, resolved for the run.
     pub(super) fn cmd_test_deps(&self, args: &[String]) -> Result<()> {
         let mut jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let mut only: Vec<String> = vec![];
-        let mut timeout = std::time::Duration::from_secs(30 * 60);
+        // a suite's time without output: bead.toml's test-timeout (BEAD_TEST_TIMEOUT), 30
+        // minutes without one; 0 is no limit
+        let mut timeout = Some(self.ctx.settings.timeouts().test).filter(|s| *s > 0).map(std::time::Duration::from_secs);
         let mut it = args.iter();
         while let Some(a) = it.next() {
             if a == "--timeout" {
                 let v = it.next().ok_or_else(|| crate::UsageError::missing_value("--timeout <SECONDS>"))?;
                 let secs: u64 = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--timeout <SECONDS>", "it's a number of seconds"))?;
-                timeout = std::time::Duration::from_secs(secs.max(1));
+                timeout = Some(std::time::Duration::from_secs(secs.max(1)));
             } else if a == "-j" || a == "--jobs" {
                 let v = it.next().ok_or_else(|| crate::UsageError::missing_value("--jobs <JOBS>"))?;
                 jobs = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
@@ -27,48 +30,38 @@ impl App {
             }
         }
 
-        let main = self.resolved()?;
+        // the suites: the selected features' requirements and what they need to configure,
+        // build or run. The other features' dists stay pinned, and aren't tested.
+        let graph = self.graph()?;
+        let chosen = self.selected_features()?;
+        let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
+        let reqs = self.requirements_without(&[], &left_out)?;
+        let main = graph.dependency_closure(|m| reqs.map.contains_key(m));
         let snapshot = self.snapshot()?;
         let selected = |a: &Artifact| (only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o)) && a.path.join("t").is_dir();
 
-        // test requirements of the suites to run, resolved against the artifact repository (built if missing)
+        // the test requirements of the suites to run, and whose tests ask for each
         let mut test_reqs = Requirements::default();
+        let mut why: HashMap<String, Vec<String>> = HashMap::new();
         {
             let repo = self.repo();
-            for p in &main {
-                if let Some(a) = repo.by_path(p)
-                    && selected(a)
-                    && let Some(meta) = a.meta()
-                        && let Some(m) = meta.prereqs.get("test", "requires") {
-                            for (module, r) in m {
-                                test_reqs.add(module, r);
-                            }
-                        }
-            }
-        }
-        let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), true)?.paths();
-        // pin them: the snapshot gains the test requirements' dists, which installs then keep,
-        // so the next run tests against the same set
-        if !self.frozen.get() {
-            let repo = self.repo();
-            let mut all: Vec<&Artifact> = main.iter().filter_map(|p| repo.by_path(p)).collect();
-            for p in &test_arts {
-                if let Some(a) = repo.by_path(p)
-                    && !all.iter().any(|b| b.path == a.path)
-                {
-                    all.push(a);
-                }
-            }
-            let before = snapshot_dist_keys(snapshot.as_ref());
-            self.save_snapshot(&all)?;
-            let after = snapshot_dist_keys(self.snapshot()?.as_ref());
-            if before != after && !crate::event::errors_only() {
-                println!("Pinned the test suites' requirements in cpanfile.snapshot:");
-                for c in dist_changes(&before, &after, &HashSet::new()) {
-                    println!("{}", c.line());
+            for a in main.iter().filter_map(|p| repo.by_path(p)).filter(|a| selected(a)) {
+                for (module, r) in a.test_requirements().map {
+                    test_reqs.add(&module, &r);
+                    why.entry(module).or_default().push(a.distname());
                 }
             }
         }
+        let why: HashMap<String, String> = why.into_iter().map(|(m, dists)| (m, format!("the tests of {}", dists.join(", ")))).collect();
+        // resolved for this run, against the project's versions, which they can't change:
+        // one release of a module goes on @INC, and cpanfile.snapshot isn't written
+        if let Some(s) = &snapshot {
+            let name = self.snapshot_path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "cpanfile.snapshot".into());
+            let mut lock = crate::context::Locked::new(s.clone(), format!("the project's {name}"), &name, vec![]);
+            lock.held.hint = format!("bead test-deps runs the suites with the project's versions ({name}) and doesn't change them: `bead update {{module}}` takes a newer release, where the cpanfile allows one.");
+            let _ = self.test_lock.set(lock);
+        }
+        let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), Some(&why))?.paths();
 
         let repo = self.repo();
         let find = |p: &PathBuf| repo.by_path(p);
@@ -189,7 +182,7 @@ impl App {
 
 /// `isolate`: PERL5OPT and BEAD_HIDE_INC for Bead::Isolate, in place of the shell's PERL5OPT
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, isolate: &[(String, String)], log: &Path, timeout: std::time::Duration) -> crate::runner::Outcome {
+pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, isolate: &[(String, String)], log: &Path, timeout: Option<std::time::Duration>) -> crate::runner::Outcome {
     // file only: a test runner emits no typed events, so it has nothing for BEAD_EVENTS
     let Ok(logger) = crate::log::Logger::file_only(log, false) else { return crate::runner::Outcome::Failed };
     let mut argv = vec![
@@ -209,5 +202,5 @@ pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &st
         interactive: false,
         stdin: false,
     };
-    crate::runner::run(&logger, &spec, Some(timeout))
+    crate::runner::run(&logger, &spec, timeout)
 }

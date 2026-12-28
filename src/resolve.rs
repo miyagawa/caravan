@@ -381,6 +381,14 @@ pub(crate) struct Edge {
     pub(crate) to: Option<usize>,
 }
 
+impl Edge {
+    /// Asked for by its requirer's tests alone
+    pub(crate) fn test_only(&self) -> bool {
+        use crate::store::phase;
+        self.phases & phase::TEST != 0 && self.phases & (phase::CONFIGURE | phase::BUILD | phase::RUNTIME) == 0
+    }
+}
+
 /// One requirement and the build it resolved to, as the engine reports what it installed
 /// for a dist (`Edge`, before the builds are numbered)
 #[derive(Clone, Debug)]
@@ -426,7 +434,19 @@ impl GraphRec {
     /// through runtime edges only, in walk order. An edge left without a build (core, or
     /// installed already) still reaches the graph's build of the module when `provider`
     /// knows one (another dist needed a newer release than core's).
-    pub(crate) fn runtime_closure(&self, wanted: impl Fn(&str) -> bool, mut provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
+    pub(crate) fn runtime_closure(&self, wanted: impl Fn(&str) -> bool, provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
+        self.closure(wanted, |e| e.phases & crate::store::phase::RUNTIME != 0, provider)
+    }
+
+    /// The dependency closure of the roots that `wanted` keeps: the nodes reached from them
+    /// through what a dist needs to configure, build or run, in walk order. A dist's test
+    /// requirements aren't followed: a node outside this closure of every root is test-only.
+    pub(crate) fn dependency_closure(&self, wanted: impl Fn(&str) -> bool, provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
+        self.closure(wanted, |e| !e.test_only(), provider)
+    }
+
+    /// The nodes reached from the roots that `wanted` keeps through the edges `follow` keeps
+    fn closure(&self, wanted: impl Fn(&str) -> bool, follow: impl Fn(&Edge) -> bool, mut provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
         let mut target = |e: &Edge| e.to.or_else(|| provider(&e.module));
         let mut seen = vec![false; self.nodes.len()];
         let mut todo: Vec<usize> = self.roots.iter().filter(|e| wanted(&e.module)).filter_map(&mut target).collect();
@@ -434,7 +454,7 @@ impl GraphRec {
             if std::mem::replace(&mut seen[i], true) {
                 continue;
             }
-            todo.extend(self.edges[i].iter().filter(|e| e.phases & crate::store::phase::RUNTIME != 0).filter_map(&mut target));
+            todo.extend(self.edges[i].iter().filter(|e| follow(e)).filter_map(&mut target));
         }
         (0..self.nodes.len()).filter(|&i| seen[i]).collect()
     }
@@ -581,8 +601,21 @@ impl ResolvedGraph {
     /// when there is one (another dist needed a newer release than core's).
     pub(crate) fn runtime_closure(&self, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         let rec = &self.rec;
+        rec.runtime_closure(wanted, self.provider()).into_iter().map(|i| rec.nodes[i].0.clone()).collect()
+    }
+
+    /// The dependency closure of the cpanfile's requirements that `wanted` keeps: what they
+    /// need to configure, build or run, in walk order (`GraphRec::dependency_closure`)
+    pub(crate) fn dependency_closure(&self, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+        let rec = &self.rec;
+        rec.dependency_closure(wanted, self.provider()).into_iter().map(|i| rec.nodes[i].0.clone()).collect()
+    }
+
+    /// module -> the first node that provides it, for an edge the walk left to core
+    fn provider(&self) -> impl FnMut(&str) -> Option<usize> + '_ {
+        let rec = &self.rec;
         let mut by_pkg: Option<HashMap<&str, usize>> = None;
-        let provider = |module: &str| {
+        move |module: &str| {
             let m = by_pkg.get_or_insert_with(|| {
                 let mut m = HashMap::new();
                 for i in 0..rec.nodes.len() {
@@ -593,8 +626,7 @@ impl ResolvedGraph {
                 m
             });
             m.get(module).copied()
-        };
-        rec.runtime_closure(wanted, provider).into_iter().map(|i| rec.nodes[i].0.clone()).collect()
+        }
     }
 }
 
@@ -681,7 +713,7 @@ impl<'a> Resolver<'a> {
                     let want = r.get(pkg).unwrap_or("0").to_string();
                     let lines = work.why(pkg);
                     if carried.get(pkg).is_some_and(|(s, _)| s == &want) {
-                        stuck.push(self.held_hint(not_satisfied_message(pkg, &a.distname(), v, &lines, self.pin_for(pkg).is_some()), &lines));
+                        stuck.push(self.held_hint(pkg, not_satisfied_message(pkg, &a.distname(), v, &lines, self.pin_for(pkg).is_some()), &lines));
                     } else {
                         tighter.push((pkg.clone(), (want, lines)));
                     }
@@ -691,7 +723,7 @@ impl<'a> Resolver<'a> {
                 stuck.extend(tighter.iter().filter_map(|(pkg, (_, lines))| {
                     let (p, _) = picks.iter().find(|(p, _)| self.repo.by_path(p).is_some_and(|a| a.provides_pkg(pkg)))?;
                     let a = self.repo.by_path(p)?;
-                    Some(self.held_hint(not_satisfied_message(pkg, &a.distname(), &a.version_str_for(pkg), lines, self.pin_for(pkg).is_some()), lines))
+                    Some(self.held_hint(pkg, not_satisfied_message(pkg, &a.distname(), &a.version_str_for(pkg), lines, self.pin_for(pkg).is_some()), lines))
                 }));
                 bail!("{}", stuck.concat());
             }
@@ -730,7 +762,7 @@ impl<'a> Resolver<'a> {
             let lines = work.why.entry(c.module.clone()).or_default();
             lines.push(Asked::new(&c.req, &c.why));
             if work.wanted.try_add(&c.module, &c.req).is_err() {
-                bail!("{}", self.held_hint(conflict_message(&c.module, lines), lines));
+                bail!("{}", self.held_hint(&c.module, conflict_message(&c.module, lines), lines));
             }
         }
         // from an earlier pass: who asked, so a conflict names them, not what's carried
@@ -742,7 +774,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             if work.wanted.try_add(m, req).is_err() {
-                bail!("{}", self.held_hint(conflict_message(m, lines), lines));
+                bail!("{}", self.held_hint(m, conflict_message(m, lines), lines));
             }
         }
         work.queue.extend(root.map.iter().map(|(m, v)| Item { parent: None, module: m.clone(), req: v.clone(), phases: 0, depth: 0 }));
@@ -840,7 +872,7 @@ impl<'a> Resolver<'a> {
                 work.ask(m, new, &who, phases).map_err(|_| {
                     let mut lines = work.why(m);
                     lines.push(Asked { req: new.clone(), who: who.clone(), phases });
-                    anyhow!("{}", self.held_hint(conflict_message(m, &lines), &lines))
+                    anyhow!("{}", self.held_hint(m, conflict_message(m, &lines), &lines))
                 })?;
             }
             // its requirements are next, in their order, before what's already queued
@@ -880,11 +912,11 @@ impl<'a> Resolver<'a> {
             }
     }
 
-    /// A conflict's message, with what to do when the project's versions (`bead run --with`)
-    /// are among the requirements in it: `Held::hint`
-    pub(crate) fn held_hint(&self, msg: String, lines: &[Asked]) -> String {
+    /// A conflict's message over `module`, with what to do when the project's versions
+    /// (`bead run --with`, `bead test-deps`) are among the requirements in it: `Held::hint`
+    pub(crate) fn held_hint(&self, module: &str, msg: String, lines: &[Asked]) -> String {
         match self.held {
-            Some(h) if lines.iter().any(|l| h.is_snapshot(&l.who)) => format!("{msg}{}\n", h.hint),
+            Some(h) if lines.iter().any(|l| h.is_snapshot(&l.who)) => format!("{msg}{}\n", h.hint.replace("{module}", module)),
             _ => msg,
         }
     }

@@ -193,7 +193,8 @@ pub(crate) struct Held {
     pub(crate) dists: std::collections::HashMap<String, String>,
     /// what a conflict names the snapshot's pins by (`Locked::name`)
     pub(crate) name: String,
-    /// what a conflict with the snapshot's pins says to do
+    /// what a conflict with the snapshot's pins says to do (`{module}`: the module the
+    /// conflict is over)
     pub(crate) hint: String,
 }
 

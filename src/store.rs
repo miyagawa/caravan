@@ -294,6 +294,18 @@ impl Artifact {
         self.phased_requirements().0
     }
 
+    /// What the build's tests require (MYMETA's test requires), without perl's own version:
+    /// a build made without running its tests still lists them
+    pub fn test_requirements(&self) -> Requirements {
+        let mut reqs = Requirements::default();
+        if let Some(m) = self.meta().and_then(|meta| meta.prereqs.get("test", "requires")) {
+            for (module, req) in m.iter().filter(|(m, _)| *m != "perl") {
+                reqs.add(module, req);
+            }
+        }
+        reqs
+    }
+
     /// `requirements`, and for each module the phases that require it (`phase::*` bits)
     pub fn phased_requirements(&self) -> (Requirements, BTreeMap<String, u8>) {
         let mut reqs = Requirements::default();

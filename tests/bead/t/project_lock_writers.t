@@ -1,6 +1,6 @@
 # bead: every command that rewrites cpanfile.snapshot takes the project's lock (.bead/lock)
-# that install takes: `bead test-deps` (it pins the test suites' requirements) and `bead
-# audit --fix` (it updates) wait for an install of the project to finish. `bead audit`
+# that install takes, and so does `bead test-deps`, which reads it: it and `bead audit
+# --fix` (it updates) wait for an install of the project to finish. `bead audit`
 # without --fix only reads, and doesn't wait.
 use strict;
 use Test::More;

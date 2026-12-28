@@ -890,9 +890,16 @@ pub(crate) const DIFF_EXAMPLES: &str = "Examples:
 
 pub(crate) const TEST_DEPS_LONG: &str = "Run the test suites of the project's dependencies.
 
-Each suite runs with the project's versions of its dependencies. bead records any
-extra modules the tests need in cpanfile.snapshot. bead update without module
-names drops those test-only entries.";
+bead install doesn't run them: this command does, for the cpanfile's
+requirements (the selected features') and what they depend on. Each suite runs
+with the project's versions of its dependencies.
+
+The modules only the tests need are resolved for the run, against the project's
+versions, and cpanfile.snapshot isn't written. A test requirement that needs
+another release of a module the project pins is an error.
+
+A suite that prints nothing for 30 minutes is stopped: bead.toml's test-timeout
+sets another limit, and --timeout one for this run.";
 
 pub(crate) const TEST_DEPS_EXAMPLES: &str = "Examples:
   bead test-deps                    Test every dependency that has a test suite

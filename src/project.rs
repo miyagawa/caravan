@@ -499,6 +499,9 @@ struct App {
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh
     full_update: std::cell::Cell<bool>,
+    /// `bead test-deps`: the project's snapshot, whose versions the test requirements it
+    /// resolves for the run must keep (as `Ctx::locked` holds `bead run --with`)
+    test_lock: OnceLock<crate::context::Locked>,
     /// this perl's own core modules (`running_core`)
     running_core: OnceLock<HashMap<String, String>>,
     /// the snapshot's dists the last walk left to this perl's core (`Resolver::on_core`)
@@ -558,7 +561,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -816,7 +819,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings);
-        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.ctx.locked.as_deref().map(|l| &l.held), keep_pins: self.core_floor().is_none(), subst: snapshot.map(|s| self.repickable(self.core_substitutes(s), s)).unwrap_or_default().into(), on_core: Default::default(), repin: self.repin.borrow().clone() }
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.locked().map(|l| &l.held), keep_pins: self.core_floor().is_none(), subst: snapshot.map(|s| self.repickable(self.core_substitutes(s), s)).unwrap_or_default().into(), on_core: Default::default(), repin: self.repin.borrow().clone() }
     }
 
     /// The snapshot's dist built from git that provides `module`
@@ -1005,10 +1008,6 @@ impl App {
         *self.on_core.borrow_mut() = resolver.on_core.take();
         let rec = resolver.graph.into_inner();
         Ok(ResolvedGraph { repo: repo.clone(), rec })
-    }
-
-    fn resolved(&self) -> Result<Vec<PathBuf>> {
-        Ok(self.graph()?.paths())
     }
 
     /// The runtime closure of the cpanfile's requirements in the resolved graph: what goes on
@@ -1914,8 +1913,14 @@ impl App {
         Ok(())
     }
 
+    /// The snapshot whose versions the run keeps: the project's, for the environment `bead
+    /// run --with` adds to it, and for the test requirements `bead test-deps` resolves
+    fn locked(&self) -> Option<&crate::context::Locked> {
+        self.ctx.locked.as_deref().or_else(|| self.test_lock.get())
+    }
+
     fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
-        let graph = self.resolve_and_build(root, snapshot, false)?;
+        let graph = self.resolve_and_build(root, snapshot, None)?;
         {
             // before anything is written (MySetup, snapshot, local/)
             let arts: Vec<&Artifact> = graph.artifacts().map(|(a, _)| a).collect();
@@ -1931,16 +1936,19 @@ impl App {
     /// builds them, seeing every requirement and pick of the walk. The walk then goes on
     /// through the new builds, and asks again for what they need that isn't built, until
     /// nothing is missing or the engine couldn't build what it was asked for.
-    /// `test_deps`: the extra requirements `bead test-deps` puts on @INC (no "latest"
-    /// floor, no Using lines).
-    fn resolve_and_build(&self, root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<ResolvedGraph> {
+    /// `test_deps`: `root` is the extra requirements `bead test-deps` puts on @INC, with
+    /// whose tests ask for each module (no "latest" floor, no Using lines).
+    fn resolve_and_build(&self, root: Requirements, snapshot: Option<&Snapshot>, test_deps: Option<&HashMap<String, String>>) -> Result<ResolvedGraph> {
+        let root_why = test_deps;
+        let test_deps = test_deps.is_some();
         self.resolve_git_pins()?;
         if !test_deps {
             self.check_vendor_cache(snapshot, &root)?;
         }
         let mirror = self.mirror();
-        // `bead run --with` in a project: the project's versions, which it keeps
-        let constraints: Vec<Constraint> = self.ctx.locked.as_ref().map(|l| l.constraints()).unwrap_or_default();
+        // `bead run --with` in a project, and bead test-deps: the project's versions, which
+        // they keep
+        let constraints: Vec<Constraint> = self.locked().map(|l| l.constraints()).unwrap_or_default();
         let mut builder: Option<Builder> = None;
         // what the engine built or reused so far: its picks
         let mut picked: Option<HashSet<PathBuf>> = None;
@@ -1962,6 +1970,9 @@ impl App {
                 let mut resolver = self.resolver(&repo, snapshot);
                 resolver.picked = picked.as_ref();
                 resolver.constraints = constraints.clone();
+                if let Some(why) = root_why {
+                    resolver.root_why = why.clone();
+                }
                 resolver.picker = &picker;
                 resolver.latest = self.prefer_latest.get() && !self.frozen.get() && !test_deps;
                 resolver.resolve(
@@ -2015,7 +2026,7 @@ impl App {
                     })
                     .collect();
                 // bead run --with: a module the project's versions narrow, which says what to do
-                let hint = self.ctx.locked.as_ref().map(|l| &l.held).filter(|h| constraints.iter().any(|c| missing.map.contains_key(&c.module) && h.is_snapshot(&c.why))).map(|h| format!("{}\n", h.hint));
+                let hint = self.locked().map(|l| &l.held).filter(|h| constraints.iter().any(|c| missing.map.contains_key(&c.module) && h.is_snapshot(&c.why))).map(|h| format!("{}\n", h.hint));
                 // the releases that need a newer perl than the cpanfile's, all at once: what
                 // a dependency of them is for shows as "wasn't built" below
                 lines.retain(|l| !l.is_empty());
@@ -2059,14 +2070,7 @@ impl App {
 
     // ---- outputs --------------------------------------------------------------------
 
-    /// Write the snapshot of `artifacts` and its .sha256 (`stage_snapshot`), now
-    fn save_snapshot(&self, artifacts: &[&Artifact]) -> Result<()> {
-        let mut publication = Publication::default();
-        self.stage_snapshot(artifacts, &mut publication)?;
-        publication.publish()
-    }
-
-    /// The snapshot of `artifacts` (with the test and other platforms' pins it keeps) and
+    /// The snapshot of `artifacts` (with the other platforms' pins it keeps) and
     /// its .sha256, staged in `publication`; the snapshot, for what changed
     fn stage_snapshot(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<Snapshot> {
         check_one_release_each(artifacts, self.core())?;
@@ -2081,7 +2085,6 @@ impl App {
             });
         }
         let mut kept = self.keep_core_pins(&mut snap);
-        kept.extend(self.keep_test_pins(artifacts, &mut snap));
         kept.extend(self.keep_other_platform_pins(&mut snap));
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot
         // there: the snapshot as it's written, the pins it keeps from the old one included
@@ -2164,30 +2167,6 @@ impl App {
         *self.on_core.borrow_mut() = resolver.on_core.take();
         let rec = resolver.graph.into_inner();
         Ok(Some(ResolvedGraph { repo: repo.clone(), rec }))
-    }
-
-    /// The old snapshot's dists that `bead test-deps` pinned for the dependencies' test
-    /// suites: an install doesn't resolve test requirements, so they'd drop out.
-    /// Kept while a dist in the snapshot still asks for them (a test requirement of a built
-    /// dist, or any requirement of a kept one) and they still satisfy it; a full `bead update`
-    /// lets them go. Returns the kept dists' pathnames, for the .sha256.
-    fn keep_test_pins(&self, artifacts: &[&Artifact], snap: &mut Snapshot) -> Vec<String> {
-        if self.full_update.get() {
-            return vec![];
-        }
-        let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
-        let candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
-        if candidates.is_empty() {
-            return vec![];
-        }
-        // what the built dists' test suites ask for
-        let mut wants: Vec<(String, String)> = vec![];
-        for a in artifacts {
-            if let Some(m) = a.meta().and_then(|meta| meta.prereqs.get("test", "requires").cloned()) {
-                wants.extend(m);
-            }
-        }
-        keep_reached(candidates, wants, snap)
     }
 
     /// The old snapshot's entries that another OS or perl needs: a dist's prereqs can
