@@ -624,8 +624,12 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             ok = false;
             continue;
         }
-        // a file another distribution's .packlist also lists stays (it's theirs too)
-        let others: std::collections::HashSet<PathBuf> = recs.iter().filter(|o| o.name != r.name).filter_map(|o| o.packlist.as_deref()).flat_map(read_packlist).collect();
+        // a file another distribution's .packlist also lists stays (it's theirs too), and so
+        // does one perl's own .packlist lists: a dual-life module's script in the perl's bin/
+        // (bin/corelist), which the core module still uses once the upgrade is gone
+        let core = Path::new(&perl.cfg("archlibexp")).join(".packlist");
+        let others: std::collections::HashSet<PathBuf> =
+            recs.iter().filter(|o| o.name != r.name).filter_map(|o| o.packlist.as_deref()).chain(core.is_file().then_some(core.as_path())).flat_map(read_packlist).collect();
         let (shared, mine): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|f| others.contains(f));
         let mut gone: Vec<PathBuf> = mine.into_iter().filter(|f| f.symlink_metadata().is_ok()).collect();
         gone.push(packlist.clone());
