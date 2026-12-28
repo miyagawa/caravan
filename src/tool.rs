@@ -202,35 +202,27 @@ fn normalize(spec: &str) -> String {
     spec.to_string()
 }
 
-fn module_of(spec: &str) -> &str {
-    let cut = spec.find(['<', '>', '=', '!', '~', '@', ' ', ',']).unwrap_or(spec.len());
-    &spec[..cut]
-}
-
-/// For a bare lowercase name (`ack`) that isn't a module on CPAN: what to say instead.
-/// None when it is one, or CPAN Meta DB can't be asked.
-fn lowercase_hint(name: &str) -> Option<String> {
+/// After an install of a bare lowercase name (`ack`) fails: the `App::` module to install
+/// for that command (`bead tool install App::Ack`), when an index the install read lists
+/// it and not the name itself. Only the indexes' cached 02packages are read: the name isn't
+/// sent anywhere.
+fn app_hint(name: &str) -> Option<String> {
     let bare = name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     if !bare {
         return None;
     }
-    // with indexes of its own (-i, --default-index, BEAD_INDEX), the name may be a private
-    // one: it's not sent to cpanmetadb, nor refused for not being on CPAN
-    if crate::indexes::outside_project().is_custom() {
-        return None;
-    }
-    let http = crate::http::Http::new();
-    let known = |m: &str| crate::index::search_cpanmetadb(&http, "https://cpanmetadb.plackperl.org/v1.0/", m, None, false).map(|f| f.is_some());
-    if known(name).unwrap_or(true) {
-        return None;
-    }
     let mut c = name.chars();
-    let guess = format!("App::{}{}", c.next().map(|c| c.to_ascii_uppercase()).unwrap_or_default(), c.as_str());
-    Some(if known(&guess).unwrap_or(false) {
-        format!("error: there's no module {name} on CPAN. For the {name} command: bead tool install {guess}")
-    } else {
-        format!("error: there's no module {name} on CPAN. bead tool install takes the module whose distribution has the command: App::Ack for ack, Perl::Tidy for perltidy")
-    })
+    let guess = format!("App::{}{}", c.next()?.to_ascii_uppercase(), c.as_str());
+    let set = crate::indexes::outside_project();
+    let urls = set.download_mirrors();
+    let (http, cache) = (crate::http::Http::with_retries(0), crate::cache_dir());
+    let listed = |m: &str| urls.iter().any(|u| crate::index::mirror_index(&http, &cache, u, std::time::Duration::MAX, true).is_ok_and(|i| i.lookup(m).is_some()));
+    (!listed(name) && listed(&guess)).then(|| format!("For the {name} command: bead tool install {guess}"))
+}
+
+fn module_of(spec: &str) -> &str {
+    let cut = spec.find(['<', '>', '=', '!', '~', '@', ' ', ',']).unwrap_or(spec.len());
+    &spec[..cut]
 }
 
 fn sq(s: &str) -> String {
@@ -342,6 +334,9 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
         ctx.opts.pure_perl = pure_perl;
         let code = crate::script::install_quietly(ctx, vec!["install".into()]);
         if code != ExitCode::SUCCESS {
+            if let Some(hint) = app_hint(module_of(spec)) {
+                eprintln!("{hint}");
+            }
             return Err(code);
         }
         let module = module_of(spec).to_string();
@@ -541,10 +536,6 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_pe
         eprintln!("{} {} is already installed: {}", old.dist(), old.version(), old.executables().join(", "));
         eprintln!("  bead tool upgrade {}    get a newer release", old.dist());
         return ExitCode::SUCCESS;
-    }
-    if let Some(hint) = lowercase_hint(&module) {
-        eprintln!("{hint}");
-        return ExitCode::from(2);
     }
     let _lock = match lock() {
         Ok(l) => l,

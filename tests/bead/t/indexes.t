@@ -438,7 +438,6 @@ subtest 'bead tool install with an index of its own: the name stays private' => 
     my $app = cli(clean => 1);
     $net_seen->spew("");
     $app->cmd(@offline, "BEAD_HOME=" . $app->dir->child('home'), $bead, "tool", "install", "--default-index", "$corp/", "corptool");
-    unlike $app->stderr, qr/there's no module corptool on CPAN/ or diag $app->stderr;
     is_deeply [grep /cpanmetadb/, @{$public->()}], [], "cpanmetadb isn't asked" or diag @{$public->()};
 };
 

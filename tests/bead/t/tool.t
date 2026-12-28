@@ -66,7 +66,7 @@ like $app->stderr, qr/^  bead lib install Try::Tiny /m;
 ok !$tools->child('Try-Tiny')->exists && !glob("$tools/.new-*"), "... and leaves no tool behind";
 
 $app->run("tool", "install", "ack");
-is $app->exit_code, 2, "a bare command name isn't a module";
+isnt $app->exit_code, 0, "a bare command name isn't a module";
 like $app->stderr, qr/bead tool install App::Ack/, "... and the App:: module is suggested";
 
 # inside bead exec: the project's modules and Bead::Isolate don't reach the tool
