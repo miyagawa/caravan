@@ -100,8 +100,11 @@ pub(crate) struct LibInstallArgs {
     #[arg(long)]
     pure_perl: bool,
     /// Take developer (TRIAL) releases too, where one is newer
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     dev: bool,
+    /// Print what would be installed, as a tree of distributions, and install nothing (-v: with each one's requirements)
+    #[arg(short = 'n', long)]
+    dry_run: bool,
     #[command(flatten)]
     cooldown: crate::help::CooldownOpts,
     #[command(flatten)]
@@ -261,6 +264,8 @@ fn install(a: LibInstallArgs) -> ExitCode {
         no_show_logs: a.no_show_logs,
         verbose: a.verbose >= 2 && !a.quiet,
         quiet: a.quiet,
+        dry_run: a.dry_run,
+        list_requirements: a.verbose >= 1,
         ..Default::default()
     };
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(a.quiet, a.verbose));
@@ -285,7 +290,7 @@ fn range_target(t: &str) -> String {
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the
 /// exit code to stop with.
-pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl: bool) -> Result<(), ExitCode> {
+pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl: bool, dry_run: bool) -> Result<(), ExitCode> {
     let where_ = dest.describe(layout);
     if let Some(dir) = dest.dir() {
         for mark in [".bead-rollout", ".carmel"] {
@@ -307,7 +312,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
         }
         eprintln!("! Running as root: modules installed into a system perl can change what its other programs load.");
     }
-    if !layout.writable() {
+    if !layout.writable() && !dry_run {
         crate::print_error(format!(
             "can't write to {} (the site library of {})\nInstall into a local::lib, or into a perl of your own:\n  bead lib install -l ~/perl5 MODULE\n  bead perl install 5.44 && bead lib install --perl 5.44 MODULE",
             where_,

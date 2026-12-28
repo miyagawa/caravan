@@ -52,6 +52,11 @@ pub(crate) struct InstallArgs {
     pub(crate) verbose: bool,
     /// Print only errors
     pub(crate) quiet: bool,
+    /// `bead lib install --dry-run`: print the plan (the dists the targets need, as a tree),
+    /// build and install nothing
+    pub(crate) dry_run: bool,
+    /// with `dry_run`: each dist's requirements in the plan
+    pub(crate) list_requirements: bool,
 }
 
 /// What `bead lib install` and the cpm front end add to an install of modules
@@ -175,7 +180,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             print_error(format!("{} doesn't say where its site library is: use -l DIR", perl.path.display()));
             return ExitCode::from(1);
         };
-        if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("BEAD_PERL").is_ok_and(|v| !v.is_empty())) {
+        if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("BEAD_PERL").is_ok_and(|v| !v.is_empty()), a.dry_run) {
             return code;
         }
         let where_ = dest.describe(&layout);
@@ -253,6 +258,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         cascade_search: x.cascade,
         metadb_newest_first: true,
         quiet_satisfied_targets: x.quiet_satisfied_targets,
+        // --dry-run: the engine walks the targets' requirements as cpanm --scandeps does,
+        // configuring a dist only to read requirements its META leaves to its Makefile.PL
+        scandeps: a.dry_run,
+        scan_requirements: a.dry_run && a.list_requirements,
+        format: if a.dry_run { "plan".into() } else { options::Options::default().format },
         ..Default::default()
     };
     let mut o = o;
@@ -306,6 +316,23 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let report = engine.execute();
     trace::mark(|| "engine done".into());
     let ok = report.ok();
+    if a.dry_run {
+        // the plan is printed: nothing goes into the lib
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&staging);
+        if !a.verbose {
+            log::print_failures(if a.show_logs { Some(true) } else if a.no_show_logs { Some(false) } else { None }, &settings);
+        }
+        if ok {
+            if !a.quiet {
+                eprintln!("Dry run: nothing was installed into {}", event::tilde(&where_));
+            }
+            return ExitCode::SUCCESS;
+        }
+        let failed: Vec<&str> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.as_str()).collect();
+        fatal(format!("can't plan {}", failed.join(", ")));
+        return ExitCode::from(1);
+    }
     // cpm's output (src/event/cpm.rs): no log tails; after a failure, where build.log is
     let cpm = event::cpm::mode().is_some();
     if cpm {

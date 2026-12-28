@@ -407,6 +407,10 @@ pub struct Engine {
     urgent: Mutex<HashSet<TaskId>>,
     /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
     scan_nodes: Mutex<Vec<ScanNode>>,
+    /// `bead lib install --dry-run` (`--format plan`): each scanned dist's requirements (with
+    /// `Options::scan_requirements`), and the dists whose configure failed
+    scan_reqs: Mutex<HashMap<TaskId, Vec<Dep>>>,
+    scan_unconfigured: Mutex<HashSet<TaskId>>,
     integrity: OnceLock<HashMap<String, String>>,
     /// every CPAN archive must have its hash in `integrity`: one without is refused before
     /// anything in it runs (`bead install --frozen` from more than one index)
@@ -633,6 +637,8 @@ impl Engine {
             sched: sched::Sched::default(),
             urgent: Mutex::new(HashSet::new()),
             scan_nodes: Mutex::new(vec![]),
+            scan_reqs: Mutex::new(HashMap::new()),
+            scan_unconfigured: Mutex::new(HashSet::new()),
             integrity: OnceLock::new(),
             require_hashes: Default::default(),
             check_cached: Default::default(),
@@ -982,6 +988,22 @@ impl Engine {
                     walk(r, 0, &nodes, &children, &mut |i, d, pre| {
                         if pre {
                             if d == 0 { println!("{}", nodes[i].2) } else { println!("{}\\_ {}", " ".repeat(d - 1), nodes[i].2) }
+                        }
+                    });
+                }
+            }
+            "plan" => {
+                let reqs = self.scan_reqs.lock().unwrap();
+                let unconfigured = self.scan_unconfigured.lock().unwrap();
+                for &r in &roots {
+                    walk(r, 0, &nodes, &children, &mut |i, d, pre| {
+                        if !pre {
+                            return;
+                        }
+                        let (id, _, name, path) = &nodes[i];
+                        println!("{}", plan_line(d, name, path.as_deref(), unconfigured.contains(id)));
+                        for dep in reqs.get(id).map(|v| v.as_slice()).unwrap_or(&[]) {
+                            println!("{}", plan_requirement(d + 1, dep));
                         }
                     });
                 }
@@ -2855,7 +2877,9 @@ impl Engine {
         // (an artifact needs them whatever its source: they're how it's found again)
         b.provides = if ((b.has_meta || b.has_skeleton) && dist.source == Source::Cpan) || self.opts.artifact_repo.is_some() { Some(self.provides_for(dir, &b.meta)) } else { None };
 
-        let mut want_phases: Vec<&str> = if self.opts.notest && !self.deps_only(depth) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
+        // a dry run's plan (`--format plan`) has the test requirements only with tests on, as
+        // the install would
+        let mut want_phases: Vec<&str> = if self.opts.notest && (!self.deps_only(depth) || self.opts.format == "plan") { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
         if self.opts.with_develop && depth == 0 {
             want_phases.push("develop");
         }
@@ -2941,6 +2965,13 @@ impl Engine {
             let name = if dist.distvname.is_empty() { b.distname.clone() } else { dist.distvname.clone() };
             let parent = self.task_parents.lock().unwrap().get(&id).copied();
             self.scan_nodes.lock().unwrap().push((id, parent, name, dist.pathname.clone()));
+            if self.opts.scan_requirements {
+                let reqs = b.config_deps.iter().chain(deps.iter()).filter(|d| d.module != "perl").cloned().collect();
+                self.scan_reqs.lock().unwrap().insert(id, reqs);
+            }
+            if !b.state.configured_ok && !b.skip_configure {
+                self.scan_unconfigured.lock().unwrap().insert(id);
+            }
         }
 
         // an artifact without tests needs only its build requires to run make; the runtime
@@ -3024,7 +3055,16 @@ impl Engine {
 
         if self.opts.scandeps {
             if !b.state.configured_ok && !b.skip_configure {
-                job.diag(&format!("!\n! Configuring {} failed. See {} for details.\n! You might have to install the following modules first to get --scandeps working correctly.\n!\n", b.distname, self.log.path.display()), true);
+                if self.opts.format == "plan" {
+                    // bead lib install --dry-run: a target's plan is only what its META says,
+                    // and the run fails; a dependency's is marked in the plan
+                    if depth == 0 {
+                        job.fail(&format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, self.log.path.display()), true);
+                        return Next::Done(w, DepOutcome::Failed);
+                    }
+                } else {
+                    job.diag(&format!("!\n! Configuring {} failed. See {} for details.\n! You might have to install the following modules first to get --scandeps working correctly.\n!\n", b.distname, self.log.path.display()), true);
+                }
             }
             return Next::Done(w, DepOutcome::Satisfied);
         }
@@ -4513,6 +4553,39 @@ fn normal_version(v: &str) -> String {
     format!("v{}.{}.{}", major, n(&frac[0..3]), n(&frac[3..6]))
 }
 
+/// A dist in `bead lib install --dry-run`'s plan, indented two spaces a level: its name, and
+/// where it comes from (AUTHOR/FILE for a PAUSE path)
+fn plan_line(depth: usize, name: &str, pathname: Option<&str>, unconfigured: bool) -> String {
+    let mut line = format!("{}{}", "  ".repeat(depth), name);
+    if let Some(p) = pathname.map(format_dist).filter(|p| !p.is_empty() && p != name) {
+        line.push_str(&format!(" ({p})"));
+    }
+    if unconfigured {
+        line.push_str(" [configure failed: requirements from its META only]");
+    }
+    line
+}
+
+/// One of a dist's requirements in the plan (-v): `- Module >= 1.0 (configure, runtime)`,
+/// with recommends and suggests said
+fn plan_requirement(depth: usize, dep: &Dep) -> String {
+    let v = dep.requires_version();
+    let range = if v.is_empty() || v == "0" {
+        String::new()
+    } else if v.starts_with(|c: char| c.is_ascii_digit() || c == 'v') {
+        format!(" >= {v}")
+    } else {
+        format!(" {v}")
+    };
+    let names = [(crate::store::phase::CONFIGURE, "configure"), (crate::store::phase::BUILD, "build"), (crate::store::phase::TEST, "test"), (crate::store::phase::RUNTIME, "runtime"), (crate::store::phase::DEVELOP, "develop")];
+    let mut tags: Vec<&str> = names.iter().filter(|(b, _)| dep.phases & b != 0).map(|(_, n)| *n).collect();
+    if !dep.is_requirement() {
+        tags.push(dep.typ.as_str());
+    }
+    let tags = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
+    format!("{}- {}{}{}", "  ".repeat(depth), dep.module, range, tags)
+}
+
 /// A dist for `--scandeps --format=dists`, as Menlo's format_dist spells it: `AUTHOR/FILE`
 /// ("E/ET/ETHER/Try-Tiny-0.32.tar.gz" -> "ETHER/Try-Tiny-0.32.tar.gz"). A path that isn't a
 /// PAUSE one (a URL) prints as it is.
@@ -4550,6 +4623,17 @@ mod tests {
             assert!(!ssh_batch_mode(false, |k| k == v, || panic!("not asked when {v} is set")), "{v} is the user's");
         }
         assert!(!ssh_batch_mode(false, none, || true), "core.sshCommand is the user's");
+    }
+
+    #[test]
+    fn plan_lines() {
+        assert_eq!(plan_line(0, "Try-Tiny-0.31", Some("E/ET/ETHER/Try-Tiny-0.31.tar.gz"), false), "Try-Tiny-0.31 (ETHER/Try-Tiny-0.31.tar.gz)");
+        assert_eq!(plan_line(2, "Foo-1", None, true), "    Foo-1 [configure failed: requirements from its META only]");
+        let dep = Dep::new("ExtUtils::MakeMaker", "6.30", "requires").on(crate::store::phase::CONFIGURE);
+        assert_eq!(plan_requirement(1, &dep), "  - ExtUtils::MakeMaker >= 6.30 (configure)");
+        let dep = Dep::new("Foo", ">= 1, < 2", "recommends").on(crate::store::phase::RUNTIME);
+        assert_eq!(plan_requirement(0, &dep), "- Foo >= 1, < 2 (runtime, recommends)");
+        assert_eq!(plan_requirement(0, &Dep::new("Bar", "0", "requires")), "- Bar");
     }
 
     #[test]

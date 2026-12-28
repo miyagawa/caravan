@@ -1121,13 +1121,23 @@ warning.
 --dev also takes developer releases (TRIAL, or a version with an underscore)
 from MetaCPAN, for the targets and their dependencies, where one is newer than
 the latest stable release. Without it a module only a developer release has
-isn't found. A PAUSE path names one release, a developer release too.";
+isn't found. A PAUSE path names one release, a developer release too.
+
+--dry-run (-n) prints what the install would need, and installs nothing: the
+distributions to build, one a line with where it comes from, each under the one
+that first needs it. Modules the destination already counts as installed aren't
+listed. With -v each distribution's requirements follow it, with their phases;
+-t adds the test requirements. A distribution whose Makefile.PL or Build.PL
+decides its requirements is configured to read them: one that fails to
+configure is marked, and the plan is only what its META says (a target that
+fails fails the run).";
 
 pub(crate) const LIB_INSTALL_EXAMPLES: &str = "Examples:
   bead lib install Perl::Tidy               Use Perl::Tidy (and perltidy) from this perl
   bead lib install -l ~/perl5 Plack         Install into the local::lib ~/perl5
   bead lib install -L extlib Plack          Plack and all its non-core dependencies, in extlib
-  bead lib install --perl 5.44 Plack        Into a perl bead downloaded";
+  bead lib install --perl 5.44 Plack        Into a perl bead downloaded
+  bead lib install -n -v Plack              What Plack needs, without installing it";
 
 pub(crate) const LIB_LIST_LONG: &str = "List the distributions installed in a perl's site library or a local::lib.
 

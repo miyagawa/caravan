@@ -114,6 +114,8 @@ pub struct Options {
     pub with_configure: bool,
     pub showdeps: bool,
     pub scandeps: bool,
+    /// `bead lib install --dry-run -v`: the plan lists each dist's requirements
+    pub scan_requirements: bool,
     /// work directories older than this many days are removed (cpanm --auto-cleanup)
     pub auto_cleanup: u64,
     /// the caller reports what was installed (the main CLI)
@@ -129,7 +131,7 @@ pub struct Options {
     /// the caller says why a fetch failed, once, after the run (a main CLI project command's
     /// error): the failed step is marked without the reason, and only where steps are shown
     pub fetch_failures_explained: bool,
-    /// --format for --scandeps: tree (default), dists, json, yaml
+    /// --format for --scandeps: tree (default), dists, json, yaml; plan for `bead lib install --dry-run`
     pub format: String,
     pub save_dists: Option<String>,
     pub skip_configure: bool,
@@ -211,6 +213,7 @@ impl Default for Options {
             with_configure: false,
             showdeps: false,
             scandeps: false,
+            scan_requirements: false,
             auto_cleanup: 7,
             no_summary: false,
             cpanm_log: false,
