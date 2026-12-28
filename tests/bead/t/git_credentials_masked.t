@@ -1,5 +1,6 @@
 # bead: a git URL's password or token (https://user:PASSWORD@host, https://TOKEN@host) is
-# masked wherever bead shows the URL: on the terminal, in JSON events and in build.log.
+# masked wherever bead shows the URL: on the terminal, in JSON events and in build.log. So is
+# a signed archive URL's query (?token=...), and a git ref stays readable.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -39,6 +40,13 @@ $leaks->("bead lib install");
 }
 unlike $app->stdout . $app->stderr, qr/s3cretPW/, "not in the JSON events" or diag $app->stdout;
 like $app->stdout, qr/"event":"started"/, "events were printed";
+
+# a signed archive URL and a git ref: the query is masked, the ref isn't
+$app->run("lib", "install", "-L", "lib", "https://127.0.0.1:1/Foo-1.0.tar.gz?token=t0kenVALUE", "git+$urls[0]#v1.2");
+isnt $app->exit_code, 0, "the fetches fail";
+unlike $app->stdout . $app->stderr, qr/s3cretPW|t0kenVALUE/, "the query value isn't shown" or diag $app->stderr;
+like $app->stderr, qr{^error: couldn't install https://127\.0\.0\.1:1/Foo-1\.0\.tar\.gz\?token=\*\*\*\*\*, git\+https://alice:\*\*\*\*\*\@127\.0\.0\.1:1/priv\.git#v1\.2$}m, "the final error names both, masked" or diag $app->stderr;
+$leaks->("a signed URL");
 
 $app->write_cpanfile("requires 'Priv', git => '$urls[0]';\n");
 $app->run("install", "-v");

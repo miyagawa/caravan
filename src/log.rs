@@ -415,7 +415,8 @@ pub fn redact_uri(s: &str) -> String {
     mask_queries(&mask_uri_passwords(s))
 }
 
-/// Each URL's query values and fragment masked (`?token=*****#*****`)
+/// Each URL's query values and fragment masked (`?token=*****#*****`), but a git URL's
+/// `#REF`
 fn mask_queries(s: &str) -> String {
     let s = s.to_string();
     if !s.contains("://") {
@@ -449,8 +450,12 @@ fn mask_queries(s: &str) -> String {
             }).collect();
             out.push_str(&masked.join("&"));
         }
-        if frag {
-            out.push_str("#*****");
+        // a git URL's fragment is the ref to check out, not a secret
+        let git = body.starts_with("git+") || body.starts_with("git://");
+        match rest.split_once('#') {
+            Some((_, r)) if frag && git => out.push_str(&format!("#{r}")),
+            _ if frag => out.push_str("#*****"),
+            _ => {}
         }
         out.push_str(space);
     }
@@ -578,6 +583,8 @@ mod tests {
         // an ssh user is a login name, not a secret
         assert_eq!(mask_uri_passwords("ssh://git@github.com/a/b.git"), "ssh://git@github.com/a/b.git");
         assert_eq!(mask_uri_passwords("git+https://TOKEN@host/r.git#v1"), "git+https://*****@host/r.git#v1");
+        assert_eq!(redact_uri("https://h/Foo.tar.gz?token=SECRET#x"), "https://h/Foo.tar.gz?token=*****#*****");
+        assert_eq!(redact_uri("git+https://T@h/r.git#v1"), "git+https://*****@h/r.git#v1");
         assert_eq!(mask_uri_passwords("no url, a@b"), "no url, a@b");
         assert_eq!(masked("https://host/x.git"), None);
     }
