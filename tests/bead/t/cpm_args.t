@@ -72,7 +72,7 @@ subtest '.meta: two read-only files' => sub {
         is sprintf("%o", (stat $meta->child($f))[2] & 07777), "444", "$f is read-only";
     }
     like $meta->child("install.json")->slurp, qr/"Bead::CpmArgsTwo"/, "install.json's provides";
-    my $ino = (stat $meta->child("install.json"))[1];
+    my $ino = held_inode($meta->child("install.json"));
 
     # again over it: the read-only files are replaced
     $app->run("lib", "install", "-L", "lib", "--reinstall", $two);
@@ -118,7 +118,7 @@ subtest '--reinstall builds the target again, not what it needs' => sub {
     is installed($lib)->{"Bead-CpmArgsThree-0.03"}{pathname}, "L/LO/LOCAL/Bead-CpmArgsThree-0.03.tar.gz", "from the darkpan";
     is installed_version($lib, "Bead-CpmArgsTwo"), "0.02", "with its prerequisite";
     my $meta = $lib->child("lib/perl5/$Config{archname}/.meta");
-    my $ino_one = (stat $meta->child("Bead-CpmArgsThree-0.03/install.json"))[1];
+    my $ino_one = held_inode($meta->child("Bead-CpmArgsThree-0.03/install.json"));
     my $ino_two = (stat $meta->child("Bead-CpmArgsTwo-0.02/install.json"))[1];
 
     $app->run("lib", "install", "-L", "lib", "--default-index", "file://$pan", "--reinstall", "Bead::CpmArgsThree");

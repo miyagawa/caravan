@@ -9,7 +9,7 @@ use Bead::Test::LibDir;
 
 my $app = cli();
 my $lib = $app->dir->child("lib");
-my $inode = sub { my $f = module_file($lib, "XML::SAX::ParserFactory"); $f && (stat $f)[1] };
+my $inode = sub { my $f = module_file($lib, "XML::SAX::ParserFactory"); $f && held_inode($f) };
 
 $app->run_ok("lib", "install", "-L", "lib", "XML::SAX");
 my($dist) = grep /^XML-SAX-\d/, keys %{ installed($lib) };

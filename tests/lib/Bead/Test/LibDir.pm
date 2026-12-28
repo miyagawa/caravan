@@ -6,6 +6,7 @@ package Bead::Test::LibDir;
 #   installed($lib)->{"Try-Tiny-0.12"}          # that dist's install.json, or undef
 #   installed_version($lib, "Try-Tiny")         # the version of Try-Tiny installed, or undef
 #   module_file($lib, "Try::Tiny")              # its .pm in DIR, or undef
+#   held_inode($file)                           # its inode, kept from reuse (see below)
 #   testdist($app, "SelfDep")                   # a copy of testdist/SelfDep: "./SelfDep"
 #   testdist_tarball($app, "HelloWorld-0.01")   # "./HelloWorld-0.01.tar.gz"
 #   cpan_index($app, "repo", "Hash::MultiValue 0.02 M/MI/MIYAGAWA/Hash-MultiValue-0.02.tar.gz")
@@ -17,7 +18,7 @@ use Config;
 use JSON::PP ();
 use Path::Tiny ();
 use Bead::Test ();
-our @EXPORT = qw(installed installed_version module_file testdist testdist_tarball cpan_index);
+our @EXPORT = qw(installed installed_version module_file held_inode testdist testdist_tarball cpan_index);
 
 our $TESTDIST = Path::Tiny->new("$Bead::Test::TESTS/cpanm/testdist");
 
@@ -45,6 +46,18 @@ sub module_file {
         return "$d/$rel" if -f "$d/$rel";
     }
     undef;
+}
+
+# FILE's inode number, with FILE held open for the rest of the test. A test tells a file
+# installed again from one left alone by its inode; holding the old file open keeps its
+# inode allocated after it's replaced, so the new file can't get the same number (ext4
+# hands a freed inode straight back out).
+our @HELD;
+sub held_inode {
+    my $file = shift;
+    open my $fh, '<', $file or die "open $file: $!";
+    push @HELD, $fh;
+    (stat $fh)[1];
 }
 
 # a copy of testdist/NAME in the test's dir: a build writes into a directory target

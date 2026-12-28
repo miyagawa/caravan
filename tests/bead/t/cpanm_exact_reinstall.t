@@ -12,9 +12,9 @@ my $app = cli();
 my $lib = $app->dir->child("lib");
 
 # the installed .pm's inode: a new one once the module is installed again (its files are
-# read-only)
+# read-only). held_inode keeps the marked file open, so its inode isn't reused.
 my $inode;
-my $mark = sub { $inode = (stat module_file($lib, "Hash::MultiValue"))[1] };
+my $mark = sub { $inode = held_inode(module_file($lib, "Hash::MultiValue")) };
 my $marked = sub { my $f = module_file($lib, "Hash::MultiValue"); $f && (stat $f)[1] == $inode };
 
 # install the higher version than on CPAN

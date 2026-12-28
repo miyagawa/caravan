@@ -9,7 +9,7 @@ use Bead::Test::LibDir;
 my $app = cli();
 my $site = $app->dir->child('site');
 local $ENV{BEAD_TEST_SITE_DIR} = $site->stringify;
-my $inode = sub { my $f = module_file($site, "CPAN::Test::Dummy::Perl5::Make"); $f && (stat $f)[1] };
+my $inode = sub { my $f = module_file($site, "CPAN::Test::Dummy::Perl5::Make"); $f && held_inode($f) };
 
 $app->run_ok("lib", "install", "CPAN::Test::Dummy::Perl5::Make");
 is installed_version($site, "CPAN-Test-Dummy-Perl5-Make"), "1.05";

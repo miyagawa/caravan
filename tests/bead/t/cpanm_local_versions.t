@@ -12,7 +12,7 @@ my $app = cli();
 local $ENV{BEAD_TEST_SITE_DIR} = $app->dir->child('site')->stringify;
 my $lib = $app->dir->child("perl5");
 my @opt = ("-l", "perl5");
-my $inode = sub { my $f = module_file($lib, "Mac::Macbinary"); $f && (stat $f)[1] };
+my $inode = sub { my $f = module_file($lib, "Mac::Macbinary"); $f && held_inode($f) };
 
 $app->run_ok("lib", "install", @opt, "Mac::Macbinary");
 my $latest = installed_version($lib, "Mac-Macbinary");
