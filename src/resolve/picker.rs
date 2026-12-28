@@ -317,9 +317,9 @@ pub(crate) struct Picker {
     /// `latest_checked`'s answers, by module: each is asked once a run
     owners: Mutex<HashMap<String, Result<Option<Owned>, String>>>,
     pub(crate) mirrors: Vec<String>,
-    /// where a release named by its PAUSE path (`dist:AUTHOR/FILE`) is fetched from: the
-    /// mirrors, or, for CPAN by default, CPAN's archive chain, so a release purged from CPAN
-    /// is still on BackPAN
+    /// where a release is fetched from when no index is set (a `dist:AUTHOR/FILE` target, a
+    /// lookup service's answer): the mirrors, or, for CPAN by default, CPAN's archive chain,
+    /// so a release purged from CPAN is still on cpan.metacpan.org and BackPAN
     release_mirrors: Vec<String>,
     /// the main CLI's package indexes: its lookups, pins and archive URLs. None: a
     /// front end's mirrors and modes
@@ -1218,7 +1218,10 @@ impl Picker {
             // the host the service names, even when a listed index has the default's URL
             Some(plan) if service => (plan.default_archive_urls(), !plan.replaces_cpan(), false),
             Some(plan) => (plan.archive_urls(mirror), mirror.is_none_or(crate::indexes::public_cpan), false),
-            None => (mirror.map(str::to_string).into_iter().chain(self.mirrors.iter().filter(|x| Some(x.as_str()) != mirror).cloned()).collect::<Vec<_>>(), true, false),
+            // no index set: the mirror it was found on, then the release mirrors (CPAN's
+            // archive chain by default, so a release from a lookup service's history that
+            // www.cpan.org no longer has is fetched from cpan.metacpan.org before BackPAN)
+            None => (mirror.map(str::to_string).into_iter().chain(self.release_mirrors.iter().filter(|x| Some(x.as_str()) != mirror).cloned()).collect::<Vec<_>>(), true, false),
         };
         if let Some(u) = &found.download_uri
             && self.services.mode == crate::sources::Mode::Normal
