@@ -312,7 +312,7 @@ bead look Plack                  # A shell in its build directory
 ```
 
 - **`tree`**: Shows each distribution once under the first requirement that needs it, tagging build-only edges with `[configure]`, `[build]`, or `[test]`. Use `-i` / `--invert` to trace a module back to `cpanfile`. See `man bead-tree`.
-- **`show`**: Prints the distribution providing a module, its version, and its directory in `~/.bead/builds/`. Run `bead install` first if the builds are missing. See `man bead-show`.
+- **`show`**: Prints the distribution providing a module, its version, and its directory in `~/.bead/builds/`. Before `bead install` has built it, it names the snapshot's distribution instead. See `man bead-show`.
 - **`look`**: Opens `$SHELL` in that build directory, to read the source as it was built. It's shared by every project using that release, so change nothing there. Outside a project, `bead lib look Plack` unpacks the release afresh under `~/.bead/work/` instead (`Plack@1.0050`, `--dev`, `--perl`). See `man bead-look` and `man bead-lib-look`.
 
 ### Audit and test dependencies (`audit`, `test-deps`)
@@ -631,14 +631,12 @@ Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and
 |---|---|
 | `carton install` | `bead install --local` |
 | `carton install --deployment` | `bead install --frozen --local` |
-| `carton install --cached` | `bead install --cached --local` |
 | `carton exec CMD` | `bead exec -- CMD` |
 | `carton list`, `carton tree` | `bead list`, `bead tree` |
 | `carton show MODULE` | `bead show MODULE` |
-| `carton check` | `bead install --frozen` (fails when the snapshot doesn't satisfy the cpanfile) |
 | `carton bundle` | `bead package` (writes `vendor/cache` with an index) |
 
-`carton install --cpanfile FILE` and `PERL_CARTON_CPANFILE` become `--cpanfile FILE`; the rest of bead doesn't read the variable. `carton update` is refused (exit 2): it would rewrite `cpanfile.snapshot` by bead's rules, not Carton's, so run `bead update [MODULE]` yourself.
+`carton install --cpanfile FILE` and `PERL_CARTON_CPANFILE` become `--cpanfile FILE`; the rest of bead doesn't read the variable. `carton update` is refused (exit 2): it would rewrite `cpanfile.snapshot` by bead's rules, not Carton's, so run `bead update [MODULE]` yourself. `carton check` is refused too, as bead has no check that installs nothing (`bead install --frozen` installs, and fails when the snapshot doesn't satisfy the cpanfile). So is `carton install --cached`: Carton falls back to CPAN for what `vendor/cache` lacks, while `bead install --cached --local` installs from `vendor/cache` only, offline.
 
 ### Carmel
 
