@@ -213,7 +213,7 @@ bead lib uninstall --dry-run Plack       # Preview removal
 bead lib uninstall Plack                 # Remove its files (not its dependencies)
 ```
 
-`bead lib install` copies builds from `~/.bead/builds/` like `cpm`. Pass `--use-install-command` to run each distribution's own install step, like `cpanm`. Installing a module that's already there upgrades it to the newest release, which can affect other programs using that perl. bead refuses a project's `local/` (one that `bead install --local` or `carmel rollout` made), since the project's next install would replace it. Other common flags: `--reinstall`, `-t` / `--test`, `-f` / `--force`, `-j N`, `--pure-perl`, `--with-recommends`, `--with-suggests`. If the site library isn't writable, bead refuses instead of running `sudo`. See `man bead-lib` and `man bead-lib-install`.
+`bead lib install` copies builds from `~/.bead/builds/` like `cpm`. Pass `--use-install-command` to run each distribution's own install step, like `cpanm`. Installing a module that's already there upgrades it to the newest release, which can affect other programs using that perl. bead refuses a project's `local/` (one that `bead install --local` or `carmel rollout` made), since the project's next install would replace it. Other common flags: `--reinstall`, `-t` / `--test`, `-f` / `--force`, `-j N`, `--pure-perl`, `--with-recommends`, `--with-suggests`, and `--dev` (take developer releases too). If the site library isn't writable, bead refuses instead of running `sudo`. See `man bead-lib` and `man bead-lib-install`.
 
 ### Install CPAN commands on your PATH (`tool`)
 

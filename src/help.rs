@@ -1116,7 +1116,12 @@ ignored, so an active local::lib is used only when you name it with -l.
 
 --pure-perl builds without compiled XS, for a lib you copy to a host with no
 compiler. A distribution that compiles XS anyway installs as it is, with a
-warning.";
+warning.
+
+--dev also takes developer releases (TRIAL, or a version with an underscore)
+from MetaCPAN, for the targets and their dependencies, where one is newer than
+the latest stable release. Without it a module only a developer release has
+isn't found. A PAUSE path names one release, a developer release too.";
 
 pub(crate) const LIB_INSTALL_EXAMPLES: &str = "Examples:
   bead lib install Perl::Tidy               Use Perl::Tidy (and perltidy) from this perl

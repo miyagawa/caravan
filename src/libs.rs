@@ -99,6 +99,9 @@ pub(crate) struct LibInstallArgs {
     /// Build pure-Perl, without compiled XS where a dist can, for hosts without a compiler
     #[arg(long)]
     pure_perl: bool,
+    /// Take developer (TRIAL) releases too, where one is newer
+    #[arg(long)]
+    dev: bool,
     #[command(flatten)]
     cooldown: crate::help::CooldownOpts,
     #[command(flatten)]
@@ -269,7 +272,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
     // --pure-perl, or the shell's PUREPERL_ONLY=1 / --pureperl-only, which the builds don't
     // see (isolate_env): pure-Perl builds, and a warning for one that compiled XS anyway
     let pure_perl = a.pure_perl || shell().pure_perl;
-    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, pure_perl, pure_perl_check: pure_perl, ..Default::default() })
+    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, pure_perl, pure_perl_check: pure_perl, dev: a.dev, ..Default::default() })
 }
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the
