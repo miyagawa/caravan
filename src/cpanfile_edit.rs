@@ -17,74 +17,11 @@ pub struct Spec {
     pub keep_source: bool,
 }
 
-/// A `bead add` argument that names where a dist comes from rather than a module
-#[derive(Debug, Clone, PartialEq)]
-pub enum Source {
-    /// a local archive or directory (as given), or an http(s) URL of an archive
-    Url(String),
-    /// a PAUSE path, AUTHOR/Foo-1.0.tar.gz
-    Dist(String),
-    Git { url: String, git_ref: Option<String> },
-}
-
 const ARCHIVE: [&str; 6] = [".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar", ".zip"];
 
 pub(crate) fn is_archive(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     ARCHIVE.iter().any(|e| l.ends_with(e))
-}
-
-/// `Foo=SOURCE`: the module named before a source (not `Foo==1.0` or `Foo>=1.0`)
-pub fn split_named(s: &str) -> Option<(&str, &str)> {
-    let i = s.find('=')?;
-    let (m, rest) = (&s[..i], &s[i + 1..]);
-    (crate::module_name::is_package(m) && !rest.starts_with('=') && classify(rest).is_some()).then_some((m, rest))
-}
-
-/// What a `bead add` argument is, when it isn't a module name: a git repo (`URL@REF`), an
-/// archive URL, a PAUSE path, or a local path (anything starting with `.`, `/` or `~`, or
-/// that exists). `exists` is asked about paths.
-pub fn classify_with(s: &str, exists: impl Fn(&str) -> bool) -> Option<Source> {
-    let lower = s.to_ascii_lowercase();
-    let urlish = ["http://", "https://", "git://", "ssh://", "file://"].iter().any(|p| lower.starts_with(p)) || lower.starts_with("git@");
-    if urlish {
-        // a repo: .git, or a forge's repo page; `URL.git@REF` names the ref
-        if let Some(i) = s.find(".git@") {
-            return Some(Source::Git { url: s[..i + 4].to_string(), git_ref: Some(s[i + 5..].to_string()) });
-        }
-        let forge = ["github.com/", "gitlab.com/", "bitbucket.org/", "codeberg.org/"].iter().any(|h| lower.contains(h));
-        if lower.ends_with(".git") || lower.starts_with("git") || lower.starts_with("ssh://") || (forge && !is_archive(s)) {
-            return Some(Source::Git { url: s.to_string(), git_ref: None });
-        }
-        return Some(Source::Url(s.to_string()));
-    }
-    // file:patches/x.tar.gz: a relative path, as URI::file reads it (decoded when it's added)
-    // (not a module name: File::pushd)
-    if s.starts_with("file:") && !s.starts_with("file::") {
-        return Some(Source::Url(s.to_string()));
-    }
-    // a module name is a module, even with a directory of that name here (./Foo is the path)
-    if crate::module_name::is_package(s) {
-        return None;
-    }
-    if s.starts_with(['.', '/', '~']) || exists(s) {
-        return Some(Source::Url(s.to_string()));
-    }
-    // AUTHOR/Foo-1.0.tar.gz, or A/AU/AUTHOR/...: PAUSE ids are capitals, digits and -
-    let parts: Vec<&str> = s.split('/').collect();
-    let id = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-');
-    if parts.len() >= 2 && is_archive(s) && id(parts[0]) {
-        let short = match parts.as_slice() {
-            [a, b, c, rest @ ..] if a.len() == 1 && b.len() == 2 && id(c) && !rest.is_empty() => format!("{c}/{}", rest.join("/")),
-            _ => s.to_string(),
-        };
-        return Some(Source::Dist(short));
-    }
-    None
-}
-
-pub fn classify(s: &str) -> Option<Source> {
-    classify_with(s, |p| std::path::Path::new(p).exists())
 }
 
 pub fn parse_spec(s: &str) -> Result<Spec> {
@@ -736,29 +673,6 @@ mod tests {
         assert!(parse_spec("Moose>=2,<1").unwrap_err().to_string().contains("minimum 2 exceeds maximum 1"));
     }
 
-    #[test]
-    fn sources() {
-        let c = |s: &str| classify_with(s, |p| p == "vendor/Foo-1.0.tar.gz");
-        let git = |u: &str, r: Option<&str>| Some(Source::Git { url: u.into(), git_ref: r.map(Into::into) });
-        assert_eq!(c("./patches/PerlIO-eol-0.19.tar.gz"), Some(Source::Url("./patches/PerlIO-eol-0.19.tar.gz".into())));
-        assert_eq!(c("vendor/Foo-1.0.tar.gz"), Some(Source::Url("vendor/Foo-1.0.tar.gz".into())));
-        assert_eq!(c("file:vendor/Foo-1.0.tar.gz"), Some(Source::Url("file:vendor/Foo-1.0.tar.gz".into())));
-        assert_eq!(c("ETHER/Try-Tiny-0.29.tar.gz"), Some(Source::Dist("ETHER/Try-Tiny-0.29.tar.gz".into())));
-        assert_eq!(c("E/ET/ETHER/Try-Tiny-0.29.tar.gz"), Some(Source::Dist("ETHER/Try-Tiny-0.29.tar.gz".into())));
-        assert_eq!(c("https://example.com/Foo-1.0.tar.gz"), Some(Source::Url("https://example.com/Foo-1.0.tar.gz".into())));
-        assert_eq!(c("https://github.com/me/fork.git@v1.2"), git("https://github.com/me/fork.git", Some("v1.2")));
-        assert_eq!(c("https://github.com/me/fork"), git("https://github.com/me/fork", None));
-        assert_eq!(c("git@github.com:me/fork.git"), git("git@github.com:me/fork.git", None));
-        assert_eq!(c("https://github.com/me/fork/archive/v1.tar.gz"), Some(Source::Url("https://github.com/me/fork/archive/v1.tar.gz".into())));
-        assert_eq!(c("Plack"), None);
-        assert_eq!(c("File::pushd>=1.0,<2"), None);
-        assert_eq!(c("Plack@1.0"), None);
-        assert_eq!(c("Plack>=1.0"), None);
-        assert_eq!(split_named("Foo::Bar=./x.tar.gz"), Some(("Foo::Bar", "./x.tar.gz")));
-        assert_eq!(split_named("Foo==1.0"), None);
-        assert_eq!(split_named("Foo>=1.0"), None);
-    }
-
     /// The edit of `text` as a cpanfile, read by the PATH perl
     fn ed(text: &str, adds: &[(&str, &str)], removes: &[&str]) -> Result<String, String> {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -920,9 +834,6 @@ mod tests {
     fn add_arguments() {
         let e = parse_spec("Try::Tiny@0.30@2").unwrap_err().to_string();
         assert!(e.contains("invalid version '0.30@2'"), "{e}");
-        assert_eq!(classify_with("Importer", |_| true), None, "a module name, even with a directory of that name");
-        assert_eq!(classify_with("./Importer", |_| true), Some(Source::Url("./Importer".into())));
-        assert_eq!(classify_with("vendor-dir", |_| true), Some(Source::Url("vendor-dir".into())));
     }
 
     #[test]

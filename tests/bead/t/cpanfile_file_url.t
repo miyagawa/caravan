@@ -34,7 +34,7 @@ $app->run_in_dir('app', "exec", "perl", "-MBead::Test::Fu", "-e", 'print $Bead::
 is $app->stdout, "1";
 
 # bead add writes the url relative to the real cpanfile, %-encoded
-$app->run_in_dir('app', 'add', "../common/patches/my dists/Bead-Test-Ba-1.tar.gz");
+$app->run_in_dir('app', 'add', "Bead::Test::Ba\@../common/patches/my dists/Bead-Test-Ba-1.tar.gz");
 is $app->exit_code, 0, "bead add a path with a space" or diag $app->stderr;
 ok -l $dir->child('app/cpanfile'), "the cpanfile is still a link";
 like $dir->child('common/cpanfile')->slurp, qr{^requires 'Bead::Test::Ba', url => 'file:patches/my%20dists/Bead-Test-Ba-1\.tar\.gz';$}m;

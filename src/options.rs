@@ -158,6 +158,9 @@ pub struct Options {
     /// (`Ctx::settings`), else the command line's and the environment's
     pub settings: crate::settings::Settings,
     pub argv: Vec<String>,
+    /// the main CLI's targets, typed (`crate::target`); when there are none, `argv` read as
+    /// the front ends read it
+    pub targets: Vec<crate::engine::Target>,
     pub jobs: usize,
 }
 
@@ -235,6 +238,7 @@ impl Default for Options {
             prefs_dirs: None,
             settings: crate::settings::Settings::env(),
             argv: vec![],
+            targets: vec![],
             jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         }
     }

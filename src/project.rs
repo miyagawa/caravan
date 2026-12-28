@@ -221,8 +221,6 @@ fn requirement_shown(req: &str) -> String {
 pub(super) struct AddArgs {
     pub(super) phase: String,
     pub(super) specs: Vec<crate::cpanfile_edit::Spec>,
-    /// modules guessed from a SOURCE's name, with the SOURCE
-    pub(super) guessed: Vec<(String, String)>,
 }
 
 /// Read `bead add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
@@ -230,7 +228,6 @@ pub(super) struct AddArgs {
 fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
     // the section, and the option that named it: two that disagree are an error
     let mut phase: Option<(String, String)> = None;
-    let mut git_ref = None;
     let mut raw = vec![];
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -241,14 +238,6 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
             "--configure" => "configure".into(),
             "--phase" => it.next().ok_or_else(|| crate::UsageError::missing_value("--phase <NAME>"))?.clone(),
             s if s.starts_with("--phase=") => s["--phase=".len()..].to_string(),
-            "--ref" => {
-                git_ref = Some(it.next().ok_or_else(|| crate::UsageError::missing_value("--ref <REF>"))?.clone());
-                continue;
-            }
-            s if s.starts_with("--ref=") => {
-                git_ref = Some(s["--ref=".len()..].to_string());
-                continue;
-            }
             s if s.starts_with('-') => return Err(unknown_option("add", s)),
             s => {
                 raw.push(s.to_string());
@@ -268,27 +257,18 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
         return Err(crate::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure").into());
     }
     let mut specs = vec![];
-    let mut guessed = vec![];
     for a in &raw {
-        let (named, src) = match crate::cpanfile_edit::split_named(a) {
-            Some((m, s)) => (Some(m.to_string()), s),
-            None => (None, a.as_str()),
+        // what a local source given without a name most likely provides, for the error
+        let hint = |s: &crate::target::Source| match s {
+            crate::target::Source::File(p) | crate::target::Source::Dir(p) => local_main_module(p),
+            _ => None,
         };
-        match crate::cpanfile_edit::classify(src) {
-            Some(source) => {
-                let (spec, guess) = App::source_spec(cpanfile, named, src, source, git_ref.as_deref())?;
-                if guess {
-                    guessed.push((spec.module.clone(), src.to_string()));
-                }
-                specs.push(spec);
-            }
-            None => {
-                if git_ref.is_some() {
-                    bail!("--ref is for a git repository: bead add --ref v1.2 https://github.com/me/foo.git\n");
-                }
-                specs.push(crate::cpanfile_edit::parse_spec(a).map_err(|e| anyhow!("{e:#}\n"))?);
-            }
-        }
+        let (target, source) = crate::target::parse_add(a, hint).map_err(|e| anyhow!("{e}\n"))?;
+        let crate::target::Target::Module { name, version } = target else { unreachable!("bead add's target is a module") };
+        specs.push(match source {
+            Some(source) => App::source_spec(cpanfile, name, source)?,
+            None => crate::cpanfile_edit::Spec { module: name, version: version.filter(|v| !v.is_empty() && v != "0"), opts: vec![], keep_source: false },
+        });
     }
     // one requirement per module: two would leave only the last
     for (i, s) in specs.iter().enumerate() {
@@ -296,7 +276,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
             bail!("{} is given more than once: give one requirement for it, as in bead add '{}>=1.0,<2'\n", s.module, s.module);
         }
     }
-    Ok(AddArgs { phase, specs, guessed })
+    Ok(AddArgs { phase, specs })
 }
 
 /// A local dist's main module, from its META (a directory, or an archive unpacked into a
@@ -1443,7 +1423,7 @@ impl App {
             if module == "perl" {
                 continue;
             }
-            targets.push(crate::engine::Target { spec: module.clone(), version: Some(req.clone()).filter(|r| r != "0" && !r.is_empty()) });
+            targets.push(crate::engine::Target { spec: module.clone(), version: Some(req.clone()).filter(|r| r != "0" && !r.is_empty()), source: None });
         }
         targets
     }
@@ -1708,7 +1688,7 @@ impl App {
     pub(super) fn add_specs(&self, a: AddArgs, save_indexes: bool) -> Result<()> {
         let path = self.cpanfile_path();
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
-        let AddArgs { phase, specs, guessed } = a;
+        let AddArgs { phase, specs } = a;
         let old = read_cpanfile(&path)?;
         let old_text = old.as_ref().map_or("", |o| o.text.as_str());
         let adds: Vec<(String, crate::cpanfile_edit::Spec)> = specs.iter().map(|s| (phase.clone(), s.clone())).collect();
@@ -1732,15 +1712,7 @@ impl App {
             crate::event::say(&format!("A project install uses only runtime, test and develop requirements, so it doesn't install {them}: {phase} requirements are for a dist's own build"));
         }
         let toml = if save_indexes { self.saved_indexes()? } else { None };
-        let res = self.edit_and_install_with(&path, old, &text, toml);
-        if res.is_err() {
-            // a source that didn't download isn't about the name
-            let fetch = |m: &str| self.fetch_failed.borrow().contains_key(m) || self.unreachable.borrow().contains_key(m);
-            for (m, src) in guessed.iter().filter(|(m, _)| !fetch(m)) {
-                eprintln!("! {m} was guessed from {src}'s name; if the dist's main module is another, name it: bead add Its::Module={src}");
-            }
-        }
-        res
+        self.edit_and_install_with(&path, old, &text, toml)
     }
 
     /// The main CLI's `bead add`: each module named without a source is looked up before the
@@ -1759,36 +1731,22 @@ impl App {
         if errors.is_empty() { Ok(()) } else { Err(anyhow!("{errors}")) }
     }
 
-    /// The cpanfile line for a `bead add` SOURCE, and whether its module name is a
-    /// guess from a file or repo name (rather than named, or read from the dist's META).
-    fn source_spec(cpanfile: &Path, named: Option<String>, src: &str, source: crate::cpanfile_edit::Source, git_ref: Option<&str>) -> Result<(crate::cpanfile_edit::Spec, bool)> {
-        use crate::cpanfile_edit::Source;
-        let from_dist = |name: &str| -> Option<String> {
-            let d = crate::dist::DistnameInfo::new(name);
-            let m = d.dist.replace('-', "::");
-            crate::module_name::is_package(&m).then_some(m)
-        };
-        let (opts, found, guess): (Vec<(String, String)>, Option<String>, bool) = match source {
-            Source::Url(u) if u.contains("://") && crate::http::file_url_path(&u).is_none() => {
-                let file = u.rsplit('/').next().unwrap_or(&u).to_string();
-                (vec![("url".into(), u.clone())], from_dist(&file), true)
+    /// The cpanfile line for `bead add MODULE@SOURCE`. A local archive or directory is written as a
+    /// `file:` URL relative to the cpanfile, so the project can move.
+    fn source_spec(cpanfile: &Path, module: String, source: crate::target::Source) -> Result<crate::cpanfile_edit::Spec> {
+        use crate::target::Source;
+        let opts: Vec<(String, String)> = match source {
+            Source::Url(u) => vec![("url".into(), u)],
+            Source::Dist(d) => vec![("dist".into(), d)],
+            Source::Git { url, git_ref } => {
+                let mut opts = vec![("git".to_string(), url)];
+                opts.extend(git_ref.map(|r| ("ref".to_string(), r)));
+                opts
             }
-            Source::Url(p) => {
-                // a `file:` url names its file %-decoded (relative ones from here)
-                let p = match crate::http::file_url_path(&p) {
-                    Some(f) => f.map_err(|e| anyhow!("{e}\n"))?,
-                    None => match p.strip_prefix("~/") {
-                        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
-                        None => PathBuf::from(&p),
-                    },
-                };
-                let abs = std::path::absolute(&p)?;
-                if !abs.exists() {
-                    bail!("{src}: no such file or directory\n");
-                }
-                // written relative to the cpanfile, so the project can move: to the directory
-                // of its real path, which is where `file:rel` is read from. The file's own
-                // directory is resolved too, so the two compare (a symlinked file stays the link)
+            Source::File(abs) | Source::Dir(abs) => {
+                // relative to the directory of the cpanfile's real path, which is where
+                // `file:rel` is read from. The source's own directory is resolved too, so the
+                // two compare (a symlinked file stays the link)
                 let real = std::fs::canonicalize(cpanfile).or_else(|_| std::path::absolute(cpanfile))?;
                 let base = real.parent().map(Path::to_path_buf).unwrap_or_else(cwd);
                 let abs = match (abs.parent().and_then(|d| std::fs::canonicalize(d).ok()), abs.file_name()) {
@@ -1801,32 +1759,10 @@ impl App {
                     Ok(r) => format!("file:{}", crate::http::encode_path(r)),
                     Err(_) => crate::http::file_url(&abs),
                 };
-                let module = if named.is_none() { local_main_module(&abs) } else { None };
-                let fallback = abs.file_name().and_then(|f| f.to_str()).and_then(from_dist);
-                let guess = module.is_none();
-                (vec![("url".into(), rel)], module.or(fallback), guess)
-            }
-            Source::Dist(d) => {
-                let file = d.rsplit('/').next().unwrap_or(&d).to_string();
-                (vec![("dist".into(), d.clone())], from_dist(&file), true)
-            }
-            Source::Git { url, git_ref: r } => {
-                let r = git_ref.map(str::to_string).or(r);
-                let repo = url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or("").trim_end_matches(".git");
-                let repo = repo.strip_prefix("p5-").or_else(|| repo.strip_prefix("perl5-")).or_else(|| repo.strip_prefix("perl-")).unwrap_or(repo);
-                let m = repo.replace('-', "::");
-                let mut opts = vec![("git".to_string(), url.clone())];
-                if let Some(r) = r {
-                    opts.push(("ref".into(), r));
-                }
-                (opts, crate::module_name::is_package(&m).then_some(m), true)
+                vec![("url".into(), rel)]
             }
         };
-        let (module, guess) = match named {
-            Some(m) => (m, false),
-            None => (found.ok_or_else(|| anyhow!("Can't tell which module {src} provides: name it, as in bead add Foo::Bar={src}\n"))?, guess),
-        };
-        Ok((crate::cpanfile_edit::Spec { module, version: None, opts, keep_source: false }, guess))
+        Ok(crate::cpanfile_edit::Spec { module, version: None, opts, keep_source: false })
     }
 
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.

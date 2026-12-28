@@ -27,7 +27,7 @@ subtest 'a top-level add after a feature block is top-level' => sub {
     dist($app, $_) for qw(Bead::Test::EdOpt Bead::Test::EdTop);
     $app->write_cpanfile("feature 'opt' => sub {\n    requires 'Bead::Test::EdOpt', url => 'file:vendor/Bead-Test-EdOpt-1';\n};\n");
     $app->run_ok("install");
-    $app->run_ok("add", "./vendor/Bead-Test-EdTop-1");
+    $app->run_ok("add", "Bead::Test::EdTop@./vendor/Bead-Test-EdTop-1");
     is $app->dir->child('cpanfile')->slurp,
       "requires 'Bead::Test::EdTop', url => 'file:vendor/Bead-Test-EdTop-1';\nfeature 'opt' => sub {\n    requires 'Bead::Test::EdOpt', url => 'file:vendor/Bead-Test-EdOpt-1';\n};\n",
       "not inside the feature";
@@ -117,7 +117,7 @@ subtest 'Ctrl-C during the install restores the cpanfile' => sub {
         chdir $app->dir or die;
         open STDOUT, '>', $app->dir->child('out') or die;
         open STDERR, '>', $app->dir->child('err') or die;
-        exec $bead, "add", "./vendor/Bead-Test-EdSlow-1";
+        exec $bead, "add", "Bead::Test::EdSlow@./vendor/Bead-Test-EdSlow-1";
         POSIX::_exit(127);
     }
     my $deadline = time + 60;
@@ -155,7 +155,7 @@ subtest 'a SOURCE path from a subdirectory' => sub {
     dist($app, 'Bead::Test::EdSub');
     $app->write_cpanfile("# deps\n");
     $app->dir->child('sub')->mkpath;
-    $app->run_in_dir('sub', "add", "../vendor/Bead-Test-EdSub-1");
+    $app->run_in_dir('sub', "add", "Bead::Test::EdSub@../vendor/Bead-Test-EdSub-1");
     is $app->exit_code, 0, "found from where bead was run" or diag $app->stderr;
     is $app->dir->child('cpanfile')->slurp, "# deps\nrequires 'Bead::Test::EdSub', url => 'file:vendor/Bead-Test-EdSub-1';\n", "written relative to the cpanfile";
 };

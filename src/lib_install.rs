@@ -13,6 +13,9 @@ pub(crate) struct InstallArgs {
     /// tarballs or directories (cpm's front end fills it from a cpanfile when none is
     /// given). This never changes a cpanfile: `bead add` does
     pub(crate) targets: Vec<String>,
+    /// The main CLI's targets, typed (`crate::target`): when given, `targets` is only how
+    /// they were spelled
+    pub(crate) typed: Vec<crate::engine::Target>,
     /// Library directory to install into (self-contained, like cpanm -L); in a project, the
     /// project's modules are copied into it
     pub(crate) local_lib: Option<String>,
@@ -256,6 +259,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // bead lib install: the main CLI's output (the status line, a summary)
         ui: if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat },
         argv: a.targets,
+        targets: a.typed,
         dev_release: x.dev,
         pure_perl: x.pure_perl,
         replace_compiled: x.pure_perl && x.pure_perl_check,

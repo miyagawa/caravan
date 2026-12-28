@@ -148,7 +148,7 @@ struct AddHelp {
     cpanfile: CpanfileOpt,
     #[command(flatten)]
     output: OutputOpts,
-    /// A module (Plack, Plack@1.0, 'Plack>=1.0,<2') or a source ([MODULE=]SOURCE)
+    /// A module (Plack, Plack@1.0, 'Plack>=1.0,<2'), or MODULE@SOURCE
     #[arg(value_name = "MODULE", required = true)]
     modules: Vec<String>,
 }
@@ -874,9 +874,12 @@ empty (dotfiles count; never in $HOME). It creates the cpanfile and, at a Git
 root, adds local/ and .bead/ to .gitignore. If the add fails, it removes what it
 created. Elsewhere, run bead init first.
 
-You can give a source in place of a module: a local archive or directory, a CPAN
-release by PAUSE author ID, an HTTPS archive or a Git repository. Write
-MODULE=SOURCE to name the module it provides.
+To take a module from somewhere other than the index, write MODULE@SOURCE. The
+SOURCE is a local directory or archive written as a path (./x, ../x, /x, ~/x),
+dist:AUTHOR/FILE for a CPAN release by PAUSE author ID, an http(s) archive URL,
+or git+URL[#REF] for a Git repository (git+https://, git+ssh://, git+file://,
+git+git@host:path). The module is required: bead checks that the source
+provides it before building. A local path is written relative to the cpanfile.
 
 -i URL also saves the index in bead.toml as an [[index]], named after its host.";
 
@@ -885,10 +888,10 @@ pub(crate) const ADD_EXAMPLES: &str = "Examples:
   bead add Try::Tiny@0.30              Require exactly 0.30
   bead add 'Plack>=1.0,<2'             Require at least 1.0 and less than 2
   bead add --test Test::Fatal          Add a test requirement
-  bead add ./patches/Foo-1.0.tar.gz    A local archive
-  bead add Foo=./my-foo                A local directory that provides Foo
-  bead add AUTHOR/Foo-1.0.tar.gz       A CPAN release by PAUSE author ID
-  bead add https://github.com/me/foo.git@v1";
+  bead add Foo@./patches/Foo-1.0.tar.gz    A local archive that provides Foo
+  bead add Foo@../my-foo                   A local directory
+  bead add Foo@dist:AUTHOR/Foo-1.0.tar.gz  A CPAN release by PAUSE author ID
+  bead add Foo@git+https://github.com/me/foo.git#v1";
 
 pub(crate) const REMOVE_LONG: &str = "Remove requirements from the cpanfile, reinstall the project and update cpanfile.snapshot.
 
@@ -987,13 +990,15 @@ bead lib look resolves the module as bead lib install does (the perl, -i and
 under ~/.bead/work/ and starts $SHELL there (%COMSPEC% on Windows). Nothing is
 built or installed, and the directory stays when the shell exits.
 
-A version (Foo@1.2, 'Foo>=1.0,<2'), a PAUSE path, a URL or a tarball names
-the release. In a project, bead look opens the build the project installs from.";
+A version (Foo@1.2, 'Foo>=1.0,<2') names the release, as do the sources bead
+lib install takes: ./PATH, dist:AUTHOR/FILE, an http(s) URL or git+URL[#REF].
+In a project, bead look opens the build the project installs from.";
 
 pub(crate) const LIB_LOOK_EXAMPLES: &str = "Examples:
   bead lib look Plack                       The latest Plack release
   bead lib look Plack@1.0050                That release
-  bead lib look --dev Moose                 Its newest release, a developer release too";
+  bead lib look --dev Moose                 Its newest release, a developer release too
+  bead lib look dist:ETHER/Moose-2.2207.tar.gz   A release by its PAUSE path";
 
 pub(crate) const LIB_LONG: &str = "Manage CPAN modules outside a project, in a perl's site library or a local::lib.
 
@@ -1139,6 +1144,14 @@ ignored, so an active local::lib is used only when you name it with -l.
 (PUREPERL_ONLY=1 in PERL_MM_OPT, or --pureperl-only in PERL_MB_OPT, counts as
 --pure-perl.)
 
+A target is a module (Foo, Foo@1.2, 'Foo>=1.0,<2') or a source: a local
+directory or archive written as a path (./x, ../x, /x, ~/x), dist:AUTHOR/FILE
+for a CPAN release by PAUSE path, an http(s) archive URL, or git+URL[#REF] for a
+Git repository. MODULE@SOURCE takes the module from that source, and fails
+before building when the source doesn't provide it. A bare word is always a
+module: lib is the lib pragma even with a lib/ directory here (./lib is the
+directory).
+
 --pure-perl builds without compiled XS, for a lib you copy to a host with no
 compiler. A distribution that compiles XS anyway installs as it is, with a
 warning.
@@ -1146,7 +1159,7 @@ warning.
 --dev also takes developer releases (TRIAL, or a version with an underscore)
 from MetaCPAN, for the targets and their dependencies, where one is newer than
 the latest stable release. Without it a module only a developer release has
-isn't found. A PAUSE path names one release, a developer release too.
+isn't found. dist:AUTHOR/FILE names one release, a developer release too.
 
 --dry-run (-n) prints what the install would need, and installs nothing: the
 distributions to build, one a line with where it comes from, each under the one
@@ -1162,7 +1175,9 @@ pub(crate) const LIB_INSTALL_EXAMPLES: &str = "Examples:
   bead lib install -l ~/perl5 Plack         Install into the local::lib ~/perl5
   bead lib install -L extlib Plack          Plack and all its non-core dependencies, in extlib
   bead lib install --perl 5.44 Plack        Into a perl bead downloaded
-  bead lib install -n -v Plack              What Plack needs, without installing it";
+  bead lib install -n -v Plack              What Plack needs, without installing it
+  bead lib install ./Foo-1.0.tar.gz ../fork  A local archive and a directory
+  bead lib install git+https://github.com/me/Foo.git#v1  A Git repository, at a tag";
 
 pub(crate) const LIB_LIST_LONG: &str = "List the distributions installed in a perl's site library or a local::lib.
 

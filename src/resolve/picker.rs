@@ -339,6 +339,8 @@ pub(crate) struct Picker {
     pins_index: OnceLock<Option<PackagesIndex>>,
     /// the project cpanfile's per-module options (dist, url, git, mirror, dev)
     pub(crate) cpanfile: OnceLock<CpanFile>,
+    /// the run's targets that are sources, by how they were spelled (`engine::Target`)
+    pub(crate) typed: Mutex<HashMap<String, crate::target::Source>>,
     /// the cpanfile's `requires 'perl'`, or the perl in use (then the flag is set): a
     /// release from CPAN that needs a newer perl is passed over for the newest older one
     /// that fits, before it's built
@@ -395,6 +397,7 @@ impl Picker {
             None => mirrors.first().filter(|m| is_cpan_mirror(m)).cloned(),
         };
         Picker {
+            typed: Mutex::new(HashMap::new()),
             cascade: opts.cascade_search,
             global: opts.artifact_repo.is_some(),
             rebuild: opts.rebuild,
@@ -757,6 +760,12 @@ impl Picker {
             Some(Origin { dist: o.dist.as_deref(), mirror: o.mirror.as_deref(), url: o.url.as_deref(), git: o.git.as_deref(), git_ref: o.git_ref.as_deref() })
         });
         let dist = |d: Option<Dist>, tally: Tally| d.map(|d| Pick::Dist(Box::new(d))).ok_or_else(|| tally.miss());
+        // `Foo@SOURCE`: the source named for the module, before any build or index
+        if crate::module_name::is_package(module)
+            && let Some(r) = self.target(job, module)
+        {
+            return r.map_err(|()| tally.miss());
+        }
         for src in self.sources() {
             match src {
                 Source::Picked => {
@@ -936,42 +945,31 @@ impl Picker {
         Some(d)
     }
 
-    /// `Source::Target`: what's asked for names where it is. None: it's a module's name.
-    /// Err: it names a release that can't be one (said to `job`).
+    /// `Source::Target`: a target that's a source, as `crate::target` read it. None: it's a
+    /// module's name. Err: it names a release that can't be one (said to `job`).
     fn target(&self, job: &mut Job, module: &str) -> Option<Result<Pick, ()>> {
+        use crate::target::Source as S;
+        let src = self.typed.lock().unwrap().get(module).cloned()?;
         let dist = |d: Option<Dist>| Some(d.map(|d| Pick::Dist(Box::new(d))).ok_or(()));
-        // git
-        if let Some((url, rev)) = git_target(module) {
-            return Some(Ok(Pick::Git { url: url.to_string(), rev: rev.map(str::to_string), commit: None }));
-        }
-        // URL
-        if module.starts_with("http://") || module.starts_with("https://") || module.starts_with("ftp://") || module.starts_with("file:") {
-            if let Some(i) = module.find("authors/id/") {
-                return dist(cpan_dist(job, module, url_path(&module[i + "authors/id/".len()..]), Some(module.to_string()), &self.mirrors));
+        match src {
+            S::Git { url, git_ref } => Some(Ok(Pick::Git { url, rev: git_ref, commit: None })),
+            S::Url(u) => {
+                if let Some(i) = u.find("authors/id/") {
+                    return dist(cpan_dist(job, module, url_path(&u[i + "authors/id/".len()..]), Some(u.clone()), &self.mirrors));
+                }
+                let mut d = Dist::empty(crate::dist::Source::Cpan);
+                d.uris = vec![u];
+                dist(Some(d))
             }
-            let mut d = Dist::empty(crate::dist::Source::Cpan);
-            d.uris = vec![module.to_string()];
-            return dist(Some(d));
+            S::File(p) | S::Dir(p) => {
+                let d = local_source(&p);
+                if d.is_none() {
+                    job.fail(&format!("{module}: {} isn't there", p.display()), true);
+                }
+                dist(d)
+            }
+            S::Dist(p) => dist(cpan_dist(job, module, &p, None, &self.mirrors)),
         }
-        // a directory or a file named as a path (`./Foo`, `/x/Foo`, `sub/Foo-1.0.tar.gz`),
-        // or a bare archive name (`Foo-1.0.tar.gz`). A bare word is a module even when a
-        // file or a directory has its name: `strict` with a ./strict file, or `Digest` with
-        // a `digest` command on a case-insensitive disk, is the module (cpanminus #641,
-        // cpm #217, #252)
-        let p = Path::new(module);
-        if (module.starts_with('.') || module.contains('/') || (crate::cpanfile_edit::is_archive(module) && p.is_file()))
-            && let Some(d) = local_source(p)
-        {
-            return dist(Some(d));
-        }
-        if let Some(rest) = module.strip_prefix("cpan:///distfile/") {
-            return dist(cpan_dist(job, module, rest, None, &self.mirrors));
-        }
-        // PAUSEID/foo or P/PA/PAUSEID/foo
-        if let Some(path) = pause_path(module) {
-            return dist(cpan_dist(job, module, &path, None, &self.mirrors));
-        }
-        None
     }
 
     /// What `module` resolves to from an index that's loaded, as `release` would find it,
@@ -1840,36 +1838,6 @@ fn local_source(p: &Path) -> Option<Dist> {
     Some(d)
 }
 
-/// `git://host/x.git`, `https://host/x.git@REF`, `git@host:x.git`, `ssh://...`: the URL and the ref
-fn git_target(s: &str) -> Option<(&str, Option<&str>)> {
-    let is_url = ["git://", "http://", "https://", "ssh://", "file://"].iter().any(|p| s.starts_with(p));
-    if !is_url && !s.starts_with("git@") {
-        return None;
-    }
-    if let Some(i) = s.rfind(".git@") {
-        return Some((&s[..i + 4], Some(&s[i + 5..]).filter(|r| !r.is_empty())));
-    }
-    (s.ends_with(".git") || s.starts_with("git://") || s.starts_with("git@")).then_some((s, None))
-}
-
-fn pause_path(s: &str) -> Option<String> {
-    // ^(?:[A-Z]/[A-Z]{2}/)?([A-Z]{2}[\-A-Z0-9]*/.*)$
-    let rest = {
-        let b = s.as_bytes();
-        if b.len() > 5 && b[0].is_ascii_uppercase() && b[1] == b'/' && b[2].is_ascii_uppercase() && b[3].is_ascii_uppercase() && b[4] == b'/' {
-            &s[5..]
-        } else {
-            s
-        }
-    };
-    let (id, tail) = rest.split_once('/')?;
-    if id.len() >= 2 && id.as_bytes()[0].is_ascii_uppercase() && id.as_bytes()[1].is_ascii_uppercase() && id.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-') && !tail.is_empty() {
-        Some(format!("{id}/{tail}"))
-    } else {
-        None
-    }
-}
-
 fn with_version_range(v: Option<&str>) -> bool {
     v.map(|v| v.contains('<') || v.contains("!=") || v.contains("==")).unwrap_or(false)
 }
@@ -2121,18 +2089,5 @@ mod tests {
         assert_eq!(p.newest("Foo", Some("< 1"), &mut say).err(), Some(Unfit::NotFound));
         assert_eq!(p.newest("Baz", None, &mut say).err(), Some(Unfit::NotFound));
         assert!(said.is_empty());
-    }
-
-    #[test]
-    fn targets() {
-        assert_eq!(git_target("git://x/y.git@abc"), Some(("git://x/y.git", Some("abc"))));
-        assert_eq!(git_target("https://github.com/a/b.git"), Some(("https://github.com/a/b.git", None)));
-        assert_eq!(git_target("git@github.com:a/b.git@v1"), Some(("git@github.com:a/b.git", Some("v1"))));
-        assert_eq!(git_target("https://cpan.org/x.tar.gz"), None);
-        assert_eq!(git_target("Plack"), None);
-        assert_eq!(pause_path("MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
-        assert_eq!(pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
-        assert_eq!(pause_path("Plack"), None);
-        assert_eq!(pause_path("JV/Getopt-Long-2.39.tar.gz").as_deref(), Some("JV/Getopt-Long-2.39.tar.gz"));
     }
 }

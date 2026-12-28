@@ -52,7 +52,7 @@ subtest 'a url that 404s: asked once, and the error says so' => sub {
     $seen->remove;
     my $app = cli(clean => 1);
     my $url = "http://127.0.0.1:$port/authors/id/L/LO/LOCAL/Bead-Test-Nope-1.0.tar.gz";
-    $app->run("add", $url);
+    $app->run("add", "Bead::Test::Nope\@$url");
     isnt $app->exit_code, 0, "the add fails";
     like $app->stderr, qr{^error: Bead::Test::Nope \(from \Q$url\E\) couldn't be fetched: .*not found \(HTTP 404\)$}m, "the cause" or diag $app->stderr;
     unlike $app->stderr, qr/failed to build|guessed from/, "not a build failure, nor the name's";
@@ -72,9 +72,9 @@ subtest 'an archive the mirror has lost' => sub {
 subtest 'a repository that does not clone' => sub {
     my $app = cli(clean => 1);
     my $repo = Path::Tiny->tempdir->child('no-such-repo.git');
-    $app->run("add", "file://$repo");
+    $app->run("add", "Bead::Test::NoRepo\@git+file://$repo");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr{^error: no::such::repo \(from file://\Q$repo\E\) couldn't be fetched: cloning .* failed: fatal: .*$}m, "git's error" or diag $app->stderr;
+    like $app->stderr, qr{^error: Bead::Test::NoRepo \(from file://\Q$repo\E\) couldn't be fetched: cloning .* failed: fatal: .*$}m, "git's error" or diag $app->stderr;
     my @lines = grep /fatal:/, split /\n/, $app->stderr;
     is scalar(@lines), 1, "... said once" or diag $app->stderr;
     unlike $app->stderr, qr/failed to build|guessed from/;

@@ -302,7 +302,7 @@ impl App {
             }
             // not the command line's indexes into bead.toml: that's `bead add -i`'s to do
             for (phase, specs) in by_phase {
-                self.again().add_specs(super::AddArgs { phase, specs, guessed: vec![] }, false)?;
+                self.again().add_specs(super::AddArgs { phase, specs }, false)?;
             }
         }
         let app = self.again();

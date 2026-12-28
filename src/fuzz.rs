@@ -41,8 +41,8 @@ pub fn cpanfile(data: &[u8]) {
     let _ = crate::cpanfile_edit::absolute_paths(text, Path::new("/project"));
     // the first line names what to add and remove; the rest is the cpanfile
     let (spec, body) = text.split_once('\n').unwrap_or((text, ""));
-    let _ = crate::cpanfile_edit::classify_with(spec, |_| false);
-    let _ = crate::cpanfile_edit::split_named(spec);
+    let _ = crate::target::parse_lib(spec);
+    let _ = crate::target::parse_add(spec, |_| None);
     let lines = crate::cpanfile_edit::Lines::default();
     let adds: Vec<_> = crate::cpanfile_edit::parse_spec(spec).ok().map(|s| ("runtime".to_string(), s)).into_iter().collect();
     for text in [body, text] {

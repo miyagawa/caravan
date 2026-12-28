@@ -13,7 +13,7 @@ sub failing_dist {
     $dir->child('lib/Bead')->mkpath;
     $dir->child('lib/Bead/FailBuild.pm')->spew("package Bead::FailBuild; our \$VERSION = '1.0'; 1;\n");
     $dir->child('Makefile.PL')->spew("die qq{this dist doesn't build\\n};\n");
-    return "Bead::FailBuild=./failbuild";
+    return "Bead::FailBuild\@./failbuild";
 }
 
 subtest 'bead add / remove' => sub {

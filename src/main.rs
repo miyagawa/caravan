@@ -53,6 +53,7 @@ mod sources;
 mod static_install;
 mod store;
 mod sync;
+mod target;
 mod tool;
 mod trace;
 mod unpack;
@@ -712,16 +713,15 @@ fn add_main(args: Vec<String>, test: Option<bool>, pp: Option<bool>) -> ExitCode
     code
 }
 
-/// `bead add`'s local SOURCE arguments (`./Foo-1.0.tar.gz`, `file:x`, `Foo=../dir`) made
+/// `bead add`'s local sources (`Foo@./Foo-1.0.tar.gz`, `Foo@../fork`) made
 /// absolute against the working directory, which they're given from: the add then runs from
 /// the project's root and writes them relative to its cpanfile.
 fn absolute_sources(args: Vec<String>) -> Vec<String> {
-    use cpanfile_edit::Source;
     let Ok(cwd) = std::env::current_dir() else { return args };
     let mut out = Vec::with_capacity(args.len());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        if matches!(a.as_str(), "--phase" | "--ref") {
+        if a == "--phase" {
             out.push(a);
             out.extend(it.next());
             continue;
@@ -731,31 +731,17 @@ fn absolute_sources(args: Vec<String>) -> Vec<String> {
             out.extend(it);
             break;
         }
-        if a.starts_with('-') {
+        let (named, src) = match a.split_once('@') {
+            Some((m, s)) if module_name::is_package(m) => (format!("{m}@"), s),
+            _ => (String::new(), a.as_str()),
+        };
+        // a relative path written as one (./x, ../x)
+        let relative = src.starts_with("./") || src.starts_with("../") || (cfg!(windows) && (src.starts_with(".\\") || src.starts_with("..\\")));
+        if relative && !a.starts_with('-') {
+            let abs = cwd.join(src.strip_prefix("./").unwrap_or(src)).display().to_string();
+            out.push(format!("{named}{abs}"));
+        } else {
             out.push(a);
-            continue;
-        }
-        let (named, src) = match cpanfile_edit::split_named(&a) {
-            Some((m, s)) => (Some(m.to_string()), s.to_string()),
-            None => (None, a.clone()),
-        };
-        let local = match cpanfile_edit::classify(&src) {
-            Some(Source::Url(u)) if !(u.contains("://") && http::file_url_path(&u).is_none()) && !u.starts_with("~/") => match http::file_url_path(&u) {
-                Some(Ok(p)) => Some(p),
-                Some(Err(_)) => None,
-                None => Some(PathBuf::from(&u)),
-            },
-            _ => None,
-        };
-        match local.filter(|p| p.is_relative()) {
-            Some(p) => {
-                let abs = cwd.join(p.strip_prefix("./").unwrap_or(&p)).display().to_string();
-                out.push(match named {
-                    Some(m) => format!("{m}={abs}"),
-                    None => abs,
-                });
-            }
-            None => out.push(a),
         }
     }
     out
@@ -1962,7 +1948,7 @@ mod tests {
     #[test]
     fn did_you_mean_picks_the_one_nearest() {
         use super::did_you_mean;
-        let opts = ["--test", "--develop", "--dev", "--build", "--configure", "--phase", "--ref"];
+        let opts = ["--test", "--develop", "--dev", "--build", "--configure", "--phase"];
         assert_eq!(did_you_mean("--tset", &opts), Some("--test"));
         assert_eq!(did_you_mean("--devlop", &opts), Some("--develop"));
         assert_eq!(did_you_mean("--phse", &opts), Some("--phase"));

@@ -1,4 +1,4 @@
-# bead: `bead add` with a local archive, a git repo, and Module=SOURCE (PER-82)
+# bead: `bead add MODULE@SOURCE` with a local archive and a git repo (PER-82)
 use strict;
 use Test::More;
 use Bead::Test;
@@ -18,19 +18,19 @@ sub dist_files {
     $root->child('META.json')->spew(qq({"name":"$name","version":"$version","meta-spec":{"version":2},"provides":{"$module":{"file":"$path","version":"$version"}}}\n));
 }
 
-# a local archive: the module comes from its META
+# a local archive
 my $build = $dir->child('build/Bead-Test-Src-1');
 dist_files($build, 'Bead-Test-Src', 'Bead::Test::Src', '1');
 $dir->child('vendor')->mkpath;
 system("tar", "-C", $dir->child('build'), "-czf", $dir->child('vendor/Bead-Test-Src-1.tar.gz'), "Bead-Test-Src-1") == 0 or die;
 
 $app->write_cpanfile("# deps\n");
-$app->run_ok("add", "./vendor/Bead-Test-Src-1.tar.gz");
+$app->run_ok("add", "Bead::Test::Src\@./vendor/Bead-Test-Src-1.tar.gz");
 is $dir->child('cpanfile')->slurp, "# deps\nrequires 'Bead::Test::Src', url => 'file:vendor/Bead-Test-Src-1.tar.gz';\n", "url relative to the cpanfile";
 $app->run_ok("exec", "perl", "-MBead::Test::Src", "-e", 'print $Bead::Test::Src::VERSION');
 is $app->stdout, "1";
 
-# a git repo whose name isn't its module's: the guess fails, the cpanfile is restored
+# a git repo whose name isn't its module's
 my $repo = $dir->child('Gt-Dist.git');
 dist_files($repo, 'Bead-Test-Gt', 'Bead::Test::Gt', '1');
 my @git = ("git", "-C", "$repo", "-c", "user.name=t", "-c", "user.email=t\@t");
@@ -40,20 +40,24 @@ dist_files($repo, 'Bead-Test-Gt', 'Bead::Test::Gt', '2');
 system(@git, "commit", "-qam", "two") == 0 or die;
 
 my $before = $dir->child('cpanfile')->slurp;
-$app->run("add", "file://$repo\@v1");
-isnt $app->exit_code, 0, "a wrong guess fails";
-like $app->stderr, qr/Gt::Dist was guessed from \S+'s name; .* bead add Its::Module=/, "and says how to name it";
+$app->run("add", "git+file://$repo#v1");
+isnt $app->exit_code, 0, "a source with no module name fails";
+like $app->stderr, qr/bead add needs the module name for git\+file:\S+\nhelp: bead add Its::Module\@git\+file:/, "and says how to name it";
+is $dir->child('cpanfile')->slurp, $before, "the cpanfile is untouched";
+$app->run("add", "Gt::Dist\@git+file://$repo#v1");
+isnt $app->exit_code, 0, "a repo that doesn't provide the module named";
+like $app->stderr, qr/doesn't provide Gt::Dist \(it provides Bead::Test::Gt\)/, "says what it provides" or diag $app->stderr;
 is $dir->child('cpanfile')->slurp, $before, "the cpanfile is restored";
 
-# named, with --ref
-$app->run_ok("add", "--ref", "v1", "Bead::Test::Gt=file://$repo");
+# named, at a ref
+$app->run_ok("add", "Bead::Test::Gt\@git+file://$repo#v1");
 like $dir->child('cpanfile')->slurp, qr/^requires 'Bead::Test::Gt', git => 'file:\/\/\Q$repo\E', ref => 'v1';$/m;
 $app->run_ok("exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::VERSION');
 is $app->stdout, "1", "the ref's version";
 
 # adding it again replaces the line
 chomp(my $head = `git -C $repo rev-parse HEAD`);
-$app->run_ok("add", "Bead::Test::Gt=file://$repo\@$head");
+$app->run_ok("add", "Bead::Test::Gt\@git+file://$repo#$head");
 my $cf = $dir->child('cpanfile')->slurp;
 is(() = $cf =~ /Bead::Test::Gt/g, 1, "one line for the module");
 like $cf, qr/ref => '$head'/;
@@ -68,7 +72,7 @@ $app->run_ok("install");
 $app->run_ok("exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::VERSION');
 is $app->stdout, "1", "the ref in the cpanfile decides";
 
-$app->run("add", "./vendor/Nope-1.tar.gz");
+$app->run("add", "Nope\@./vendor/Nope-1.tar.gz");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/no such file/;
 

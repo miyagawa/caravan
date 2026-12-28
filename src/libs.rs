@@ -48,7 +48,7 @@ pub(crate) struct LibWhere {
 
 #[derive(clap::Args)]
 pub(crate) struct LibInstallArgs {
-    /// Modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs, tarballs or directories
+    /// Modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2') or sources: ./PATH, dist:AUTHOR/FILE, an archive URL, git+URL[#REF], file:PATH, dir:PATH
     #[arg(required = true, value_name = "MODULE")]
     targets: Vec<String>,
     /// Install into the local::lib DIR; the perl's site library counts as installed too
@@ -116,7 +116,7 @@ pub(crate) struct LibInstallArgs {
 
 #[derive(clap::Args)]
 pub(crate) struct LibLookArgs {
-    /// A module (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE path, URL or tarball
+    /// A module (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2') or a source: ./PATH, dist:AUTHOR/FILE, an archive URL, git+URL[#REF], file:PATH, dir:PATH
     #[arg(value_name = "MODULE")]
     target: String,
     /// perl to look up the release for (its version decides which releases fit)
@@ -284,7 +284,11 @@ fn install(a: LibInstallArgs) -> ExitCode {
         (None, None) => Dest::Site,
     };
     let ia = crate::lib_install::InstallArgs {
-        targets: a.targets.iter().map(|t| range_target(t)).collect(),
+        typed: match typed_targets(&a.targets) {
+            Ok(t) => t,
+            Err(e) => return usage_error(&["lib", "install"], &e),
+        },
+        targets: a.targets,
         test: a.test,
         jobs: a.jobs,
         reinstall: a.reinstall,
@@ -318,7 +322,11 @@ fn install(a: LibInstallArgs) -> ExitCode {
 /// indexes and --dev as `lib install` takes them
 fn look(a: LibLookArgs) -> ExitCode {
     let ia = crate::lib_install::InstallArgs {
-        targets: vec![range_target(&a.target)],
+        typed: match typed_targets(std::slice::from_ref(&a.target)) {
+            Ok(t) => t,
+            Err(e) => return usage_error(&["lib", "look"], &e),
+        },
+        targets: vec![a.target],
         perl: a.perl,
         verbose: a.verbose >= 2,
         look: true,
@@ -329,12 +337,16 @@ fn look(a: LibLookArgs) -> ExitCode {
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(Dest::Site), indexes, dev: a.dev, ..Default::default() })
 }
 
-/// The main CLI's `Foo>=1.0,<2` as the engine's `Foo~>=1.0,<2`; any other target as it is
-fn range_target(t: &str) -> String {
-    match t.find(['<', '>', '=', '!']) {
-        Some(i) if i > 0 && crate::module_name::is_loose(&t[..i]) && t[i..].chars().all(|c| c.is_ascii_digit() || "v._,!<>= ".contains(c)) => format!("{}~{}", &t[..i], &t[i..]),
-        _ => t.to_string(),
-    }
+/// The arguments, read by the main CLI's grammar (`crate::target::parse_lib`): modules and
+/// typed sources, each on its own
+fn typed_targets(args: &[String]) -> Result<Vec<crate::engine::Target>, String> {
+    args.iter().map(|a| crate::target::parse_lib(a).map(|t| crate::engine::Target::typed(a, t))).collect()
+}
+
+/// A usage error, as clap prints one (exit 2)
+fn usage_error(path: &[&str], msg: &str) -> ExitCode {
+    eprintln!("error: {msg}\n\n{}\n\nFor more information, try '--help'.", crate::help::usage(path));
+    ExitCode::from(2)
 }
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the
@@ -670,14 +682,12 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
 #[cfg(test)]
 mod tests {
     #[test]
-    fn range_targets() {
-        assert_eq!(super::range_target("Foo>=1.0,<2"), "Foo~>=1.0,<2");
-        assert_eq!(super::range_target("Foo::Bar<=2.0402"), "Foo::Bar~<=2.0402");
-        assert_eq!(super::range_target("Foo::Bar==1.0"), "Foo::Bar~==1.0");
-        assert_eq!(super::range_target("Foo@1.2"), "Foo@1.2");
-        assert_eq!(super::range_target("Foo~>=1"), "Foo~>=1");
-        assert_eq!(super::range_target("./dir=1"), "./dir=1");
-        assert_eq!(super::range_target("https://x/Foo-1.tar.gz?a=1"), "https://x/Foo-1.tar.gz?a=1");
+    fn typed_targets() {
+        let t = super::typed_targets(&["Foo@1.2".into(), "dist:MIYAGAWA/Plack-1.0.tar.gz".into()]).unwrap();
+        assert_eq!((t[0].spec.as_str(), t[0].version.as_deref()), ("Foo", Some("== 1.2")));
+        assert_eq!(t[1].spec, "dist:MIYAGAWA/Plack-1.0.tar.gz");
+        assert!(t[1].source.is_some());
+        assert!(super::typed_targets(&["./x".into()]).is_err());
     }
 
     use super::*;

@@ -52,14 +52,14 @@ subtest '-q: nothing when it works' => sub {
     $app->run_ok("install", "-q");
     is $app->stdout . $app->stderr, "", "silent";
     like build_log($app), qr/bead-raw-output-marker/, "build.log still has it all";
-    $app->run_ok("add", "-q", $other);
+    $app->run_ok("add", "-q", "Bead::OutOther\@$other");
     is $app->stdout . $app->stderr, "", "add -q";
     $app->run_ok("update", "-q");
     is $app->stdout . $app->stderr, "", "update -q";
     $app->run_ok("remove", "-q", "Bead::OutOther");
     is $app->stdout . $app->stderr, "", "remove -q";
     # before the command too, as cargo takes it
-    $app->run_ok("-q", "add", $other);
+    $app->run_ok("-q", "add", "Bead::OutOther\@$other");
     is $app->stdout . $app->stderr, "", "bead -q add";
     $app->run_ok("--quiet", "remove", "Bead::OutOther");
     is $app->stdout . $app->stderr, "", "bead --quiet remove";

@@ -42,14 +42,14 @@ subtest 'a failed add removes what it created' => sub {
     $broken->child('Makefile.PL')->spew("die 'no';\n");
     $broken->child('lib/Bead/Test/Broken.pm')->spew(qq{package Bead::Test::Broken;\nour \$VERSION = "1";\n1;\n});
     $broken->child('META.json')->spew(qq({"name":"Bead-Test-Broken","version":"1","meta-spec":{"version":2}}\n));
-    $app->run("add", "$broken");
+    $app->run("add", "Bead::Test::Broken\@$broken");
     isnt $app->exit_code, 0, "add fails";
     like $app->stderr, qr/Created cpanfile\nCreated \.gitignore with local\/ and \.bead\//;
     like $app->stderr, qr/Removed cpanfile, .*\.gitignore/;
     ok !$app->dir->child($_)->exists, "no $_ left" for qw(cpanfile .gitignore cpanfile.snapshot .bead);
 
     $app->write_file(".gitignore", "*.o\n");
-    $app->run("add", "$broken");
+    $app->run("add", "Bead::Test::Broken\@$broken");
     isnt $app->exit_code, 0, "add fails";
     is $app->dir->child('.gitignore')->slurp, "*.o\n", ".gitignore restored";
     ok !$app->dir->child('cpanfile')->exists, "no cpanfile left";
@@ -79,7 +79,7 @@ subtest 'an interrupted add removes what it created' => sub {
         chdir $app->dir or die;
         open STDOUT, '>', $app->dir->child('.git/out') or die;
         open STDERR, '>', $app->dir->child('.git/err') or die;
-        exec $bead, "add", "./vendor/Bead-Test-NewSlow-1";
+        exec $bead, "add", "Bead::Test::NewSlow@./vendor/Bead-Test-NewSlow-1";
         POSIX::_exit(127);
     }
     my $deadline = time + 60;

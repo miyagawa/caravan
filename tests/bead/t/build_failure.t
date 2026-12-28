@@ -76,7 +76,7 @@ unlike $app->stderr, qr/failed to build|--force/;
 $app = cli(clean => 1);
 $app->write_cpanfile("");
 $app->write_file("bead.toml", "[install]\ntest = true\n");
-$app->run("add", "Bead::TestFails=$tfail");
+$app->run("add", "Bead::TestFails\@$tfail");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/^! Bead::TestFails's tests failed\. See \S+ for details\.$/m, "bead add: no -f" or diag $app->stderr;
 unlike $app->stderr, qr/-f\b|--force/;

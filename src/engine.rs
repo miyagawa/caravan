@@ -216,21 +216,28 @@ use crate::resolve::picker::{Ask, Origin, PerlPick, Pick, Picker};
 /// cpanm's command line), and what's known about it beforehand
 #[derive(Clone, Debug, Default)]
 pub struct Target {
+    /// the module, or the source as the command line spelled it (what the run's messages
+    /// name it by)
     pub spec: String,
     /// the requirement on it, as CPAN::Meta::Requirements reads one
     pub version: Option<String>,
+    /// where it comes from, when it isn't a module: the resolver takes it as it is
+    pub source: Option<crate::target::Source>,
 }
 
 impl Target {
-    /// A command-line argument: `Module`, `Module@1.0`, `Module~RANGE`, `lib/Foo/Bar.pm`
-    fn parse(arg: &str) -> Target {
-        let mut module = arg.to_string();
-        if module.to_ascii_lowercase().ends_with(".pm") && !Path::new(&module).exists() {
-            module.truncate(module.len() - 3);
-            module = module.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+    /// `arg`, read as it was typed (`crate::target`): `spelled` names it in messages
+    pub fn typed(spelled: &str, t: crate::target::Target) -> Target {
+        match t {
+            crate::target::Target::Module { name, version } => Target { spec: name, version, source: None },
+            crate::target::Target::Source(s) => Target { spec: spelled.to_string(), version: None, source: Some(s) },
+            crate::target::Target::Named { name, source } => Target { spec: name, version: None, source: Some(source) },
         }
-        let (spec, version) = parse_module_args(&module);
-        Target { spec, version }
+    }
+
+    /// A front end's argument, as cpanm and cpm read one (`target::legacy`)
+    fn parse(arg: &str) -> Target {
+        Target::typed(arg, crate::target::legacy(arg))
     }
 }
 
@@ -903,7 +910,8 @@ impl Engine {
 
     /// Install the command line's targets
     pub fn execute(&self) -> BuildReport {
-        self.build_targets(self.opts.argv.iter().map(|a| Target::parse(a)).collect())
+        let targets = if self.opts.targets.is_empty() { self.opts.argv.iter().map(|a| Target::parse(a)).collect() } else { self.opts.targets.clone() };
+        self.build_targets(targets)
     }
 
     /// Install `targets`. An engine can be asked again: what it resolved, built or failed
@@ -917,6 +925,12 @@ impl Engine {
     }
 
     fn execute_roots(&self, targets: Vec<Target>) -> BuildReport {
+        // the sources, for the resolver: it takes their kind as it was read
+        for t in &targets {
+            if let Some(s) = &t.source {
+                self.picker.typed.lock().unwrap().insert(t.spec.clone(), s.clone());
+            }
+        }
         let targets: Vec<(String, Option<String>)> = targets.into_iter().map(|t| (t.spec, t.version)).collect();
         // the targets' trees build in parallel, like dependencies do; results in argument
         // order. Every target's requirement is known before any lookup (Try::Tiny '< 0.30'
@@ -1488,6 +1502,10 @@ impl Engine {
             }
             if let Some(prebuilt) = self.prebuilt(&dist) {
                 w.job.build_lock = None;
+                let provides = crate::store::Artifact::load(&prebuilt).map(|a| a.provides().keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+                if !self.pin_provides(&mut w.job, module, &dist, &provides) {
+                    return Next::Done(w, DepOutcome::Failed);
+                }
                 if let Some(a) = &pref {
                     self.announce_pref(&mut w.job, &dist, a);
                 }
@@ -1560,6 +1578,13 @@ impl Engine {
             }
             break dir;
         };
+        if self.pinned(module) && self.opts.cmd != Cmd::Look {
+            let meta = Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
+            let provides: Vec<String> = self.provides_for(&dir, &meta).into_keys().collect();
+            if !self.pin_provides(&mut w.job, module, &dist, &provides) {
+                return Next::Done(w, DepOutcome::Failed);
+            }
+        }
         let job = &mut w.job;
         if let Some(a) = self.pref(&dist) {
             self.announce_pref(job, &dist, &a);
@@ -1588,6 +1613,31 @@ impl Engine {
         w.dist = Some(dist);
         w.dir = Some(dir);
         self.build_start(w)
+    }
+
+    /// A source is named for `module`: by the main CLI's project cpanfile (dist, url or
+    /// git), or by `bead lib install Foo@SOURCE`
+    fn pinned(&self, module: &str) -> bool {
+        (crate::module_name::is_package(module) && self.picker.typed.lock().unwrap().contains_key(module))
+            || (self.opts.fetch_failures_explained && self.picker.cpanfile.get().and_then(|cf| cf.options.get(module)).is_some_and(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some()))
+    }
+
+    /// A source the cpanfile names for `module` has it, by what the release provides (META's
+    /// `provides`, else its .pm files), before it's built: false, and the project command
+    /// says what it has instead. An empty list is no answer.
+    fn pin_provides(&self, job: &mut Job, module: &str, dist: &Dist, provides: &[String]) -> bool {
+        if !self.pinned(module) || provides.is_empty() || provides.iter().any(|p| p == module) {
+            return true;
+        }
+        let name = if dist.distvname.is_empty() { dist.dir.as_ref().and_then(|d| d.file_name()).map(|f| f.to_string_lossy().into_owned()).or_else(|| dist.uris.first().map(|u| crate::log::redact_uri(u))).unwrap_or_default() } else { dist.distvname.clone() };
+        let mut some: Vec<&str> = provides.iter().map(String::as_str).take(5).collect();
+        if provides.len() > 5 {
+            some.push("...");
+        }
+        let why = format!("{name} doesn't provide {module} (it provides {})", some.join(", "));
+        job.fail(&why, !self.opts.fetch_failures_explained);
+        self.fetch_failed.lock().unwrap().insert(module.to_string(), format!("{REFUSED}{why}"));
+        false
     }
 
     // ---- artifact repository -----------------------------------------------------------
