@@ -123,7 +123,7 @@ impl App {
             let rt = exec_runtime("bead", BEAD_RUNTIME, self.front)?;
             let rt = rt.display().to_string();
             let perl = self.perl();
-            let hide = perl.hidden_inc(self.core().keys());
+            let hide = perl.hidden_inc(self.core_names());
             // -I in PERL5OPT too, unless the path has whitespace (perl splits PERL5OPT on it),
             // for a test that clears PERL5LIB
             let opt = if rt.contains(char::is_whitespace) { "-MBead::Isolate".to_string() } else { format!("-I{rt} -MBead::Isolate") };

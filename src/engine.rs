@@ -378,6 +378,10 @@ type GitKey = (String, Option<String>, Option<String>);
 type GitClone = Arc<OnceLock<Result<Dist, String>>>;
 
 pub struct Engine {
+    /// a project's: module -> this perl's core version, for the snapshot pins core is used in
+    /// place of (`App::core_substitutes`). A dependency on one that core's version satisfies
+    /// is met, though the core list the engine counts by (the floor's) has it older.
+    core_substitutes: HashMap<String, String>,
     /// can this perl build XS? (probed once per perl, in the background)
     cc_ok: std::sync::Arc<OnceLock<Option<PathBuf>>>,
     /// whether build steps mute clang's -Wcompound-token-split-by-macro
@@ -645,6 +649,7 @@ impl Engine {
 
         let http = Http::with_retries(opts.settings.retries());
         let mut e = Engine {
+            core_substitutes: HashMap::new(),
             sched: sched::Sched::default(),
             urgent: Mutex::new(HashSet::new()),
             scan_nodes: Mutex::new(vec![]),
@@ -2023,6 +2028,10 @@ impl Engine {
         self.picker.set_core(core);
     }
 
+    pub fn set_core_substitutes(&mut self, modules: HashMap<String, String>) {
+        self.core_substitutes = modules;
+    }
+
     /// What the project's resolver knows before a `build`: every requirement its walk
     /// merged (the cpanfile's, those of the builds it picked, and the constraints that narrow
     /// a module without asking for it), so each lookup sees them from the start; and the
@@ -2563,6 +2572,10 @@ impl Engine {
     }
 
     fn should_install(&self, job: &mut Job, module: &str, ver: &str) -> bool {
+        if let Some(v) = self.core_substitutes.get(module).filter(|v| satisfy_version(if v.is_empty() { "0" } else { v }, ver)) {
+            job.chat(&format!("Checking if you have {module} {ver} ... Yes (core {v})\n"));
+            return false;
+        }
         let (ok, local) = self.check_module(module, ver);
         let how = if ok {
             format!("Yes ({})", local.unwrap_or_default())

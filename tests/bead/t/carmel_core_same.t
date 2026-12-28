@@ -1,6 +1,6 @@
 # bead: a snapshot entry for a core module at the version this perl's core has
-# (HTTP-Tiny 0.076 on perl 5.34) is left to core: the install succeeds and bead list
-# doesn't show it. From Carmel's t/core_same.t.
+# (HTTP-Tiny 0.076 on perl 5.34) is left to core: the install succeeds without building it,
+# the snapshot keeps it, and bead list marks it as core's. From Carmel's t/core_same.t.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -39,11 +39,13 @@ requires 'HTTP::Tinyish';
 EOF
 
     $app->run_ok("install");
-    unlike $app->stderr, qr/HTTP::Tiny(?!ish)|HTTP-Tiny-/, "nothing said or built for HTTP::Tiny";
+    like $app->stderr, qr/^Using core HTTP::Tiny 0\.076 \(perl [\d.]+\) in place of the pinned HTTP-Tiny-0\.076$/m, "core's is used";
+    unlike $app->stderr, qr/^ [+~] HTTP-Tiny-/m, "nothing built for HTTP::Tiny";
     ok $app->snapshot->find('HTTP::Tinyish'), "HTTP::Tinyish is in the snapshot";
+    is $app->snapshot->find('HTTP::Tiny')->name, "HTTP-Tiny-0.076", "and the snapshot keeps HTTP-Tiny-0.076";
 
     $app->run_ok("list");
-    unlike $app->stdout, qr/HTTP::Tiny /;
+    like $app->stdout, qr/^HTTP::Tiny \(0\.076, core; cpanfile\.snapshot pins HTTP-Tiny-0\.076\)$/m, "list marks it";
     like $app->stdout, qr/^HTTP::Tinyish \(/m;
 
     $app->run_ok("exec", "perl", "-MHTTP::Tiny", "-e", 'print HTTP::Tiny->VERSION');

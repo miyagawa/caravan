@@ -1,5 +1,5 @@
 # bead: a snapshot entry for a core module (HTTP::Tiny) older than this perl's core is
-# left to core; a newer one is installed and loaded, with or without a build of it in the
+# left to core, and the snapshot keeps it; a newer one is installed and loaded, with or without a build of it in the
 # build cache already; and a core module can still be pinned with ==. From Carmel's t/core.t
 # (`carmel inject` is a `bead lib install` that leaves the build in the cache).
 use strict;
@@ -77,15 +77,16 @@ EOF
     unlike $app->stderr, qr/Can't find an artifact for HTTP::Tiny|HTTP-Tiny-[\d.]+ \S* ?failed/;
     if ($is_new) {
         is $app->snapshot->find('HTTP::Tiny')->name, "HTTP-Tiny-$version", "the snapshot keeps HTTP-Tiny-$version";
-    } elsif ($clean) {
-        unlike $app->build_log, qr/HTTP-Tiny-\Q$version\E/, "HTTP-Tiny-$version isn't built";
+    } else {
+        is $app->snapshot->find('HTTP::Tiny')->name, "HTTP-Tiny-$version", "the snapshot keeps HTTP-Tiny-$version for the perls that need it";
+        unlike $app->build_log, qr/HTTP-Tiny-\Q$version\E/, "HTTP-Tiny-$version isn't built" if $clean;
     }
 
     $app->run_ok("list");
     if ($is_new) {
         like $app->stdout, qr/^HTTP::Tiny \(\Q$version\E\)$/m;
     } else {
-        unlike $app->stdout, qr/HTTP::Tiny /;
+        like $app->stdout, qr/^HTTP::Tiny \(\Q$core\E, core; cpanfile\.snapshot pins HTTP-Tiny-\Q$version\E\)$/m, "list marks it as core's";
     }
 
     $app->run_ok("exec", "perl", "-MHTTP::Tiny", "-e", 'print HTTP::Tiny->VERSION');

@@ -22,7 +22,7 @@ use crate::snapshot::{Snapshot, SnapshotDist};
 use crate::store::{Artifact, Repository};
 use crate::version::Version;
 use anyhow::{anyhow, bail, Result};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
@@ -542,11 +542,10 @@ struct App {
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh
     full_update: std::cell::Cell<bool>,
-    /// `running_core`, cached
-    running_core: OnceLock<Option<HashMap<String, String>>>,
-    /// the snapshot's dists this perl's core is used in place of: name -> (module, core's
-    /// version), from the last resolve
-    over_core: std::cell::RefCell<BTreeMap<String, (String, String)>>,
+    /// this perl's own core modules (`running_core`)
+    running_core: OnceLock<HashMap<String, String>>,
+    /// the snapshot's dists the last walk left to this perl's core (`Resolver::on_core`)
+    on_core: std::cell::RefCell<BTreeSet<String>>,
     perl: OnceLock<Perl>,
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
@@ -605,7 +604,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx, front: Front) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { front, ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), over_core: Default::default(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { front, ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -805,10 +804,53 @@ impl App {
         self.core.get_or_init(|| self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl())).satisfying())
     }
 
-    /// With `requires 'perl'` (when `core` is the floor's): this perl's own core modules,
-    /// which win over an older snapshot pin at install (`Resolver::running_core`)
-    fn running_core(&self) -> Option<&HashMap<String, String>> {
-        self.running_core.get_or_init(|| self.core_floor().map(|_| crate::perl::CoreList::load(self.perl()).satisfying())).as_ref()
+    /// This perl's own core modules and their versions (`core` without the floor), cached
+    fn running_core(&self) -> &HashMap<String, String> {
+        self.running_core.get_or_init(|| crate::perl::CoreList::load(self.perl()).satisfying())
+    }
+
+    /// The module names whose files keep a vendor directory on a project's @INC
+    /// (`Perl::hidden_inc`): core's by the floor and by this perl, which a pin can be left to
+    fn core_names(&self) -> Vec<&String> {
+        let mut names: Vec<&String> = self.core().keys().chain(self.running_core().keys()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// The main CLI: the snapshot's dists this perl's core is used in place of, each package
+    /// with core's version. Every package the dist provides is in this perl's core at its
+    /// pinned version or newer, and its file is on the project's @INC (perl's core lib, or a
+    /// vendor directory the project keeps): a minimal OS perl can lack a module its
+    /// Module::CoreList names. A build from git has no version to compare. Whether core's
+    /// versions meet the requirements is the walk's to check (`Resolver::subst`).
+    fn core_substitutes(&self, snap: &Snapshot) -> BTreeMap<String, BTreeMap<String, String>> {
+        let mut out = BTreeMap::new();
+        if !self.front.is_main() {
+            return out;
+        }
+        let run = self.running_core();
+        let v = |s: Option<&str>| Version::parse(s.filter(|s| !s.is_empty()).unwrap_or("0")).unwrap_or_else(Version::zero);
+        let perl = self.perl();
+        let mut dirs: Option<Vec<String>> = None;
+        for d in snap.dists.iter().filter(|d| d.git.is_none() && !d.provides.is_empty()) {
+            let newer = d.provides.iter().all(|(pkg, pv)| run.get(pkg).is_some_and(|c| v(Some(c)) >= v(pv.as_deref())));
+            if !newer {
+                continue;
+            }
+            let dirs = dirs.get_or_insert_with(|| {
+                let hide = perl.hidden_inc(self.core_names());
+                perl.inc.iter().filter(|d| !d.is_empty() && !hide.contains(d)).cloned().collect()
+            });
+            let loads = |pkg: &str| {
+                let rel = format!("{}.pm", pkg.replace("::", "/"));
+                dirs.iter().any(|d| Path::new(d).join(&rel).is_file())
+            };
+            if d.provides.keys().all(|pkg| loads(pkg)) {
+                out.insert(d.name.clone(), d.provides.keys().map(|pkg| (pkg.clone(), run[pkg].clone())).collect());
+            }
+        }
+        out
     }
 
     // ---- resolution -----------------------------------------------------------------
@@ -837,7 +879,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings);
-        Resolver { front: self.front, repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.ctx.locked.as_deref().map(|l| &l.held), running_core: self.running_core(), over_core: Default::default() }
+        Resolver { front: self.front, repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.ctx.locked.as_deref().map(|l| &l.held), keep_pins: self.front.is_main() && self.core_floor().is_none(), subst: snapshot.map(|s| self.core_substitutes(s)).unwrap_or_default().into(), on_core: Default::default() }
     }
 
     /// The snapshot's dist built from git that provides `module`
@@ -1125,7 +1167,7 @@ impl App {
         if let Some(e) = missing_err {
             bail!(e);
         }
-        *self.over_core.borrow_mut() = resolver.over_core.take();
+        *self.on_core.borrow_mut() = resolver.on_core.take();
         let rec = resolver.graph.into_inner();
         Ok(ResolvedGraph { repo: repo.clone(), rec })
     }
@@ -1407,6 +1449,10 @@ impl App {
         if let Some(c) = self.core_floor() {
             engine.set_core_floor(c);
         }
+        // a dependency on a pin this perl's core is used in place of isn't built
+        if let Some(s) = snapshot {
+            engine.set_core_substitutes(self.core_substitutes(s).into_values().flatten().collect());
+        }
         if integrity_enabled() {
             // --frozen from more than one index: an archive is checked before its
             // Makefile.PL runs, so one without its hash never gets that far
@@ -1614,21 +1660,21 @@ impl App {
                     )
                 } else {
                     let msg = if let Some(name) = self.owning_index(module) {
-                    format!("error: no release of {module} on the index {name} satisfies {} (it has {v}): that index lists {module}, so no later index or CPAN is asked for it\n", show_req(&req.as_string()))
-                } else {
-                    format!("error: no release of {module} satisfies {} (the latest is {v})\n", show_req(&req.as_string()))
-                };
-                // a later perl's core has one: the cpanfile's requires 'perl' is what rules it out
-                match (self.min_perl(), req.minimum.as_ref()) {
-                    (Some(min), Some(want)) => match crate::perl::first_core_satisfying(self.perl(), module, &want.canonical(), &min.canonical()) {
-                        Some((from, core_v)) => {
-                            let decimal = from.strip_suffix("000").unwrap_or(&from);
-                            format!("{msg}  core {module} {core_v}, in perl {} and later, satisfies it: raise the cpanfile's requires 'perl' to '{decimal}'\n", crate::perl::dotted(&from))
-                        }
-                        None => msg,
-                    },
-                    _ => msg,
-                }
+                        format!("error: no release of {module} on the index {name} satisfies {} (it has {v}): that index lists {module}, so no later index or CPAN is asked for it\n", show_req(&req.as_string()))
+                    } else {
+                        format!("error: no release of {module} satisfies {} (the latest is {v})\n", show_req(&req.as_string()))
+                    };
+                    // a later perl's core has one: the cpanfile's requires 'perl' is what rules it out
+                    match (self.min_perl(), req.minimum.as_ref()) {
+                        (Some(min), Some(want)) => match crate::perl::first_core_satisfying(self.perl(), module, &want.canonical(), &min.canonical()) {
+                            Some((from, core_v)) => {
+                                let decimal = from.strip_suffix("000").unwrap_or(&from);
+                                format!("{msg}  core {module} {core_v}, in perl {} and later, satisfies it: raise the cpanfile's requires 'perl' to '{decimal}'\n", crate::perl::dotted(&from))
+                            }
+                            None => msg,
+                        },
+                        _ => msg,
+                    }
                 }
             }
         }
@@ -2246,19 +2292,7 @@ impl App {
         let graph = self.install(root.clone(), snapshot)?;
         crate::trace::mark(|| "resolved".into());
         let repo = self.repo();
-        // the snapshot pins them all; what goes on @INC and into local/ is what the walk
-        // over that snapshot uses, which leaves a pin this perl's core has newer to core
         let arts: Vec<&Artifact> = graph.paths().iter().filter_map(|p| repo.by_path(p)).collect();
-        let graph = match self.core_regraph(&arts, root)? {
-            Some(g) => g,
-            None => graph,
-        };
-        if self.front.is_main() {
-            let perl = crate::perl::dotted(&self.perl().version);
-            for (dist, (module, core_v)) in self.over_core.borrow().iter() {
-                self.say_or_print(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {dist}"));
-            }
-        }
         // the main CLI's pure-Perl install: a build of it that compiled XS anyway, built now
         // or reused, is said, and installs as it is
         if self.front.is_main() && self.ctx.pure_perl().on {
@@ -2277,9 +2311,9 @@ impl App {
             self.rollout_into(base, &runtime, false)?;
             return publication.publish();
         }
-        // @INC gets only what's needed at run time; the snapshot pins everything
-        let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
         if !self.front.is_main() {
+            // @INC gets only what's needed at run time; the snapshot pins everything
+            let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
             self.dump_bootstrap(&runtime)?;
             crate::trace::mark(|| "MySetup written".into());
         }
@@ -2293,6 +2327,23 @@ impl App {
         } else {
             Some(self.stage_snapshot(&arts, &mut publication)?)
         };
+        // what goes on @INC and into local/: the walk over the snapshot as written, which
+        // leaves to this perl's core the pins it has newer (the snapshot keeps them)
+        let graph = match after_snapshot.as_ref().or(snapshot) {
+            Some(s) if self.front.is_main() => self.core_regraph(&graph, s, root)?.unwrap_or(graph),
+            _ => graph,
+        };
+        if self.front.is_main() {
+            let perl = crate::perl::dotted(&self.perl().version);
+            if let Some(s) = after_snapshot.as_ref().or(snapshot) {
+                for d in s.dists.iter().filter(|d| self.on_core.borrow().contains(&d.name)) {
+                    let (module, core_v) = self.core_in_place(d);
+                    self.say_or_print(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {}", d.name));
+                }
+            }
+        }
+        // @INC gets only what's needed at run time; the snapshot pins everything
+        let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
         if self.front.is_main() && !self.frozen.get() {
             // what this run adds to the snapshot, or moves to another release: a pin from
             // before stays quiet, so a no-op install doesn't repeat it
@@ -2455,7 +2506,7 @@ impl App {
                     &mut |m, v, _| missing.add(m, v),
                 )?;
                 let pins = resolver.unbuilt_pins.take();
-                *self.over_core.borrow_mut() = resolver.over_core.take();
+                *self.on_core.borrow_mut() = resolver.on_core.take();
                 let rec = resolver.graph.into_inner();
                 (artifacts, missing, using, ResolvedGraph { repo: repo.clone(), rec }, merged, pins)
             };
@@ -2779,45 +2830,18 @@ impl App {
         Some(crate::snapshot::GitSource { url: crate::log::mask_uri_passwords(url), git_ref, rev })
     }
 
-    /// The walk again over a snapshot of `arts`, when one of them this perl's core has every
-    /// package of, newer (`Resolver::running_core`): the graph without the pins it leaves to
-    /// core. None when there's none (or --frozen, whose walk was over the snapshot already).
-    fn core_regraph(&self, arts: &[&Artifact], mut root: Requirements) -> Result<Option<ResolvedGraph>> {
-        let Some(run) = self.running_core() else { return Ok(None) };
-        let v = |s: Option<&String>| Version::parse(s.map_or("0", |s| if s.is_empty() { "0" } else { s })).unwrap_or_else(Version::zero);
-        let newer = |a: &&&Artifact| a.provides().iter().all(|(pkg, pv)| run.get(pkg).is_some_and(|c| v(Some(c)) >= v(pv.as_ref())));
-        if self.frozen.get() || !arts.iter().any(|a| newer(&a)) {
-            return Ok(None);
-        }
-        let mut snap = Snapshot::new();
-        for a in arts {
-            snap.add(SnapshotDist { name: a.distname(), pathname: a.pathname().to_string(), provides: a.provides().clone(), requirements: a.requirements().map, git: self.snapshot_git_source(a) });
-        }
-        let repo = self.repo();
-        let resolver = self.resolver(&repo, Some(&snap));
-        let mut missing = false;
-        resolver.resolve(&mut root, &mut |_, _| {}, &mut |_, _, _| missing = true)?;
-        let over = resolver.over_core.take();
-        if missing || over.is_empty() {
-            return Ok(None);
-        }
-        *self.over_core.borrow_mut() = over;
-        let rec = resolver.graph.into_inner();
-        Ok(Some(ResolvedGraph { repo: repo.clone(), rec }))
-    }
-
-    /// The old snapshot's dists this perl's core is used in place of (`over_core`), and what
-    /// they require from it in turn: the snapshot is for every perl from the cpanfile's
-    /// `requires 'perl'` up, which need them. Returns the kept pathnames.
+    /// The old snapshot's dists the walk reached and left to this perl's core (`on_core`),
+    /// and what they require from it in turn: the snapshot is for the perls that need them
+    /// too. Returns the kept pathnames.
     fn keep_core_pins(&self, snap: &mut Snapshot) -> Vec<String> {
-        let over = self.over_core.borrow();
-        if over.is_empty() {
+        let on_core = self.on_core.borrow();
+        if on_core.is_empty() {
             return vec![];
         }
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
         let mut kept = vec![];
         let mut wants = vec![];
-        let left: Vec<&SnapshotDist> = old.dists.iter().filter(|d| over.contains_key(&d.name) && !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        let left: Vec<&SnapshotDist> = old.dists.iter().filter(|d| on_core.contains(&d.name) && !snap.dists.iter().any(|n| n.name == d.name)).collect();
         for d in left {
             wants.extend(d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())));
             snap.add(d.clone());
@@ -2826,6 +2850,35 @@ impl App {
         let candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
         kept.extend(keep_reached(candidates, wants, snap));
         kept
+    }
+
+    /// A dist left to core: its module (the one named after it, else its first) and core's
+    /// version of it
+    fn core_in_place(&self, d: &SnapshotDist) -> (String, String) {
+        let main = crate::context::dist_name(&d.name).replace('-', "::");
+        let module = if d.provides.contains_key(&main) { main } else { d.provides.keys().next().cloned().unwrap_or_default() };
+        let core_v = self.running_core().get(&module).cloned().unwrap_or_default();
+        (module, core_v)
+    }
+
+    /// The walk again over `snap` as it's written, when a dist the install's walk built is
+    /// one this perl's core is used in place of (a pin this run added): the graph for @INC
+    /// and local/, which leaves those to core. None when there's none.
+    fn core_regraph(&self, graph: &ResolvedGraph, snap: &Snapshot, mut root: Requirements) -> Result<Option<ResolvedGraph>> {
+        let subst = self.core_substitutes(snap);
+        let repo = self.repo();
+        if !graph.paths().iter().filter_map(|p| repo.by_path(p)).any(|a| subst.contains_key(&a.distname())) {
+            return Ok(None);
+        }
+        let resolver = self.resolver(&repo, Some(snap));
+        let mut missing = false;
+        resolver.resolve(&mut root, &mut |_, _| {}, &mut |_, _, _| missing = true)?;
+        if missing {
+            return Ok(None);
+        }
+        *self.on_core.borrow_mut() = resolver.on_core.take();
+        let rec = resolver.graph.into_inner();
+        Ok(Some(ResolvedGraph { repo: repo.clone(), rec }))
     }
 
     /// The old snapshot's dists that `bead test-deps` pinned for the dependencies' test
@@ -2933,7 +2986,7 @@ impl App {
         }
         // bead exec/run: PERL5LIB, PATH, and the site dirs Bead::Isolate hides
         let perl = self.perl();
-        let hide = perl.hidden_inc(self.core().keys());
+        let hide = perl.hidden_inc(self.core_names());
         let hide: Vec<&str> = hide.iter().map(String::as_str).collect();
         // the perl it was built for (exec warns when it would run another), and the cpanfile's
         // `requires 'perl'` (null: none), so exec and run pick the same perl without
@@ -3055,8 +3108,11 @@ impl App {
             println!("{} ({})", a.package(), a.version_str());
         }
         // a pin this perl's core is used in place of
-        for (dist, (module, core_v)) in self.over_core.borrow().iter() {
-            println!("{module} ({core_v}, core; cpanfile.snapshot pins {dist})");
+        if let Some(s) = self.snapshot()? {
+            for d in s.dists.iter().filter(|d| self.on_core.borrow().contains(&d.name)) {
+                let (module, core_v) = self.core_in_place(d);
+                println!("{module} ({core_v}, core; cpanfile.snapshot pins {})", d.name);
+            }
         }
         Ok(())
     }

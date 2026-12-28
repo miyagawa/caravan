@@ -137,7 +137,8 @@ pub(crate) fn inputs_with(ctx: &Ctx, snapshot: Option<&[u8]>) -> serde_json::Val
 
 /// env.json's `version`: raised when what it records for exec changes meaning, so an install
 /// from an older bead is installed again (`Stale::Older`). 2: `hide_inc` has the vendor dirs.
-pub(crate) const ENV_VERSION: u64 = 2;
+/// 3: a pin this perl's core has newer is left to core.
+pub(crate) const ENV_VERSION: u64 = 3;
 
 /// This cpanfile's env.json, parsed; None when there's none (or it isn't JSON)
 pub(crate) fn read_env(ctx: &Ctx) -> Option<serde_json::Value> {
