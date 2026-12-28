@@ -247,7 +247,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
         (None, None) => Dest::Site,
     };
     let ia = crate::lib_install::InstallArgs {
-        targets: a.targets,
+        targets: a.targets.iter().map(|t| range_target(t)).collect(),
         test: a.test,
         jobs: a.jobs,
         reinstall: a.reinstall,
@@ -273,6 +273,14 @@ fn install(a: LibInstallArgs) -> ExitCode {
     // see (isolate_env): pure-Perl builds, and a warning for one that compiled XS anyway
     let pure_perl = a.pure_perl || shell().pure_perl;
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, pure_perl, pure_perl_check: pure_perl, dev: a.dev, ..Default::default() })
+}
+
+/// The main CLI's `Foo>=1.0,<2` as the engine's `Foo~>=1.0,<2`; any other target as it is
+fn range_target(t: &str) -> String {
+    match t.find(['<', '>', '=', '!']) {
+        Some(i) if i > 0 && crate::module_name::is_loose(&t[..i]) && t[i..].chars().all(|c| c.is_ascii_digit() || "v._,!<>= ".contains(c)) => format!("{}~{}", &t[..i], &t[i..]),
+        _ => t.to_string(),
+    }
 }
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the
@@ -607,6 +615,17 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn range_targets() {
+        assert_eq!(super::range_target("Foo>=1.0,<2"), "Foo~>=1.0,<2");
+        assert_eq!(super::range_target("Foo::Bar<=2.0402"), "Foo::Bar~<=2.0402");
+        assert_eq!(super::range_target("Foo::Bar==1.0"), "Foo::Bar~==1.0");
+        assert_eq!(super::range_target("Foo@1.2"), "Foo@1.2");
+        assert_eq!(super::range_target("Foo~>=1"), "Foo~>=1");
+        assert_eq!(super::range_target("./dir=1"), "./dir=1");
+        assert_eq!(super::range_target("https://x/Foo-1.tar.gz?a=1"), "https://x/Foo-1.tar.gz?a=1");
+    }
+
     use super::*;
 
     #[test]
