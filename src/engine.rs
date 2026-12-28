@@ -1502,9 +1502,12 @@ impl Engine {
             }
             if let Some(prebuilt) = self.prebuilt(&dist) {
                 w.job.build_lock = None;
-                let provides = crate::store::Artifact::load(&prebuilt).map(|a| a.provides().keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
-                if !self.pin_provides(&mut w.job, module, &dist, &provides) {
-                    return Next::Done(w, DepOutcome::Failed);
+                if self.pinned(module) {
+                    let provides = crate::store::Artifact::load(&prebuilt).map(|a| a.provides().keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+                    let has = has_module_file(&prebuilt.join("blib/lib"), module) || has_module_file(&prebuilt.join("blib/arch"), module);
+                    if !self.named_provides(&mut w.job, module, &dist, &provides, has) {
+                        return Next::Done(w, DepOutcome::Failed);
+                    }
                 }
                 if let Some(a) = &pref {
                     self.announce_pref(&mut w.job, &dist, a);
@@ -1578,10 +1581,16 @@ impl Engine {
             }
             break dir;
         };
-        if self.pinned(module) && self.opts.cmd != Cmd::Look {
+        // a source named for the module: what it has (META's provides, else its packages,
+        // or the module's file, indexed or not), before it's built or looked at. One that
+        // may make the module in its build (a .pm.PL, no lib/) is checked after the build
+        if self.pinned(module) {
             let meta = Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
             let provides: Vec<String> = self.provides_for(&dir, &meta).into_keys().collect();
-            if !self.pin_provides(&mut w.job, module, &dist, &provides) {
+            let has = has_module_file(&dir.join("lib"), module) || has_module_file(&dir, module);
+            if !has && !provides.iter().any(|p| p == module) && may_generate_modules(&dir) {
+                w.provides_after = self.opts.cmd != Cmd::Look;
+            } else if !self.named_provides(&mut w.job, module, &dist, &provides, has) {
                 return Next::Done(w, DepOutcome::Failed);
             }
         }
@@ -1622,11 +1631,11 @@ impl Engine {
             || (self.opts.fetch_failures_explained && self.picker.cpanfile.get().and_then(|cf| cf.options.get(module)).is_some_and(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some()))
     }
 
-    /// A source the cpanfile names for `module` has it, by what the release provides (META's
-    /// `provides`, else its .pm files), before it's built: false, and the project command
-    /// says what it has instead. An empty list is no answer.
-    fn pin_provides(&self, job: &mut Job, module: &str, dist: &Dist, provides: &[String]) -> bool {
-        if !self.pinned(module) || provides.is_empty() || provides.iter().any(|p| p == module) {
+    /// A source named for `module` has it: `provides` lists it (META's, else the packages
+    /// found, or a build's), or `has_file`, the module's .pm is there whatever the indexing
+    /// metadata says. False, and the error says what it has instead.
+    fn named_provides(&self, job: &mut Job, module: &str, dist: &Dist, provides: &[String], has_file: bool) -> bool {
+        if !self.pinned(module) || has_file || provides.iter().any(|p| p == module) {
             return true;
         }
         let name = if dist.distvname.is_empty() { dist.dir.as_ref().and_then(|d| d.file_name()).map(|f| f.to_string_lossy().into_owned()).or_else(|| dist.uris.first().map(|u| crate::log::redact_uri(u))).unwrap_or_default() } else { dist.distvname.clone() };
@@ -1634,7 +1643,7 @@ impl Engine {
         if provides.len() > 5 {
             some.push("...");
         }
-        let why = format!("{name} doesn't provide {module} (it provides {})", some.join(", "));
+        let why = if some.is_empty() { format!("{name} doesn't provide {module} (it provides no modules)") } else { format!("{name} doesn't provide {module} (it provides {})", some.join(", ")) };
         job.fail(&why, !self.opts.fetch_failures_explained);
         self.fetch_failed.lock().unwrap().insert(module.to_string(), format!("{REFUSED}{why}"));
         false
@@ -3311,6 +3320,14 @@ impl Engine {
             crate::trace::mark(|| format!("done {}", trace_name(dir)));
             return Next::Done(w, DepOutcome::Failed);
         };
+        // a named source that may have made the module in its build: did it?
+        if installed && w.provides_after {
+            let found: Vec<String> = provides.as_ref().map(|p| p.keys().cloned().collect()).unwrap_or_default();
+            let has = has_module_file(&dir.join("blib/lib"), stuff) || has_module_file(&dir.join("blib/arch"), stuff);
+            if !self.named_provides(job, stuff, dist, &found, has) {
+                return Next::Done(w, DepOutcome::Failed);
+            }
+        }
         let outcome = if installed && self.opts.test_only {
             job.ok("");
             job.emit(&Event::Finished { dist: &distname, how: Done::Tested });
@@ -4699,6 +4716,30 @@ fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
         std::fs::copy(c, &tmp)?;
     }
     crate::platform::rename(&tmp, dest)
+}
+
+
+/// `module`'s file under `root` (`root/Foo/Bar.pm`), there whether or not META indexes it
+fn has_module_file(root: &Path, module: &str) -> bool {
+    crate::module_name::is_package(module) && root.join(format!("{}.pm", module.replace("::", "/"))).is_file()
+}
+
+/// A dist that may make modules in its build: no lib/, or a `.pm.PL` (outside blib/ and
+/// dot directories)
+fn may_generate_modules(dir: &Path) -> bool {
+    fn walk(d: &Path, depth: usize) -> bool {
+        let Ok(rd) = std::fs::read_dir(d) else { return false };
+        rd.flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let p = e.path();
+            if p.is_dir() {
+                depth < 8 && name != "blib" && !name.starts_with('.') && walk(&p, depth + 1)
+            } else {
+                name.ends_with(".pm.PL")
+            }
+        })
+    }
+    !dir.join("lib").is_dir() || walk(dir, 0)
 }
 
 #[cfg(test)]

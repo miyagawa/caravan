@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 pub enum Source {
     /// a PAUSE path, `AUTHOR/Foo-1.0.tar.gz`
     Dist(String),
-    /// an archive URL: http(s), ftp, or (from a front end, or a cpanfile) a `file:` URI
+    /// an archive URL: http(s), or (from a front end, or a cpanfile) a `file:` URI
     Url(String),
     Git { url: String, git_ref: Option<String> },
     /// a local archive, absolute
@@ -168,7 +168,10 @@ pub fn source(arg: &str) -> Result<Option<Source>, String> {
     if path_shaped(arg) {
         return local(arg).map(Some);
     }
-    if ["http://", "https://", "ftp://"].iter().any(|p| l.starts_with(p) && arg.len() > p.len()) {
+    if l.starts_with("ftp://") {
+        return Err(format!("{arg}: FTP isn't supported; use an http(s) URL"));
+    }
+    if ["http://", "https://"].iter().any(|p| l.starts_with(p) && arg.len() > p.len()) {
         return Ok(Some(Source::Url(arg.to_string())));
     }
     if ["git://", "ssh://"].iter().any(|p| l.starts_with(p)) || is_repo_url(arg) {
@@ -413,6 +416,7 @@ mod tests {
         assert!(err("git+Foo").contains("isn't a repository URL"));
         assert!(err("dist:").contains("needs a PAUSE path"));
         assert!(err("dist:./x.tar.gz").contains("isn't a PAUSE path"));
+        assert_eq!(err("ftp://mirror.example.org/Foo-1.0.tar.gz"), "ftp://mirror.example.org/Foo-1.0.tar.gz: FTP isn't supported; use an http(s) URL");
         assert_eq!(err("Foo=https://x.org/Foo-1.tar.gz"), "Foo=https://x.org/Foo-1.tar.gz: for a source, write Foo@https://x.org/Foo-1.tar.gz");
         assert_eq!(err("Foo=3"), "Foo=3: for a version, write Foo@3 or 'Foo==3'");
         assert_eq!(err("Foo=>3"), "Foo=>3: did you mean 'Foo>=3'?");

@@ -430,6 +430,9 @@ pub(super) struct Work {
     /// `store::note_installed`
     pub install_seq: u64,
     pub build: Option<Box<Build>>,
+    /// a source named for the module may make it in its build (a `.pm.PL`, no lib/): the
+    /// build's output is checked for it (`Engine::named_provides`)
+    pub provides_after: bool,
 }
 
 impl Work {
@@ -457,6 +460,7 @@ impl Work {
             prebuilt: None,
             install_seq: 0,
             build: None,
+            provides_after: false,
         }
     }
 }
