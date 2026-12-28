@@ -138,7 +138,7 @@ pub fn translate(tool: &str, args: &[String]) -> Result<Vec<String>, Stop> {
         }
         "cpm" => cpm(args),
         "carton" => carton(args),
-        _ => carmel(args),
+        _ => carmel(args, carmel_cpanfile().as_deref()),
     }
 }
 
@@ -517,7 +517,14 @@ fn carton(args: &[String]) -> Result<Vec<String>, Stop> {
 
 /// carmel: install (`bead install`), exec (`bead exec --`), rollout (`bead install --frozen
 /// --local --with-test --with-develop`: Carmel copies the test and develop requirements too)
-fn carmel(args: &[String]) -> Result<Vec<String>, Stop> {
+/// PERL_CARMEL_CPANFILE, the carmel alias's --cpanfile: Carmel tests it for truth, so "" and
+/// "0" are unset
+fn carmel_cpanfile() -> Option<String> {
+    std::env::var("PERL_CARMEL_CPANFILE").ok().filter(|f| !f.is_empty() && f != "0")
+}
+
+/// `cpanfile`: PERL_CARMEL_CPANFILE's, passed on as --cpanfile
+fn carmel(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> {
     let t = "carmel";
     let cmd = args.first().map(String::as_str).unwrap_or("install");
     let rest = args.get(1..).unwrap_or_default();
@@ -534,8 +541,7 @@ fn carmel(args: &[String]) -> Result<Vec<String>, Stop> {
         }
         Ok(out)
     };
-    // PERL_CARMEL_CPANFILE is --cpanfile; Carmel tests it for truth, so "" and "0" are unset
-    let cpanfile: Vec<String> = std::env::var("PERL_CARMEL_CPANFILE").ok().filter(|f| !f.is_empty() && f != "0").map(|f| vec!["--cpanfile".into(), f]).unwrap_or_default();
+    let cpanfile: Vec<String> = cpanfile.map(|f| vec!["--cpanfile".into(), f.to_string()]).unwrap_or_default();
     let with = |cmd: &[&str]| s(cmd).into_iter().chain(cpanfile.iter().cloned()).collect::<Vec<_>>();
     match cmd {
         "help" | "-h" | "--help" => Err(Stop::Help),
@@ -647,7 +653,7 @@ mod tests {
 
     #[test]
     fn carmel_forms() {
-        let c = |a: &str| carmel(&v(a));
+        let c = |a: &str| carmel(&v(a), None);
         assert_eq!(ok(c("")), "install");
         assert_eq!(ok(c("install --frozen")), "install --frozen");
         assert_eq!(ok(c("rollout")), "install --frozen --local --with-test --with-develop");
@@ -655,5 +661,10 @@ mod tests {
         assert_eq!(ok(c("exec perl -v")), "exec -- perl -v");
         assert_eq!(msg(c("rollout -L elsewhere")), "bead carmel: -L isn't supported; `carmel rollout` copies into the project's local/ (`bead install --frozen --local`).");
         assert_eq!(msg(c("diff")), "bead carmel: `carmel diff` isn't supported. Use `bead diff` (two snapshots: `bead diff A B`).");
+        // PERL_CARMEL_CPANFILE's cpanfile
+        let f = |a: &str| carmel(&v(a), Some("cpanfile.dev"));
+        assert_eq!(ok(f("install --frozen")), "install --cpanfile cpanfile.dev --frozen");
+        assert_eq!(ok(f("rollout")), "install --frozen --local --with-test --with-develop --cpanfile cpanfile.dev");
+        assert_eq!(ok(f("exec perl -v")), "exec --cpanfile cpanfile.dev -- perl -v");
     }
 }
