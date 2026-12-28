@@ -312,6 +312,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
     if let Some(s) = &indexes {
         s.trace();
     }
+    warn_dev_unused(a.dev, indexes.as_ref());
     // --pure-perl, or the shell's PUREPERL_ONLY=1 / --pureperl-only, which the builds don't
     // see (isolate_env): pure-Perl builds, and a warning for one that compiled XS anyway
     let pure_perl = a.pure_perl || shell().pure_perl;
@@ -334,7 +335,17 @@ fn look(a: LibLookArgs) -> ExitCode {
     };
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(false, a.verbose));
     let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
+    warn_dev_unused(a.dev, indexes.as_ref());
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(Dest::Site), indexes, dev: a.dev, ..Default::default() })
+}
+
+/// `--dev` takes developer releases from MetaCPAN, which a default index other than public
+/// CPAN (`--default-index`, BEAD_DEFAULT_INDEX, bead.toml) leaves out: say it does nothing,
+/// as cpanm does for --mirror-only (cpanminus #340)
+fn warn_dev_unused(dev: bool, indexes: Option<&crate::indexes::IndexSet>) {
+    if dev && indexes.is_some_and(|s| s.replaces_cpan()) {
+        eprintln!("! --dev has no effect with --default-index: developer releases are looked up on MetaCPAN, which the default index replaces");
+    }
 }
 
 /// The arguments, read by the main CLI's grammar (`crate::target::parse_lib`): modules and

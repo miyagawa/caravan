@@ -1167,6 +1167,8 @@ warning.
 from MetaCPAN, for the targets and their dependencies, where one is newer than
 the latest stable release. Without it a module only a developer release has
 isn't found. dist:AUTHOR/FILE names one release, a developer release too.
+With a --default-index other than CPAN, MetaCPAN isn't asked, so --dev does
+nothing and says so.
 
 --dry-run (-n) prints what the install would need, and installs nothing: the
 distributions to build, one a line with where it comes from, each under the one
