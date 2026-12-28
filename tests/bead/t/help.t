@@ -49,6 +49,8 @@ is $app->exit_code, 2, "bead perl bogus --help too";
 like $app->stderr, qr/^error: unrecognized subcommand 'bogus'\n\nUsage: bead perl /, "with perl's usage";
 $app->run_ok("help", "rm");
 like $app->stdout, qr/^Usage: bead remove /m, "bead help rm is remove's";
+$app->run_ok("help", "i");
+like $app->stdout, qr/^Usage: bead install /m, "bead help i is install's";
 $app->run("carton", "help", "help");
 is $app->exit_code, 1, "carton help help: Carton has no page for it";
 like $app->stderr, qr/^No documentation found for help$/m;

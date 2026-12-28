@@ -239,7 +239,7 @@ bead remove DBD::SQLite          # Remove from all sections and reinstall (or be
 ### Install, list, update, and diff (`install`, `list`, `update`, `diff`)
 
 ```sh
-bead install                     # Install, keeping the snapshot's versions that still fit
+bead install                     # Install, keeping the snapshot's versions that still fit (or bead i)
 bead install --frozen            # CI: exactly the snapshot's versions, or fail
 bead install --local             # Also copy runtime modules into local/
 bead install --feature mysql     # Enable a cpanfile feature (repeat for more)

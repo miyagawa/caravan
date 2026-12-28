@@ -63,6 +63,8 @@ subtest 'only the cooldown in effect is checked' => sub {
 
     $app->run("install", "--cooldown", "1d");
     is $app->exit_code, 0, "--cooldown overrides it" or diag $app->stderr;
+    $app->run("-q", "i", "--cooldown", "1d");
+    is $app->exit_code, 0, "bead -q i --cooldown 1d: i is install, with -q and --cooldown" or diag $app->stderr;
     {
         local $ENV{BEAD_COOLDOWN} = '1d';
         $app->run("install");
@@ -90,6 +92,10 @@ subtest 'bead remove takes --cooldown' => sub {
     $app->run("remove", "--cooldown", "1d", "Bead::Test::NoSuchModule");
     is $app->exit_code, 0, "bead remove --cooldown 1d" or diag $app->stdout, $app->stderr;
     unlike $app->dir->child('cpanfile')->slurp, qr/NoSuchModule/, "removes the module";
+    $app->write_cpanfile("requires 'Bead::Test::NoSuchModule';\n");
+    $app->run("rm", "--cooldown", "1d", "Bead::Test::NoSuchModule");
+    is $app->exit_code, 0, "bead rm --cooldown 1d too" or diag $app->stdout, $app->stderr;
+    unlike $app->dir->child('cpanfile')->slurp, qr/NoSuchModule/;
 };
 
 done_testing;

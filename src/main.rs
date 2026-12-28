@@ -97,7 +97,7 @@ enum Command {
         force: bool,
     },
     /// Install the modules in the cpanfile using the versions in cpanfile.snapshot
-    #[command(long_about = help::INSTALL_LONG, after_long_help = help::INSTALL_EXAMPLES)]
+    #[command(long_about = help::INSTALL_LONG, after_long_help = help::INSTALL_EXAMPLES, alias = "i")]
     Install(ProjectInstallArgs),
     /// Add requirements to the cpanfile and reinstall the project
     #[command(disable_help_flag = true)]
@@ -846,7 +846,7 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
     }
     let cmd = &argv[1 + n..];
     let words = match cmd.first().map(String::as_str) {
-        Some("install" | "add" | "remove" | "rm" | "update" | "test-deps" | "run") => 1,
+        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "test-deps" | "run") => 1,
         Some("lib") if cmd.get(1).is_some_and(|c| c == "install" || c == "look") => 2,
         _ => return argv,
     };
@@ -859,7 +859,7 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
 
 /// The commands that pick versions and take `--cooldown`
 fn takes_cooldown(argv: &[String], prog: &str) -> bool {
-    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "list" | "lib" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
+    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "lib" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
     // carmel/carton exec and run: what follows is the command's, --cooldown included
     let sub = if matches!(prog, "carmel" | "carton") { argv.get(1) } else { argv.get(1).filter(|c| matches!(c.as_str(), "carmel" | "carton")).and(argv.get(2)) };
     picks && !sub.is_some_and(|c| matches!(c.as_str(), "exec" | "run"))
@@ -917,7 +917,7 @@ fn takes_indexes(argv: &[String], prog: &str) -> bool {
         return false;
     }
     match argv.get(1).map(String::as_str) {
-        Some("install" | "add" | "remove" | "rm" | "update" | "list" | "test-deps" | "audit" | "package" | "diff") => true,
+        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "test-deps" | "audit" | "package" | "diff") => true,
         Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade" | "look")),
         _ => false,
     }
