@@ -179,6 +179,8 @@ subtest "requires 'perl', '5.10.1' with Path::Tiny: perl is no dist" => sub {
     my @pinned = $app->dir->child("cpanfile.snapshot")->slurp =~ /^  (\S+)$/mg;
     ok +(grep /^Path-Tiny-/, @pinned), "the snapshot pins Path::Tiny" or diag "@pinned";
     ok !(grep /^perl-/i, @pinned), "... and nothing for perl" or diag "@pinned";
+    my ($count) = $app->stderr =~ /^Installed (\d+) dists? /m;
+    is $count, scalar(@pinned), "the summary counts the snapshot's dists, perl not among them" or diag $app->stderr;
     $app->run_ok("list");
     like $app->stdout, qr/^Path::Tiny \([\d.]+\)$/m, "list has Path::Tiny";
     unlike $app->stdout, qr/^perl\b/mi, "... and nothing for perl";

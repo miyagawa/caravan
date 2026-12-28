@@ -118,7 +118,7 @@ subtest 'carton check, as install --frozen' => sub {
     is $c->exit_code, 1, "no release meets it: --frozen fails";
     like $c->stderr, qr/^error: cpanfile\.snapshot pins Try-Tiny-\Q$new\E, and the cpanfile needs Try::Tiny >= 10\.00, which no release of Try::Tiny satisfies/m or diag $c->stderr;
     $c->run("install");
-    isnt $c->exit_code, 0, "... and so does a plain install";
+    is $c->exit_code, 1, "... and so does a plain install";
     like $c->stderr, qr/^error: no release of Try::Tiny satisfies >= 10\.00 \(the latest is \Q$new\E\)$/m, "... naming the module" or diag $c->stderr;
     is $snapshot->(), $before, "... leaving the snapshot";
     $c->run("install", "--frozen");

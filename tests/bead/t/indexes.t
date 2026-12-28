@@ -1010,6 +1010,14 @@ subtest "a cpanfile's file: mirror alone, then public CPAN for what it doesn't l
     like $snap, qr{^  IPC-Run3-0\.048$}m;
     is $version->($app, 'HTTP::Tinyish'), "0.07", "exec loads it";
 
+    # HTTP::Tinyish 0.07 needs HTTP::Tiny 0.054: with a perl floor whose core HTTP::Tiny is
+    # older (5.14 has 0.012), the mirror's 0.056 is installed for it
+    $app->write_cpanfile("mirror 'file://$m';\nrequires 'perl', '5.014';\nrequires 'HTTP::Tinyish';\n");
+    $app->run_ok("install");
+    $snap = $app->dir->child('cpanfile.snapshot')->slurp;
+    like $snap, qr{^  HTTP-Tiny-0\.056\n    pathname: D/DA/DAGOLDEN/HTTP-Tiny-0\.056\.tar\.gz$}m, "requires 'perl', '5.014': the mirror's HTTP-Tiny-0.056 is pinned for HTTP::Tinyish";
+    is $version->($app, 'HTTP::Tiny'), "0.056", "and exec loads it";
+
     $app->write_cpanfile("mirror 'file://$m';\nrequires 'Class::Tiny';\n");
     $app->run("install");
     is $app->exit_code, 0, "a module the mirror doesn't list: installed from public CPAN (Carmel failed it)" or diag $app->stderr;
