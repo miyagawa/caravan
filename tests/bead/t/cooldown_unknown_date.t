@@ -7,6 +7,7 @@ use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 use Bead::Test::Web;
 
 my $web = Bead::Test::Web->new;
@@ -84,11 +85,11 @@ subtest 'exempt' => sub {
     like $app->stderr, qr/^error: BEAD_COOLDOWN_EXEMPT: 'Bead::Test::Undated Other' isn't a module or dist name/;
 };
 
-subtest 'bead cpanm' => sub {
+subtest 'bead lib install' => sub {
     my $app = cli(clean => 1);
-    $app->run("cpanm", "-v", "-n", "-L", "lib", "--mirror", $mirror, "--mirror-only", "--cooldown", "1d", "Bead::Test::Undated");
-    is $app->exit_code, 0, "cpanm --cooldown" or diag $app->stdout, $app->stderr;
-    like $app->stdout . $app->stderr, qr/Successfully installed Bead-Test-Undated-1\.0/, "the newest release with a known date";
+    $app->run("lib", "install", "-v", "-L", "lib", "--default-index", $mirror, "--cooldown", "1d", "Bead::Test::Undated");
+    is $app->exit_code, 0, "lib install --cooldown" or diag $app->stdout, $app->stderr;
+    is installed_version($app->dir->child("lib"), "Bead-Test-Undated"), "1.0", "the newest release with a known date";
     like $app->stdout . $app->stderr, qr/^Skipping Bead-Test-Undated-2\.0 for Bead::Test::Undated: its upload date isn't known yet \(cooldown 1d\); using Bead-Test-Undated-1\.0$/m, "says why" or diag $app->stdout, $app->stderr;
 };
 

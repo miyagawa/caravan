@@ -11,17 +11,14 @@ use Bead::Test::CLI 'bead';
 my $perl = Bead::Test::old_perl() or plan skip_all => "needs a perl older than 5.12 (BEAD_TEST_OLD_PERL)";
 my $bin = File::Basename::dirname($perl);
 my $why = qr/perl 5\.\d+\.\d+ \(\Q$perl\E\) is too old for bead: it needs perl 5\.12 or newer \(5\.24 or newer is supported\)$/;
-# bead's own commands say error:, the front ends as before
 my $refused = qr/^error: $why/m;
-my $front_refused = qr/^(?:! )?$why/m;
 
 my $refuses = sub {
     my($app, $what, @cmd) = @_;
     local $Test::Builder::Level = $Test::Builder::Level + 1;
     $app->run(@cmd);
     isnt $app->exit_code, 0, "$what fails";
-    my $re = $cmd[0] =~ /^(?:cpanm|cpm|carton)$/ ? $front_refused : $refused;
-    like $app->stderr, $re, "$what names the perl and the minimum" or diag $app->stdout, $app->stderr;
+    like $app->stderr, $refused, "$what names the perl and the minimum" or diag $app->stdout, $app->stderr;
     unlike $app->stdout . $app->stderr, qr/Building|Successfully installed/, "$what builds nothing";
 };
 
@@ -32,7 +29,7 @@ subtest 'pinned in .perl-version' => sub {
     $refuses->($app, $_->[0], @{$_->[1]}) for
         ['install', ['install']],
         ['run', ['run', 'perl', '-e', '1']],
-        ['carton install', ['carton', 'install']];
+        ['install --local', ['install', '--local']];
     ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
 
     my $cpanfile = $app->dir->child('cpanfile')->slurp;
@@ -42,17 +39,15 @@ subtest 'pinned in .perl-version' => sub {
 
 subtest 'given with --perl or BEAD_PERL, or first on PATH' => sub {
     my $app = cli();
-    $refuses->($app, 'cpanm --perl', 'cpanm', '--perl', $perl, '-nL', 'l', 'Try::Tiny');
     $refuses->($app, 'lib install --perl', 'lib', 'install', '--perl', $perl, '-L', 'l', 'Try::Tiny');
     $refuses->($app, 'tool install --perl', 'tool', 'install', '--perl', $perl, 'App::cpanminus');
     {
         local $ENV{BEAD_PERL} = $perl;
-        $refuses->($app, 'cpm install -g with BEAD_PERL', 'cpm', 'install', '-g', 'Try::Tiny');
+        $refuses->($app, 'lib install with BEAD_PERL', 'lib', 'install', 'Try::Tiny');
     }
     {
         local $ENV{PATH} = "$bin:$ENV{PATH}";
-        $refuses->($app, 'cpanm', 'cpanm', '-nL', 'l', 'Try::Tiny');
-        $refuses->($app, 'cpm install -L', 'cpm', 'install', '-L', 'l', 'Try::Tiny');
+        $refuses->($app, 'lib install -L', 'lib', 'install', '-L', 'l', 'Try::Tiny');
     }
     ok !$app->dir->child('l')->exists, "nothing is installed";
 };

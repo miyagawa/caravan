@@ -138,46 +138,13 @@ $app->run("lib", "install", "-l", "copy", "File::pushd");
 is $app->exit_code, 2, "a bead install --local copy is refused";
 like $app->stderr, qr/local::lib copy/;
 
-# in a project: bead lib and bead cpm install -g use PATH's perl, not the one the project asks for
+# in a project: bead lib install uses PATH's perl, not the one the project asks for
 $app->write_cpanfile("requires 'perl', '5.099';\n");
 {
     local $ENV{BEAD_NO_PERL_DOWNLOAD} = 1;
     $app->run("lib", "install", "File::pushd");
     is $app->exit_code, 0 or diag $app->stderr;
     ok $site->child('lib/perl5/File/pushd.pm')->exists, "bead lib install in a project ignores its perl";
-    $app->run("cpm", "install", "-g", "Try::Tiny");
-    is $app->exit_code, 0 or diag $app->stderr;
-    ok $site->child('lib/perl5/Try/Tiny.pm')->exists, "bead cpm install -g in a project too";
-}
-
-# cpm -g as cpm does it: an active local::lib's install base wins over the site library
-{
-    my $base = $dir->child('llbase');
-    local $ENV{PERL_MM_OPT} = "INSTALL_BASE=$base";
-    local $ENV{PERL_MB_OPT} = qq{--install_base "$base"};
-    $app->run("cpm", "install", "-g", "Test::Needs");
-    is $app->exit_code, 0 or diag $app->stderr;
-    ok $base->child('lib/perl5/Test/Needs.pm')->exists, "cpm install -g installs into PERL_MM_OPT's INSTALL_BASE";
-    ok !$site->child('lib/perl5/Test/Needs.pm')->exists, "... not the site library";
-}
-# and an unwritable site library is refused before building: no ~/perl5 fallback (root
-# writes through chmod 0555)
-SKIP: {
-    skip "root can write to a 0555 directory", 6 if $> == 0;
-    my $ro = $dir->child('rosite');
-    $ro->mkpath;
-    chmod 0555, "$ro";
-    my $home = $dir->child('fakehome');
-    local $ENV{BEAD_TEST_SITE_DIR} = "$ro";
-    local $ENV{HOME} = "$home";
-    $app->run("cpm", "install", "-g", "Try::Tiny");
-    is $app->exit_code, 1, "cpm install -g into an unwritable site library fails";
-    like $app->stderr, qr/^! Can't write to \Q$ro\E\S* \(the site library of .+\)\.$/m, "... naming the site library";
-    like $app->stderr, qr/-L DIR.*\n.*bead perl install/s, "... and suggesting -L DIR or a perl of one's own";
-    like $app->stderr, qr/local::lib \(PERL_MM_OPT\)/, "... or a local::lib";
-    unlike $app->stderr, qr/DONE|installed\./, "... before building anything";
-    ok !$home->child('perl5')->exists, "... and installs nothing into ~/perl5";
-    chmod 0755, "$ro";
 }
 
 $app->run("install", "-g", "Try::Tiny");

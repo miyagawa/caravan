@@ -1,4 +1,4 @@
-# bead: --frozen (bead carton --deployment) and a dist that asks, when it's configured, for a
+# bead: --frozen (with --local too) and a dist that asks, when it's configured, for a
 # module the snapshot doesn't pin: the error says that's why (Carton #252)
 use strict;
 use Test::More;
@@ -31,8 +31,9 @@ $app->cmd("env", $fresh->(), "NEEDX=1", $bead, "install", "--frozen");
 isnt $app->exit_code, 0, "install --frozen fails";
 like $app->stderr, qr/^error: Test::Fatal \(required by Bead-Test-Dyn-1\) isn't in cpanfile\.snapshot, so it can't be installed with --frozen: Bead-Test-Dyn-1 asks for it when it's configured here, and didn't where the snapshot was made\. Run `bead install` without --frozen to add it, and commit the snapshot$/m, "... and says why" or diag $app->stderr;
 
-$app->cmd("env", $fresh->(), "NEEDX=1", $bead, "carton", "install", "--deployment");
-isnt $app->exit_code, 0, "carton install --deployment fails";
-like $app->stderr, qr/^Test::Fatal \(required by Bead-Test-Dyn-1\) isn't in cpanfile\.snapshot, and --deployment doesn't add it: Bead-Test-Dyn-1 asks for it when it's configured here, and didn't where the snapshot was made\. Run `carton install` to update the snapshot\.$/m, "... and says why" or diag $app->stderr;
+# with --local (bead carton install --deployment) too
+$app->cmd("env", $fresh->(), "NEEDX=1", $bead, "install", "--frozen", "--local");
+isnt $app->exit_code, 0, "install --frozen --local fails";
+like $app->stderr, qr/^error: Test::Fatal \(required by Bead-Test-Dyn-1\) isn't in cpanfile\.snapshot, so it can't be installed with --frozen: /m, "... and says why" or diag $app->stderr;
 
 done_testing;

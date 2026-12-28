@@ -74,10 +74,10 @@ subtest 'an artifact saved without the converted MYMETA.json' => sub {
     $app->run_ok("exec", "--", "perl", "-MBead::Test::YamlOnly", "-e", "1");
 };
 
-subtest 'cpm install' => sub {
+subtest 'bead lib install' => sub {
     my $cpm = cli(clean => 1);
     for my $lib (qw(fresh reused)) {
-        $cpm->run_ok("cpm", "install", "--mirror-only", "--mirror", "file://$mirror", "-L", $lib, "Bead::Test::YamlOnly");
+        $cpm->run_ok("lib", "install", "--default-index", "file://$mirror", "-L", $lib, "Bead::Test::YamlOnly");
         ok $cpm->dir->child("$lib/lib/perl5/Bead/Test/YamlDep.pm")->exists, "$lib: the runtime dep is installed"
             or diag $cpm->stderr;
     }

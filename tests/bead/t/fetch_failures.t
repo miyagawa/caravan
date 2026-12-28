@@ -88,12 +88,6 @@ subtest 'an index that is not there: not "not on CPAN"' => sub {
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: .*Connection}m or diag $app->stderr;
     unlike $app->stderr, qr/isn't on|mirror-only is set/;
-
-    # cpanm's front end says it at its default level too
-    $app->run("cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:1/", "--mirror-only", "Bead::Test::Gone");
-    isnt $app->exit_code, 0;
-    like $app->stdout . $app->stderr, qr{^! Couldn't reach any source to look Bead::Test::Gone up:\n!   http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: }m or diag $app->stdout, $app->stderr;
-    like $app->stdout . $app->stderr, qr{^! Couldn't find module or a distribution Bead::Test::Gone$}m;
 };
 
 subtest 'an index ahead of CPAN that is not there: the lookup fails, CPAN is not asked' => sub {
@@ -154,20 +148,21 @@ subtest "a dependency the engine found that didn't fetch: the error says why" =>
 subtest 'urls named once' => sub {
     local $ENV{BEAD_RETRIES} = 0;
     my $app = cli(clean => 1);
-    $app->run("cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:$port/private/", "--mirror-only", "Bead::Test::Gone");
-    like $app->stdout . $app->stderr, qr{^!   http://127\.0\.0\.1:$port/private/modules/02packages\.details\.txt\.gz: 401 Unauthorized$}m, "an index's 401 names the url" or diag $app->stdout, $app->stderr;
+    $app->run("lib", "install", "-L", "lib", "--default-index", "http://127.0.0.1:$port/private/", "Bead::Test::Gone");
+    like $app->stdout . $app->stderr, qr{^!   the index http://127\.0\.0\.1:$port/private can't be read: http://127\.0\.0\.1:$port/private/modules/02packages\.details\.txt\.gz: 401 Unauthorized$}m, "an index's 401 names the url" or diag $app->stdout, $app->stderr;
 
     my $url = "http://127.0.0.1:$port/private/Bead-Test-Nope-1.0.tar.gz";
-    $app->run("cpanm", "-L", "lib", $url);
+    $app->run("lib", "install", "-L", "lib", $url);
     like $app->stdout . $app->stderr, qr{^! Failed to fetch distribution \Q$url\E: 401 Unauthorized$}m, "a url target's error says it once" or diag $app->stdout, $app->stderr;
     $url = "http://127.0.0.1:1/Bead-Test-Nope-1.0.tar.gz";
-    $app->run("cpanm", "-L", "lib", $url);
+    $app->run("lib", "install", "-L", "lib", $url);
     my @twice = grep { my @n = /\Q$url\E/g; @n > 1 } split /\n/, $app->stdout . $app->stderr;
     is_deeply \@twice, [], "a connection error too: no line names it twice" or diag $app->stdout, $app->stderr;
 
     my $missing = Path::Tiny->tempdir->child('Bead-Test-Nope-1.0.tar.gz');
-    $app->run("cpanm", "-L", "lib", "file://$missing");
-    like $app->stdout . $app->stderr, qr{^! Failed to fetch distribution file://\Q$missing\E: no such file$}m, "a missing file: archive" or diag $app->stdout, $app->stderr;
+    $app->run("lib", "install", "-L", "lib", "$missing");
+    like $app->stdout . $app->stderr, qr{\Q$missing\E}, "a missing archive file" or diag $app->stdout, $app->stderr;
+    isnt $app->exit_code, 0;
 };
 
 subtest 'a 503 is retried as BEAD_RETRIES and bead.toml say' => sub {

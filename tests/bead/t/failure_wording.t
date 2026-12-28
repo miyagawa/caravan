@@ -1,7 +1,6 @@
 # bead: the line for a dist that doesn't build is the main CLI's in a project install, a tool
-# install and a lib install ("Installing Foo failed. See LOG for details."), and cpanm's in
-# the cpm front end ("... Retry with --force to force install it.", in build.log and the
-# events: its terminal has cpm's FAIL lines), with or without BEAD_EVENTS.
+# install and a lib install ("Installing Foo failed. See LOG for details.", with no "Retry
+# with --force"), with or without BEAD_EVENTS.
 use strict;
 use Test::More;
 use File::Temp ();
@@ -26,17 +25,15 @@ print $idx "File: 02packages.details.txt\nLine-Count: 1\n\nBead::NoMake 0.01 B/B
 close $idx;
 
 my $main = qr/Installing Bead::NoMake failed\. See \S+ for details\.(?! Retry)/;
-my $cpanm = qr/Installing Bead::NoMake failed\. See \S+ for details\. Retry with --force to force install it\./;
 
 my @index = ("--default-index", "file://$dp");
 my @cases = (
-    ["a project install", 1, sub { $_[0]->write_cpanfile("requires 'Bead::NoMake';\n"); ("install", @index) }],
-    ["a tool install", 1, sub { ("tool", "install", @index, "Bead::NoMake") }],
-    ["a lib install", 1, sub { ("lib", "install", @index, "-L", "l", "Bead::NoMake") }],
-    ["a cpm install", 0, sub { ("cpm", "install", "--resolver", "02packages,file://$dp", "-L", "l", "Bead::NoMake") }],
+    ["a project install", sub { $_[0]->write_cpanfile("requires 'Bead::NoMake';\n"); ("install", @index) }],
+    ["a tool install", sub { ("tool", "install", @index, "Bead::NoMake") }],
+    ["a lib install", sub { ("lib", "install", @index, "-L", "l", "Bead::NoMake") }],
 );
 for my $c (@cases) {
-    my ($name, $is_main, $setup) = @$c;
+    my ($name, $setup) = @$c;
     for my $events ("", "file", "stdout") {
         my $app = cli(clean => 1);
         my @cmd = $setup->($app);
@@ -51,19 +48,8 @@ for my $c (@cases) {
             open my $fh, "<", $file or die "$file: $!";
             local $/; $text .= <$fh>;
         }
-        # cpm's terminal has its own FAIL lines; the engine's line is in the build.log it names
-        if (!$is_main) {
-            like $app->stderr, qr/^See \S+build\.log for details\.$/m, "$what: cpm's own ending" or diag $app->stderr;
-            unlike $app->stderr, qr/Installing Bead::NoMake failed/, "$what: not the engine's line on the terminal";
-            my ($log) = $app->stderr =~ /^See (\S+) for details\.$/m;
-            if ($log && open my $fh, "<", $log) { local $/; $text .= <$fh> }
-        }
-        if ($is_main) {
-            like $text, $main, "$what: the main CLI's line" or diag $app->stdout, $app->stderr;
-            unlike $text, qr/Retry with --force/, "$what: no --force for a build failure";
-        } else {
-            like $text, $cpanm, "$what: cpanm's line" or diag $app->stdout, $app->stderr;
-        }
+        like $text, $main, "$what: the main CLI's line" or diag $app->stdout, $app->stderr;
+        unlike $text, qr/Retry with --force/, "$what: no --force for a build failure";
     }
 }
 

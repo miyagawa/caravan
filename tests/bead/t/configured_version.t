@@ -28,16 +28,11 @@ like $dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Unversioned-0$/m, 
 $app->run_ok('list');
 like $app->stdout, qr/^Bead::Test::Unversioned \(0\)$/m, "bead list";
 
-# cpm: the install record in the lib
+# bead lib install: the install record in the lib
 my $lib = File::Temp::tempdir(CLEANUP => 1);
-$app->cmd_ok("env", "-u", "CI", $bead, 'cpm', 'install', '-L', $lib, $tarball);
+$app->run_ok('lib', 'install', '-L', $lib, "$tarball");
 my ($json) = glob("$lib/lib/perl5/*/.meta/Bead-Test-Unversioned-*/install.json");
-ok $json, "cpm's install record" or diag `find $lib`;
+ok $json, "the install record" or diag `find $lib`;
 like $json, qr{/Bead-Test-Unversioned-0/install\.json$}, "named by the configured version";
-
-# cpanm: its line, as cpanm prints it
-$lib = File::Temp::tempdir(CLEANUP => 1);
-$app->run_ok('cpanm', '-L', $lib, $tarball);
-like $app->stdout . $app->stderr, qr/^Successfully installed Bead-Test-Unversioned-0$/m, "cpanm's line";
 
 done_testing;

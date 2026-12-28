@@ -13,12 +13,11 @@ $web->release('Bead-Test-LinkOne', '1.0');
 $web->release('Bead-Test-LinkTwo', '1.0');
 local $ENV{BEAD_NO_AUDIT} = 1;
 
-for my $tool ('install', 'carton install') {
+for my $tool ('install', 'install --local') {
     my @cmd = ($bead, split ' ', $tool);
     subtest "bead $tool" => sub {
         my $app = cli(clean => 1);
         my $mirror = $web->mirror;
-        local $ENV{PERL_CARTON_MIRROR} = $mirror;
         $app->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::LinkOne';\n");
         $app->cmd_ok(@cmd);
 

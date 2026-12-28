@@ -1,6 +1,6 @@
 # bead: an argument that isn't UTF-8 (a Latin-1 file name, say) doesn't panic bead: a
-# command bead runs gets its bytes as they are, and a front end fails on it as on any
-# other name that isn't there
+# command bead runs gets its bytes as they are, and bead lib install fails on it as on any
+# other path that isn't there
 use strict;
 use Test::More;
 use File::Temp ();
@@ -17,14 +17,14 @@ subtest 'bead run passes the bytes on' => sub {
     is $app->stdout, "636166e9", "with the argument's bytes";
 };
 
-subtest 'bead cpanm fails on it as cpanm does' => sub {
+subtest 'bead lib install fails on it' => sub {
     my $app = cli(clean => 1);
     my $mirror = File::Temp::tempdir(CLEANUP => 1);
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->run("cpanm", "--mirror", "file://$mirror", "--mirror-only", "-L", $lib, "./$arg.tar.gz");
+    $app->run("lib", "install", "--default-index", "file://$mirror", "-L", $lib, "./$arg.tar.gz");
     unlike $app->stderr, qr/panicked/, "no panic";
-    is $app->exit_code, 1, "cpanm's exit status for a target that isn't found";
-    like $app->stderr, qr/Couldn't find module or a distribution/, "and its message";
+    is $app->exit_code, 2, "a path that isn't there" or diag $app->stderr;
+    like $app->stderr, qr/^error: \.\/caf.*\.tar\.gz: no such file or directory$/m, "names it";
 };
 
 done_testing;

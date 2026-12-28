@@ -47,7 +47,6 @@ my $conflict = qr/conflicting requirements for Try::Tiny: the cpanfile requires 
 $fails->($feature, ["install"], $conflict, "plain install");
 $fails->($feature, ["install", "--all-features"], $conflict, "--all-features");
 $fails->($feature, ["install", "--feature", "pg"], $conflict, "--feature pg");
-$fails->($feature, ["cpanm", "--installdeps", "-L", "local", "--with-all-features", "."], $conflict, "cpanm --with-all-features");
 
 $fails->(<<'CF', ["install", "--all-features"], qr/the cpanfile and feature 'a' require Try::Tiny >= 0\.20, < 0\.25, and feature 'b' requires Try::Tiny >= 0\.30 \(minimum 0\.30 exceeds maximum 0\.25\)/, "two features");
 requires 'Try::Tiny', '0.20';

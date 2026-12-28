@@ -26,13 +26,13 @@ $dist->("plain", "Plain");
 # a hang ends with SIGALRM (exit 142)
 my @limit = ($^X, "-e", 'alarm 120; exec @ARGV or die $!');
 
-$app->cmd(@limit, $bead, "cpanm", "-n", "-L", "lib", "./$accented_bytes", "./$accented_bytes");
+$app->cmd(@limit, $bead, "lib", "install", "-L", "lib", "./$accented_bytes", "./$accented_bytes");
 is $app->exit_code, 0, "a non-ASCII path installs" or diag $app->stderr;
 ok -e $dir->child("lib/lib/perl5/Accented.pm"), "Accented.pm installed";
 
 {
     local $ENV{BEAD_TEST_PANIC_INSTALL} = "./plain";
-    $app->cmd(@limit, $bead, "cpanm", "-n", "-L", "lib2", "./plain", "./plain");
+    $app->cmd(@limit, $bead, "lib", "install", "-L", "lib2", "./plain", "./plain");
 }
 isnt $app->exit_code, 0, "a panicking task fails the install";
 isnt $app->exit_code, 142, "and the task waiting on it doesn't hang";
@@ -42,7 +42,7 @@ like $app->stderr, qr/bead panicked/, "the failure says so" or diag $app->stderr
 # an error rather than waiting for it
 {
     local $ENV{BEAD_TEST_PANIC_DONE} = "./plain";
-    $app->cmd(@limit, $bead, "cpanm", "-n", "-L", "lib3", "./plain", "./plain");
+    $app->cmd(@limit, $bead, "lib", "install", "-L", "lib3", "./plain", "./plain");
 }
 isnt $app->exit_code, 0, "a panic between a task's steps fails the install";
 isnt $app->exit_code, 142, "and the run doesn't hang";

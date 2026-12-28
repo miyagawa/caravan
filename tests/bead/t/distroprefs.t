@@ -159,18 +159,19 @@ is $seen->(), "SEEN=pref|pl-env";
         $app->run_ok("install");
         is $seen->(), "|", "BEAD_DISTROPREFS replaces bead.toml's";
     }
-    $app->run("cpanm", "--mirror", "file://$mirror", "--mirror-only", "-L", "$dir/cpanm-toml", "Bead::Test::PrefOpts");
-    isnt $app->exit_code, 0, "bead cpanm ignores bead.toml's distroprefs: the test fails";
+    $app->run("lib", "install", "-t", "--reinstall", "--default-index", "file://$mirror", "-L", "$dir/lib-toml", "Bead::Test::PrefOpts");
+    isnt $app->exit_code, 0, "bead lib install ignores bead.toml's distroprefs: the test fails";
     $dir->child('bead.toml')->remove;
 }
 
-# test.commandline "echo ...": the tests are skipped (bead cpanm runs them)
-my @cpanm = ($bead, "cpanm", "--mirror", "file://$mirror", "--mirror-only", "-L", "$dir/cpanm-local");
+# test.commandline "echo ...": the tests are skipped (bead lib install -t runs them, on a
+# build of its own: --reinstall)
+my @lib_install = ($bead, "lib", "install", "-t", "--reinstall", "--default-index", "file://$mirror", "-L", "$dir/lib-local");
 $with->(0);
-$app->cmd(@cpanm, "Bead::Test::PrefOpts");
+$app->cmd(@lib_install, "Bead::Test::PrefOpts");
 isnt $app->exit_code, 0, "without the prefs its test fails";
 $with->(1);
-$app->cmd(@cpanm, "Bead::Test::PrefOpts");
+$app->cmd(@lib_install, "Bead::Test::PrefOpts");
 is $app->exit_code, 0, "with them the tests are skipped" or diag $out->();
 
 # a patch fixes a dist that doesn't build otherwise
@@ -240,15 +241,13 @@ CF
     like $out->(), qr/Bead-Test-PrefOff-1 is disabled/, "without it, the install goes on as before";
 }
 
-# the project's recipes are for its own builds: bead lib, cpanm and cpm in the project's
+# the project's recipes are for its own builds: bead lib install in the project's
 # directory build the disabled dist as they would anywhere else
 {
     local $ENV{BEAD_DISTROPREFS} = "";
     $dir->child('vendor/prefs/old.dd')->remove;
     my $lib = $dir->child('elsewhere');
-    for my $cmd ([ "lib", "install", "-L", "$lib/lib", "-i", "file://$mirror" ],
-                 [ "cpanm", "-L", "$lib/cpanm", "--mirror", "file://$mirror", "--mirror-only" ],
-                 [ "cpm", "install", "-L", "$lib/cpm", "--resolver", "02packages,file://$mirror" ]) {
+    for my $cmd ([ "lib", "install", "-L", "$lib/lib", "-i", "file://$mirror" ]) {
         $app->run(@$cmd, "Bead::Test::PrefOff");
         is $app->exit_code, 0, "bead $cmd->[0]: installed" or diag $out->();
         unlike $out->(), qr/distroprefs/, "bead $cmd->[0]: no recipe applies";

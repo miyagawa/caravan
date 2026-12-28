@@ -63,9 +63,6 @@ subtest "a pin that requires 'perl' rules out" => sub {
         isnt $app->exit_code, 0, "BEAD_PERL too";
         like $app->stderr, qr/and the perl BEAD_PERL names, \d+\.\d+\.\d+ \(\S+\), doesn't satisfy it: set BEAD_PERL to one that does/ or diag $app->stderr;
     }
-    $app->run("cpm", "install", "--perl", "5.99.0");
-    isnt $app->exit_code, 0, "--perl too";
-    like $app->stderr, qr/and the perl --perl names, \d+\.\d+\.\d+ \(\S+\), doesn't satisfy it: pass --perl one that does/ or diag $app->stderr;
 
     # 5.99 is 5.990 as a decimal version
     $app->write_cpanfile("mirror 'http://127.0.0.1:9/';\nrequires 'perl', '5.99';\n");

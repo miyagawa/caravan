@@ -135,23 +135,4 @@ chmod 0755, $inner;
     $out->remove if $out->exists;
 }
 
-# two targets (bead lib look takes one; the cpanm front end's --look more): their shells
-# one after the other, never two at once
-my $one = $tmp->child("onesh");
-$one->spew(<<'SH');
-#!/bin/sh
-mkdir "$LOOK_OUT.busy" 2>/dev/null || { echo overlap >> "$LOOK_OUT"; exit 0; }
-sleep 1
-basename "$(pwd)" >> "$LOOK_OUT"
-rmdir "$LOOK_OUT.busy"
-SH
-chmod 0755, $one;
-{
-    local $ENV{SHELL} = "$one";
-    $lib->run_ok("cpanm", "--look", "Try::Tiny\@0.30", "Class::Tiny\@1.008");
-    my @seen = $out->exists ? $out->lines({ chomp => 1 }) : ();
-    is_deeply [sort @seen], ["Class-Tiny-1.008", "Try-Tiny-0.30"], "both shells ran, one at a time" or diag "@seen";
-    $out->remove if $out->exists;
-}
-
 done_testing;
