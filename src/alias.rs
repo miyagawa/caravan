@@ -75,28 +75,18 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpm", &["--cpmfile", "--metafile", "--final-install", "--man-pages", "--progress", "--color", "--no-color", "--experimental-config"], "; bead has no equivalent."),
     ("cpm", &["--home", "--prebuilt", "--no-prebuilt", "--retry", "--no-retry", "--show-progress", "--no-show-progress", "--exclude-vendor", "--report-perl-version", "--http-backend"], "; it did nothing: leave it out."),
     ("cpm", &["-"], " (modules from stdin). Use `xargs bead lib install`."),
-    ("carton", &["`carton check`"], ". Use `bead install --frozen`, which fails when the snapshot doesn't satisfy the cpanfile."),
-    ("carton", &["`carton update`"], ". Use `bead update [MODULE]`."),
-    ("carton", &["`carton show`"], ". Use `bead show MODULE`."),
-    ("carton", &["`carton bundle`"], ". Use `bead package`."),
+    ("carton", &["`carton update`"], "; it would rewrite cpanfile.snapshot by bead's rules. Run `bead update [MODULE]`."),
     ("carton", &["`carton fatpack`"], "; bead has no equivalent."),
-    ("carton", &["--cached"], ". Use `bead install --cached --local`."),
     ("carton", &["--path", "-p", "PERL_CARTON_PATH"], "; a project's modules go into its local/: `bead install --local`."),
     ("carton", &["--without"], ". `bead install --local` copies the runtime requirements; choose features with `--feature` or `--no-features`."),
-    ("carton", &["--cpanfile", "PERL_CARTON_CPANFILE"], ". Use `bead install --cpanfile FILE`."),
     ("carton", &["PERL_CARTON_MIRROR"], ". Use `bead install -i URL`, or `export BEAD_INDEX=URL`."),
     ("carton", &["--distfile"], "; bead has no equivalent."),
     ("carton", &["exec -I"], ". Use `bead exec -- perl -Ilib ...`."),
-    ("carmel", &["`carmel run`"], ". Use `bead exec -- CMD` or `bead run`."),
-    ("carmel", &["`carmel update`"], ". Use `bead update [MODULE]`."),
-    ("carmel", &["`carmel list`"], ". Use `bead list`."),
-    ("carmel", &["`carmel tree`"], ". Use `bead tree`."),
-    ("carmel", &["`carmel show`", "`carmel info`"], ". Use `bead show MODULE`."),
-    ("carmel", &["`carmel package`"], ". Use `bead package`."),
-    ("carmel", &["`carmel diff`", "`carmel difftool`"], ". Use `bead diff` (two snapshots: `bead diff A B`)."),
+    ("carmel", &["`carmel update`"], "; it would rewrite cpanfile.snapshot by bead's rules. Run `bead update [MODULE]`."),
+    ("carmel", &["`carmel info`"], ". Use `bead show MODULE`."),
+    ("carmel", &["`carmel difftool`"], ". Use `bead diff` (two snapshots: `bead diff A B`)."),
     ("carmel", &["`carmel reinstall`"], "; in a project bead has no equivalent, and `bead lib install --reinstall` reinstalls into a lib."),
     ("carmel", &["`carmel env`", "`carmel export`"], ". Use `bead exec -- CMD`."),
-    ("carmel", &["`carmel look`"], ". Use `bead look MODULE`."),
     ("carmel", &["`carmel find`", "`carmel index`", "`carmel inject`", "`carmel pin`"], "; bead has no equivalent."),
     ("carmel", &["--path", "-p", "-L"], "; `carmel rollout` copies into the project's local/ (`bead install --frozen --local`)."),
 ];
@@ -137,8 +127,8 @@ pub fn translate(tool: &str, args: &[String]) -> Result<Vec<String>, Stop> {
             cpanm(&all, stdin_targets)
         }
         "cpm" => cpm(args),
-        "carton" => carton(args),
-        _ => carmel(args, carmel_cpanfile().as_deref()),
+        "carton" => carton(args, env_cpanfile("PERL_CARTON_CPANFILE").as_deref()),
+        _ => carmel(args, env_cpanfile("PERL_CARMEL_CPANFILE").as_deref()),
     }
 }
 
@@ -472,9 +462,24 @@ fn exec(args: &[String]) -> Vec<String> {
     s(&["exec", "--"]).into_iter().chain(rest.iter().cloned()).collect()
 }
 
-/// carton: install (`bead install --local`), install --deployment (`--frozen --local`),
-/// exec, list, tree
-fn carton(args: &[String]) -> Result<Vec<String>, Stop> {
+/// PERL_CARTON_CPANFILE (PERL_CARMEL_CPANFILE for carmel), the alias's --cpanfile: Carton and
+/// Carmel test it for truth, so "" and "0" are unset
+fn env_cpanfile(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|f| !f.is_empty() && f != "0")
+}
+
+/// `out` (a main-CLI command) with `--cpanfile FILE` after its name, ahead of a `--`
+fn with_cpanfile(mut out: Vec<String>, cpanfile: Option<&str>) -> Vec<String> {
+    if let Some(f) = cpanfile {
+        out.splice(1..1, ["--cpanfile".to_string(), f.to_string()]);
+    }
+    out
+}
+
+/// carton: install (`bead install --local`; --deployment is `--frozen`, --cached `--cached`),
+/// exec, list, tree, show, check (`bead install --frozen`) and bundle (`bead package`), each with its cpanfile
+/// (`--cpanfile`, else `cpanfile`: PERL_CARTON_CPANFILE's)
+fn carton(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> {
     let t = "carton";
     let cmd = args.first().map(String::as_str).unwrap_or("install");
     let rest = args.get(1..).unwrap_or_default();
@@ -484,45 +489,47 @@ fn carton(args: &[String]) -> Result<Vec<String>, Stop> {
     if matches!(cmd, "version" | "-v" | "--version") {
         return Ok(s(&["--version"]));
     }
-    for v in ["PERL_CARTON_PATH", "PERL_CARTON_CPANFILE", "PERL_CARTON_MIRROR"] {
+    for v in ["PERL_CARTON_PATH", "PERL_CARTON_MIRROR"] {
         if env_set(v) {
             return Err(refused(t, v));
         }
     }
-    let no_options = |out: Vec<String>| match rest.iter().find(|a| a.starts_with('-')) {
+    // `max` arguments that aren't options
+    let words = |out: Vec<String>, max: usize| match rest.iter().find(|a| a.starts_with('-')) {
         Some(o) => Err(refused(t, o)),
-        None if !rest.is_empty() => Err(usage(t, &format!("carton {cmd} takes no arguments here ({}). Run `bead {cmd} --help` for the main CLI's", rest.join(" ")))),
-        None => Ok(out),
+        None if rest.len() > max => Err(usage(t, &format!("carton {cmd} takes {} here ({}). Run `bead {} --help` for the main CLI's", if max == 0 { "no arguments" } else { "one module" }, rest.join(" "), out[0]))),
+        None => Ok(with_cpanfile(out.into_iter().chain(rest.iter().cloned()).collect(), cpanfile)),
     };
     match cmd {
         "install" => {
             let mut out = s(&["install", "--local"]);
+            let mut file = cpanfile.map(String::from);
             for a in getopt(t, rest, &["--path", "-p", "--without", "--cpanfile"])? {
                 match a {
                     Arg::Opt(n, None) if n == "--deployment" => out.push("--frozen".into()),
+                    Arg::Opt(n, None) if n == "--cached" => out.push("--cached".into()),
+                    Arg::Opt(n, Some(f)) if n == "--cpanfile" => file = Some(f),
                     Arg::Opt(n, _) => return Err(refused(t, &n)),
                     Arg::Word(w) => return Err(usage(t, &format!("carton install takes no modules ({w}): add them to the cpanfile, or run bead add {w}"))),
                 }
             }
-            Ok(out)
+            Ok(with_cpanfile(out, file.as_deref()))
         }
         "exec" | "run" => match rest.iter().find(|a| *a != "--") {
             Some(a) if a.starts_with("-I") => Err(refused(t, "exec -I")),
-            _ => Ok(exec(rest)),
+            _ => Ok(with_cpanfile(exec(rest), cpanfile)),
         },
-        "list" | "tree" => no_options(vec![cmd.to_string()]),
+        "list" | "tree" => words(vec![cmd.to_string()], 0),
+        "bundle" => words(s(&["package"]), 0),
+        "show" => words(s(&["show"]), 1),
+        // fails when the snapshot doesn't satisfy the cpanfile
+        "check" => words(s(&["install", "--frozen"]), 0),
         c => Err(refused(t, &format!("`carton {c}`"))),
     }
 }
 
 /// carmel: install (`bead install`), exec (`bead exec --`), rollout (`bead install --frozen
 /// --local --with-test --with-develop`: Carmel copies the test and develop requirements too)
-/// PERL_CARMEL_CPANFILE, the carmel alias's --cpanfile: Carmel tests it for truth, so "" and
-/// "0" are unset
-fn carmel_cpanfile() -> Option<String> {
-    std::env::var("PERL_CARMEL_CPANFILE").ok().filter(|f| !f.is_empty() && f != "0")
-}
-
 /// `cpanfile`: PERL_CARMEL_CPANFILE's, passed on as --cpanfile
 fn carmel(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> {
     let t = "carmel";
@@ -541,6 +548,12 @@ fn carmel(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
         }
         Ok(out)
     };
+    // the bead command of the same name, with up to `max` arguments that aren't options
+    let words = |cmd: &str, max: usize| match rest.iter().find(|a| a.starts_with('-')) {
+        Some(o) => Err(refused(t, o)),
+        None if rest.len() > max => Err(usage(t, &format!("carmel {cmd} takes {} here ({}). Run `bead {cmd} --help` for the main CLI's", if max == 0 { "no arguments" } else { "one module" }, rest.join(" ")))),
+        None => Ok(with_cpanfile(std::iter::once(cmd.to_string()).chain(rest.iter().cloned()).collect(), cpanfile)),
+    };
     let cpanfile: Vec<String> = cpanfile.map(|f| vec!["--cpanfile".into(), f.to_string()]).unwrap_or_default();
     let with = |cmd: &[&str]| s(cmd).into_iter().chain(cpanfile.iter().cloned()).collect::<Vec<_>>();
     match cmd {
@@ -549,6 +562,10 @@ fn carmel(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
         "install" => options(with(&["install"]), &["--frozen", "-v", "--verbose", "-q", "--quiet"]),
         "rollout" => options(with(&["install", "--frozen", "--local", "--with-test", "--with-develop"]), &["-v", "--verbose", "-q", "--quiet"]),
         "exec" => Ok(with(&["exec"]).into_iter().chain(exec(rest).into_iter().skip(1)).collect()),
+        // Carmel's run is exec with its modules preloaded: bead exec loads them as used
+        "run" => Ok(with(&["exec"]).into_iter().chain(exec(rest).into_iter().skip(1)).collect()),
+        "list" | "tree" | "diff" | "package" => words(cmd, 0),
+        "show" | "look" => words(cmd, 1),
         c => Err(refused(t, &format!("`carmel {c}`"))),
     }
 }
@@ -640,15 +657,30 @@ mod tests {
 
     #[test]
     fn carton_forms() {
-        let c = |a: &str| carton(&v(a));
+        let c = |a: &str| carton(&v(a), None);
         assert_eq!(ok(c("")), "install --local");
         assert_eq!(ok(c("install --deployment")), "install --local --frozen");
+        assert_eq!(ok(c("install --deployment --cached")), "install --local --frozen --cached");
+        assert_eq!(ok(c("install --cpanfile cpanfile.dev")), "install --cpanfile cpanfile.dev --local");
         assert_eq!(ok(c("exec -- perl -e 1")), "exec -- perl -e 1");
         assert_eq!(ok(c("exec perl -e 1")), "exec -- perl -e 1");
         assert_eq!(ok(c("list")), "list");
-        assert_eq!(msg(c("bundle")), "bead carton: `carton bundle` isn't supported. Use `bead package`.");
+        assert_eq!(ok(c("tree")), "tree");
+        assert_eq!(ok(c("show Plack")), "show Plack");
+        assert_eq!(ok(c("check")), "install --frozen");
+        assert_eq!(ok(c("bundle")), "package");
+        assert!(msg(c("show Plack URI")).contains("takes one module"));
+        assert!(msg(c("list --distfile")).contains("--distfile isn't supported"));
+        assert_eq!(msg(c("update Plack")), "bead carton: `carton update` isn't supported; it would rewrite cpanfile.snapshot by bead's rules. Run `bead update [MODULE]`.");
         assert!(msg(c("install --path x")).contains("bead install --local"));
         assert!(msg(c("exec -Ilib perl")).contains("bead exec -- perl -Ilib"));
+        // PERL_CARTON_CPANFILE's cpanfile; --cpanfile wins
+        let f = |a: &str| carton(&v(a), Some("cpanfile.dev"));
+        assert_eq!(ok(f("install")), "install --cpanfile cpanfile.dev --local");
+        assert_eq!(ok(f("install --cpanfile other")), "install --cpanfile other --local");
+        assert_eq!(ok(f("exec perl -v")), "exec --cpanfile cpanfile.dev -- perl -v");
+        assert_eq!(ok(f("list")), "list --cpanfile cpanfile.dev");
+        assert_eq!(ok(f("show Plack")), "show --cpanfile cpanfile.dev Plack");
     }
 
     #[test]
@@ -660,11 +692,20 @@ mod tests {
         assert_eq!(ok(c("exec -- perl -v")), "exec -- perl -v");
         assert_eq!(ok(c("exec perl -v")), "exec -- perl -v");
         assert_eq!(msg(c("rollout -L elsewhere")), "bead carmel: -L isn't supported; `carmel rollout` copies into the project's local/ (`bead install --frozen --local`).");
-        assert_eq!(msg(c("diff")), "bead carmel: `carmel diff` isn't supported. Use `bead diff` (two snapshots: `bead diff A B`).");
+        assert_eq!(ok(c("diff")), "diff");
+        assert_eq!(ok(c("list")), "list");
+        assert_eq!(ok(c("tree")), "tree");
+        assert_eq!(ok(c("package")), "package");
+        assert_eq!(ok(c("show Plack")), "show Plack");
+        assert_eq!(ok(c("look Plack")), "look Plack");
+        assert_eq!(ok(c("run perl -v")), "exec -- perl -v");
+        assert!(msg(c("list -v")).contains("-v isn't supported"));
+        assert_eq!(msg(c("update")), "bead carmel: `carmel update` isn't supported; it would rewrite cpanfile.snapshot by bead's rules. Run `bead update [MODULE]`.");
         // PERL_CARMEL_CPANFILE's cpanfile
         let f = |a: &str| carmel(&v(a), Some("cpanfile.dev"));
         assert_eq!(ok(f("install --frozen")), "install --cpanfile cpanfile.dev --frozen");
         assert_eq!(ok(f("rollout")), "install --frozen --local --with-test --with-develop --cpanfile cpanfile.dev");
         assert_eq!(ok(f("exec perl -v")), "exec --cpanfile cpanfile.dev -- perl -v");
+        assert_eq!(ok(f("tree")), "tree --cpanfile cpanfile.dev");
     }
 }

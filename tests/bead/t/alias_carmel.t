@@ -1,8 +1,10 @@
 # bead carmel, the Carmel alias: `carmel install` (bead install), `carmel exec [--] CMD`
 # (bead exec -- CMD) and `carmel rollout` (bead install --frozen --local --with-test
 # --with-develop, so the test and develop requirements are copied as Carmel's rollout
-# copied them). Each is checked by its effect: the snapshot, what exec loads and the
+# copied them), and list, tree, show, look, diff and package, as the bead commands of the
+# same name. Each is checked by its effect: the snapshot, what exec loads and the
 # arguments the command gets, what local/ holds, and what a refused command leaves.
+# `carmel update` is refused: it would rewrite the snapshot by bead's rules.
 use strict;
 use Test::More;
 use File::Temp ();
@@ -77,14 +79,30 @@ subtest 'carmel rollout' => sub {
     $app->write_cpanfile($cpanfile);
 };
 
+subtest 'the read-only commands' => sub {
+    $app->run_ok("carmel", "list");
+    like $app->stdout, qr/^Bead::RoRun \(/m, "carmel list";
+    $app->run_ok("carmel", "tree");
+    like $app->stdout, qr/^Bead::RoRun \(/m, "carmel tree";
+    $app->run_ok("carmel", "show", "Bead::RoRun");
+    like $app->stdout, qr/Bead-RoRun/, "carmel show";
+    $app->run("carmel", "diff");
+    isnt $app->exit_code, 2, "carmel diff runs bead diff" or diag $app->stderr;
+    $app->run_ok("carmel", "package");
+    ok $app->dir->child("vendor/cache/modules/02packages.details.txt.gz")->exists, "carmel package is bead package";
+    $app->dir->child("vendor")->remove_tree;
+    $app->run("carmel", "list", "-v");
+    is $app->exit_code, 2, "an option bead doesn't take there is refused";
+};
+
 subtest 'commands the alias refuses' => sub {
-    for (["diff", qr/Use `bead diff`/], ["update", qr/Use `bead update \[MODULE\]`/], ["list", qr/Use `bead list`/]) {
-        my ($cmd, $hint) = @$_;
-        $app->run("carmel", $cmd);
-        is $app->exit_code, 2, "carmel $cmd";
-        like $app->stderr, qr/^bead carmel: `carmel $cmd` isn't supported/m;
-        like $app->stderr, $hint, "naming the main-CLI form";
-    }
+    my $snapshot = $app->dir->child('cpanfile.snapshot')->slurp;
+    $app->run("carmel", "update");
+    is $app->exit_code, 2, "carmel update";
+    like $app->stderr, qr/^bead carmel: `carmel update` isn't supported; it would rewrite cpanfile\.snapshot by bead's rules\. Run `bead update \[MODULE\]`\./m;
+    is $app->dir->child('cpanfile.snapshot')->slurp, $snapshot, "the snapshot is unchanged";
+    $app->run("carmel", "reinstall");
+    is $app->exit_code, 2, "carmel reinstall";
 };
 
 done_testing;

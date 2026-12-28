@@ -693,32 +693,40 @@ const CARTON_HELP: &str = "bead carton - a Carton alias (bead carton, or bead ru
 
 Usage: bead carton <command>
 
-Runs the main CLI's command for a few Carton commands. The output and the exit
+Runs the main CLI's command for Carton's commands. The output and the exit
 status are bead's.
 
   carton install               bead install --local
   carton install --deployment  bead install --frozen --local
+  carton install --cached      bead install --cached --local
   carton exec CMD              bead exec -- CMD
   carton list / tree           bead list / bead tree
+  carton show MODULE           bead show MODULE
+  carton check                 bead install --frozen
+  carton bundle                bead package
 
-Other commands are refused with what to use instead: carton update, show and
-bundle are bead update, bead show and bead package.
+--cpanfile FILE (install) and PERL_CARTON_CPANFILE are --cpanfile FILE. carton
+update is refused: it would rewrite cpanfile.snapshot by bead's rules, so run
+bead update. Other commands and options are refused with what to use instead.
 ";
 
 const CARMEL_HELP: &str = "bead carmel - a Carmel alias (bead carmel, or bead run as carmel)
 
 Usage: bead carmel <command>
 
-Runs the main CLI's command for a few Carmel commands. The output and the exit
+Runs the main CLI's command for Carmel's commands. The output and the exit
 status are bead's.
 
   carmel install               bead install
-  carmel exec CMD              bead exec -- CMD
+  carmel exec / run CMD        bead exec -- CMD
   carmel rollout               bead install --frozen --local --with-test --with-develop
+  carmel list / tree / diff    bead list / bead tree / bead diff
+  carmel show / look MODULE    bead show / bead look MODULE
+  carmel package               bead package
 
-Other commands are refused with what to use instead: carmel update, list, tree,
-show, look, diff and package are bead update, list, tree, show, look, diff and
-package.
+PERL_CARMEL_CPANFILE is --cpanfile FILE. carmel update is refused: it would
+rewrite cpanfile.snapshot by bead's rules, so run bead update. Other commands
+and options are refused with what to use instead.
 ";
 
 // The long help: what `--help`, `bead help CMD` and the man pages say beyond the summary.

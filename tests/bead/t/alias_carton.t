@@ -1,8 +1,10 @@
 # bead carton, the Carton alias: `carton install` (bead install --local), `install
-# --deployment` (bead install --frozen --local), `exec CMD` (bead exec -- CMD), `list` and
-# `tree` (bead list, bead tree). Each is checked by its effect: the snapshot, local/, what
-# exec loads, the listing. Other commands, options and PERL_CARTON_* settings are refused,
-# exit 2, naming the main-CLI form, and change nothing.
+# --deployment` (bead install --frozen --local), `exec CMD` (bead exec -- CMD), `list`,
+# `tree`, `show`, `check` (bead install --frozen) and `bundle` (bead package), with
+# PERL_CARTON_CPANFILE as --cpanfile. Each is checked by its effect: the snapshot, local/,
+# what exec loads, the listing, vendor/cache. `carton update` (it would rewrite the snapshot
+# by bead's rules), other options and PERL_CARTON_PATH are refused, exit 2, naming the
+# main-CLI form, and change nothing.
 use strict;
 use Test::More;
 use File::Temp ();
@@ -70,15 +72,39 @@ subtest 'carton list and tree' => sub {
     like $app->stdout, qr/^Bead::CaDep \(0\.01\)$/m;
 };
 
+subtest 'carton show, check and bundle' => sub {
+    $app->run_ok("carton", "show", "Bead::CaTop");
+    like $app->stdout, qr/Bead-CaTop/, "bead show";
+    $app->run_ok("carton", "check");
+    my $cpanfile = $app->dir->child('cpanfile')->slurp;
+    $app->write_cpanfile($cpanfile . "requires 'Bead::CaMissing';\n");
+    $app->run("carton", "check");
+    isnt $app->exit_code, 0, "carton check fails when the snapshot doesn't satisfy the cpanfile";
+    $app->write_cpanfile($cpanfile);
+    $app->run_ok("carton", "bundle");
+    ok $app->dir->child("vendor/cache/modules/02packages.details.txt.gz")->exists, "carton bundle is bead package";
+    $app->dir->child("vendor")->remove_tree;
+};
+
+subtest 'PERL_CARTON_CPANFILE' => sub {
+    $app->write_file("cpanfile.dep", "requires 'Bead::CaDep', url => 'file://$dep';\n");
+    local $ENV{PERL_CARTON_CPANFILE} = "cpanfile.dep";
+    $app->run("carton", "install");
+    is $app->exit_code, 1, "local/ is the other cpanfile's: refused" or diag $app->stderr;
+    $app->clean_local;
+    $app->run_ok("carton", "install");
+    ok $app->dir->child("cpanfile.dep.snapshot")->exists, "carton install installs that cpanfile";
+    $app->run_ok("carton", "list");
+    unlike $app->stdout, qr/Bead::CaTop/, "and carton list lists it";
+    $app->clean_local;
+};
+
 subtest 'what the alias refuses' => sub {
-    for (["bundle", qr/Use `bead package`/], ["update", qr/Use `bead update \[MODULE\]`/], ["check", qr/Use `bead install --frozen`/]) {
-        my ($cmd, $hint) = @$_;
-        $app->run("carton", $cmd);
-        is $app->exit_code, 2, "carton $cmd";
-        like $app->stderr, qr/^bead carton: `carton $cmd` isn't supported/m;
-        like $app->stderr, $hint, "naming the main-CLI form";
-    }
-    ok !$app->dir->child("vendor")->exists, "bundle writes nothing";
+    my $snapshot = $app->dir->child("cpanfile.snapshot")->slurp;
+    $app->run("carton", "update");
+    is $app->exit_code, 2, "carton update";
+    like $app->stderr, qr/^bead carton: `carton update` isn't supported; it would rewrite cpanfile\.snapshot by bead's rules\. Run `bead update \[MODULE\]`\./m;
+    is $app->dir->child("cpanfile.snapshot")->slurp, $snapshot, "the snapshot is unchanged";
 
     $app->run("carton", "install", "--path", "elsewhere");
     is $app->exit_code, 2, "install --path";

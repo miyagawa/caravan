@@ -27,11 +27,15 @@ EOF
     $app->run("exec", "perl", "-e", "use Try::Tiny 2;");
     like $app->stderr, qr/Try::Tiny.* version 0\.11/;
 
-    # bead: carton bundle isn't kept; the message names bead package
+    # bead: carton bundle is bead package
     $app->run("bundle");
+    is $app->exit_code, 0 or diag $app->stderr;
+    ok $app->dir->child("vendor/cache/modules/02packages.details.txt.gz")->exists, "carton bundle writes vendor/cache with an index";
+
+    # bead: carton update isn't kept; the message names bead update
+    $app->run("update");
     is $app->exit_code, 2;
-    like $app->stderr, qr/^bead carton: `carton bundle` isn't supported\. Use `bead package`\.$/m;
-    ok !$app->dir->child("vendor")->exists, "and writes nothing";
+    like $app->stderr, qr/^bead carton: `carton update` isn't supported; .* Run `bead update \[MODULE\]`\.$/m;
 }
 
 done_testing;
