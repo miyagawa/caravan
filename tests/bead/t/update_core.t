@@ -1,5 +1,6 @@
 # bead: a no-argument `bead update` leaves on core what core satisfied before it (PER-182).
-# One pinned from CPAN keeps updating, and naming it takes CPAN's release.
+# One pinned from CPAN keeps updating (unless core is newer than the pin), and naming it
+# takes CPAN's release.
 use strict;
 use Module::CoreList ();
 use Test::More;
@@ -38,10 +39,15 @@ like $snapshot->(), qr/^  Time-Local-1\.35$/m, "naming it takes CPAN's release";
     like $later->stdout, qr/^Time::Local \(1\.35\)$/m, "naming it takes CPAN's, and list has it";
 }
 
-# pinned from CPAN now: a plain update keeps updating it
+# pinned from CPAN now: a plain update keeps updating it, unless this perl's core is newer
+# than the pin, which core is used in place of (core_over_pin.t): nothing asks for more
 $app->run_ok("update", 'Time::Local@1.28');
 like $snapshot->(), qr/^  Time-Local-1\.28$/m, "pinned back to 1.28";
 $app->run_ok("update");
-like $snapshot->(), qr/^  Time-Local-1\.35$/m, "a plain update moves a pinned one to the latest";
+if (version->parse($core{'Time::Local'}) > version->parse("1.28")) {
+    like $snapshot->(), qr/^  Time-Local-1\.28$/m, "core's is newer than the pin: a plain update keeps it";
+} else {
+    like $snapshot->(), qr/^  Time-Local-1\.35$/m, "a plain update moves a pinned one to the latest";
+}
 
 done_testing;

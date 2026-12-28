@@ -39,6 +39,7 @@ sub dist {
 my %rel = (
     tb197  => dist("Text-Balanced", "1.97"),
     tb9901 => dist("Text-Balanced", "99.01"),
+    tb201  => dist("Text-Balanced", "2.01"),
     tpw    => dist("Text-ParseWords", "3.22"),
     app    => dist("Bead-CoApp", "0.01", "Text::Balanced" => "1.96"),
     cap    => dist("Zed-CoCap", "0.01", "Text::Balanced" => "< 2"),
@@ -173,6 +174,29 @@ subtest "a requirement core's version doesn't meet keeps the pin" => sub {
     unlike $app->stdout, qr/core;/, "not core";
     $app->run_ok("install", "--local");
     ok -e $app->dir->child('local/lib/perl5/Text/Balanced.pm'), "--local copies it";
+};
+
+subtest "bead update keeps a pin core is used in place of; naming it re-picks it" => sub {
+    my $app = $new->("requires 'perl', '5.008001';\nrequires 'Text::Balanced', '1.96';\n");
+    $app->run_ok("install");
+    my $before = $digest->($app);
+    $index->(qw(tb9901 tpw app cap other));
+    $app->run_ok("update");
+    is $digest->($app), $before, "CPAN has 99.01: a plain update keeps 1.97, as core meets every requirement";
+    $app->run_ok("update", "Text::Balanced");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Text-Balanced-99\.01$/m, "bead update Text::Balanced takes 99.01";
+    is $loads->($app, "Text::Balanced"), "99.01", "newer than core: exec loads it";
+    SKIP: {
+        skip "this perl's core Text::Balanced isn't newer than 2.01", 2 unless version->parse($core) > version->parse("2.01");
+        my $app = $new->("requires 'perl', '5.008001';\nrequires 'Text::Balanced', '1.96';\n");
+        $index->(qw(tb197 tpw app cap other));
+        $app->run_ok("install");
+        $index->(qw(tb201 tpw app cap other));
+        $app->run_ok("update", "Text::Balanced");
+        like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Text-Balanced-2\.01$/m, "a named update takes 2.01, older than core";
+        is $loads->($app, "Text::Balanced"), $core, "and core is still used in place of it";
+    }
+    $index->(qw(tb197 tpw app cap other));
 };
 
 subtest "a requirement the floor's core satisfies pins nothing" => sub {

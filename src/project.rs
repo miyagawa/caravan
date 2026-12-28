@@ -546,6 +546,10 @@ struct App {
     running_core: OnceLock<HashMap<String, String>>,
     /// the snapshot's dists the last walk left to this perl's core (`Resolver::on_core`)
     on_core: std::cell::RefCell<BTreeSet<String>>,
+    /// bead update NAME...: the modules it re-picks, whose pins aren't left to core while it
+    /// resolves, so it takes the release the floor perl would; the install then leaves the
+    /// new pin to core if core is newer (`core_regraph`)
+    repick: std::cell::RefCell<Option<Vec<String>>>,
     perl: OnceLock<Perl>,
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
@@ -604,7 +608,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx, front: Front) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { front, ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { front, ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -853,6 +857,21 @@ impl App {
         out
     }
 
+    /// `subst` without the dists bead update re-picks (`repick`)
+    fn repickable(&self, mut subst: BTreeMap<String, BTreeMap<String, String>>, snap: &Snapshot) -> BTreeMap<String, BTreeMap<String, String>> {
+        match self.repick.borrow().as_deref() {
+            None => subst,
+            Some(names) => {
+                for m in names {
+                    if let Some(d) = snap.find_module(m) {
+                        subst.remove(&d.name);
+                    }
+                }
+                subst
+            }
+        }
+    }
+
     // ---- resolution -----------------------------------------------------------------
 
     fn resolver<'a>(&'a self, repo: &'a Repository, snapshot: Option<&'a Snapshot>) -> Resolver<'a> {
@@ -879,7 +898,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings);
-        Resolver { front: self.front, repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.ctx.locked.as_deref().map(|l| &l.held), keep_pins: self.front.is_main() && self.core_floor().is_none(), subst: snapshot.map(|s| self.core_substitutes(s)).unwrap_or_default().into(), on_core: Default::default() }
+        Resolver { front: self.front, repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.ctx.locked.as_deref().map(|l| &l.held), keep_pins: self.front.is_main() && self.core_floor().is_none(), subst: snapshot.map(|s| self.repickable(self.core_substitutes(s), s)).unwrap_or_default().into(), on_core: Default::default() }
     }
 
     /// The snapshot's dist built from git that provides `module`
@@ -2024,6 +2043,11 @@ impl App {
         })?;
         self.progress("Checking updates...");
         self.full_update.set(args.is_empty());
+        // a named module is re-picked against the floor; a plain update keeps a pin core is
+        // used in place of, as core meets every requirement on it
+        if !args.is_empty() {
+            *self.repick.borrow_mut() = Some(args.iter().map(|a| a.split_once('@').map_or(a.as_str(), |(m, _)| m).to_string()).collect());
+        }
         self.update_or_install(Some(&snapshot), args)?;
         if self.front.is_main() && crate::audit::passive_enabled() {
             match self.advisory_data(crate::audit::Fetch::Refresh) {
@@ -2205,7 +2229,8 @@ impl App {
                 let mut checks: Vec<String> = vec![];
                 let repo = self.repo();
                 let mut root = requirements.clone();
-                self.resolver(&repo, snapshot).resolve(
+                let resolver = self.resolver(&repo, snapshot);
+                resolver.resolve(
                     &mut root,
                     &mut |a, _| {
                         for pkg in a.provides().keys() {
@@ -2218,6 +2243,15 @@ impl App {
                     },
                     &mut |m, v, _| missing.borrow_mut().add(m, v),
                 )?;
+                // a pin left to core: core meets every requirement on it, so nothing asks for
+                // a newer release (bead update NAME re-picks it)
+                if let Some(s) = snapshot {
+                    for d in s.dists.iter().filter(|d| resolver.on_core.borrow().contains(&d.name)) {
+                        for pkg in d.provides.keys() {
+                            missing.borrow_mut().map.remove(pkg);
+                        }
+                    }
+                }
                 Ok((checks, missing.into_inner()))
             };
             let (mut checks, mut missing) = walk(&requirements)?;
@@ -2865,6 +2899,8 @@ impl App {
     /// one this perl's core is used in place of (a pin this run added): the graph for @INC
     /// and local/, which leaves those to core. None when there's none.
     fn core_regraph(&self, graph: &ResolvedGraph, snap: &Snapshot, mut root: Requirements) -> Result<Option<ResolvedGraph>> {
+        // the update's picks are made: what goes on @INC leaves them to core like any pin
+        *self.repick.borrow_mut() = None;
         let subst = self.core_substitutes(snap);
         let repo = self.repo();
         if !graph.paths().iter().filter_map(|p| repo.by_path(p)).any(|a| subst.contains_key(&a.distname())) {
