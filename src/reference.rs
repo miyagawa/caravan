@@ -101,6 +101,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     internal("BEAD_AUDIT_RELEASE_URL", "Test hook: where the advisory release comes from."),
     internal("BEAD_TEST_WEB", "Test hook: a directory of files standing in for MetaCPAN, cpanmetadb and CPAN."),
     internal("BEAD_TEST_SITE_DIR", "Test hook: an install base standing in for every perl's site library."),
+    internal("BEAD_TEST_CC_PROBE_DIR", "Test hook: where the compiler probe's answer is kept, shared by tests with caches of their own."),
     internal("BEAD_TEST_HOLD_RESOLVE", "Test hook: holds a module's lookup open."),
     internal("BEAD_TEST_PANIC_INSTALL", "Test hook: a task that panics."),
     internal("BEAD_TEST_PANIC_DONE", "Test hook: a panic between a task's steps."),

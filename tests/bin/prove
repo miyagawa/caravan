@@ -67,7 +67,7 @@ export BEAD_TEST_SCRATCH_SKIPS="$skips"
 # A whole suite (`t` among prove's arguments, no single .t file, no --state of the
 # caller's) runs its slowest files first, by the times prove saved last run in
 # tests/.tmp/<suite>.prove: with -j, a long file started last would run on alone at the
-# end. The first run, with no saved times, goes in name order.
+# end. The first run, with no saved times, goes in name order, as does an older prove.
 whole=0
 for a in "$@"; do
   case $a in
@@ -80,6 +80,8 @@ for a in "$@"; do
   esac
 done
 [ $# -eq 0 ] && whole=1
+# --statefile came with Test::Harness 3.42 (perl 5.28): an older prove runs in name order
+prove -h 2>&1 | grep -q -- --statefile || whole=0
 mkdir -p "$here/.tmp"
 status=0
 for s in $suites; do
