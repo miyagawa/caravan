@@ -19,7 +19,7 @@ The archive names carry no version, so `releases/latest/download/caravan-TARGET.
 
 ## Making a release
 
-1. Set `version` in `Cargo.toml` and commit it.
+1. Set `version` in `Cargo.toml`, run `cargo build` so that `Cargo.lock` has the new version too, and commit both. The release builds use `--locked`, which fails when `Cargo.lock` is stale.
 2. Tag the commit and push the tag:
 
    ```sh

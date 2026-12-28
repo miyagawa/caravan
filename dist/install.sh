@@ -12,7 +12,7 @@
 #                      trying this script against a local build, such as file://$PWD/target/dist
 #
 # Runs on macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64; the binary is
-# static, so any distribution). It needs curl or wget, tar, and sha256sum or shasum.
+# static, so any distribution). It needs curl (or GNU wget), tar, and sha256sum or shasum.
 set -eu
 
 repo=https://github.com/miyagawa/caravan
@@ -70,9 +70,11 @@ fi
 if command -v curl >/dev/null; then
     fetch() { curl --proto '=https,file' --tlsv1.2 -fsSL -o "$2" "$1"; }
 elif command -v wget >/dev/null; then
-    fetch() { wget -q -O "$2" "$1"; }
+    # BusyBox's wget can be built to skip certificate checks
+    wget --help 2>&1 | grep -q BusyBox && die "needs curl or GNU wget (BusyBox wget may not verify certificates)"
+    fetch() { wget -q --https-only -O "$2" "$1"; }
 else
-    die "needs curl or wget"
+    die "needs curl or GNU wget"
 fi
 if command -v sha256sum >/dev/null; then
     sha256() { sha256sum "$1" | cut -d' ' -f1; }
@@ -96,11 +98,12 @@ tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 [ -f "$tmp/$name/caravan" ] || die "$name.tar.gz has no $name/caravan"
 mkdir -p "$dir"
 # a new file renamed over the old one, so a running caravan keeps its binary
-cp "$tmp/$name/caravan" "$dir/.caravan.new"
-chmod 755 "$dir/.caravan.new"
-mv -f "$dir/.caravan.new" "$dir/caravan"
+# (mktemp makes the new file itself, so no one else's file or link can stand in for it)
+new=$(mktemp "$dir/.caravan.XXXXXX") || die "can't write to $dir"
+cp "$tmp/$name/caravan" "$new" && chmod 755 "$new" && mv -f "$new" "$dir/caravan" || { rm -f "$new"; die "can't install into $dir"; }
 
-say "Installed $("$dir/caravan" --version) to $dir/caravan"
+installed=$("$dir/caravan" --version) || die "$dir/caravan doesn't run (is $dir on a noexec file system?)"
+say "Installed $installed to $dir/caravan"
 case :$PATH: in
     *:"$dir":*) ;;
     *) say "$dir is not on your PATH. Add it in your shell's profile:"
