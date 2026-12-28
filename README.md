@@ -717,6 +717,8 @@ cp target/release/caravan ~/.local/bin/
 
 [tests/README.md](tests/README.md) explains the integration suites: Caravan's own, and the suites of cpanm, Carton, Carmel, and cpm, ported to run against Caravan or the original tool. Run them with `tests/bin/prove` after `cargo build --release`. [docs/DESIGN.md](docs/DESIGN.md) describes the code's layout and each part of Perl's toolchain that Caravan reimplements in Rust.
 
+[CHANGELOG.md](CHANGELOG.md) lists the changes in each release. Add a line under "Unreleased" for a change users will notice.
+
 ## FAQ
 
 #### Why is it called Caravan?

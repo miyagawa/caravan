@@ -1,0 +1,14 @@
+#!/bin/sh
+# dist/release-notes VERSION: print CHANGELOG.md's section for VERSION (such as 1.0.0 or
+# v1.0.0), without its heading, for the GitHub release's notes. It fails when there is no
+# section, or when the section is still marked Unreleased: set the release date first.
+set -eu
+version=${1:?usage: dist/release-notes VERSION}
+version=${version#v}
+cd "$(dirname "$0")/.."
+heading=$(grep -E "^## $(printf '%s' "$version" | sed 's/\./\\./g')( |\$)" CHANGELOG.md | head -1) || true
+[ -n "$heading" ] || { echo "dist/release-notes: CHANGELOG.md has no section for $version" >&2; exit 1; }
+case $heading in
+    *[Uu]nreleased*) echo "dist/release-notes: CHANGELOG.md's $version is still Unreleased: give it the release date" >&2; exit 1 ;;
+esac
+awk -v h="$heading" '$0 == h { on = 1; next } on && /^## / { exit } on' CHANGELOG.md | sed -e '/./,$!d'

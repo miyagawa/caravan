@@ -2,8 +2,8 @@ name: Release
 
 # Pushing a tag vX.Y.Z builds the four prebuilt binaries and makes a draft GitHub release
 # with them, their .sha256 files, SHA256SUMS and the Homebrew formula (caravan.rb). The
-# draft is published by hand, after a look; then caravan.rb goes to miyagawa/homebrew-tap
-# as Formula/caravan.rb (dist/README.md).
+# notes are CHANGELOG.md's section for X.Y.Z. The draft is published by hand, after a
+# look; then caravan.rb goes to miyagawa/homebrew-tap as Formula/caravan.rb (dist/README.md).
 on:
   push:
     tags: ["v*"]
@@ -30,6 +30,8 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+      - name: CHANGELOG.md has the release's section, with its date
+        run: dist/release-notes "$GITHUB_REF_NAME" > /dev/null
       - uses: dtolnay/rust-toolchain@stable
       - name: zig and cargo-zigbuild, for the static musl builds
         if: runner.os == 'Linux'
@@ -81,6 +83,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          dist/release-notes "$GITHUB_REF_NAME" > target/notes.md
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-            --title "Caravan ${GITHUB_REF_NAME#v}" --generate-notes \
+            --title "Caravan ${GITHUB_REF_NAME#v}" --notes-file target/notes.md \
             target/dist/*.tar.gz target/dist/*.sha256 target/dist/SHA256SUMS target/dist/caravan.rb

@@ -4,6 +4,7 @@ The files here build and ship the prebuilt binaries:
 
 - `build-release TARGET [OUTDIR]` builds one target and packs it into `caravan-TARGET.tar.gz`, with a `.sha256` file beside it. `OUTDIR` defaults to `target/dist` and is relative to the checkout.
 - `install.sh` is the install script served at https://caravan.cpanmin.us/install.sh. It downloads the archive for the machine from the GitHub release, checks it against the `.sha256` file, and installs the binary into `~/.local/bin`.
+- `release-notes VERSION` prints `CHANGELOG.md`'s section for the version, which becomes the release's notes.
 - `homebrew-formula VERSION DIR` prints the formula for `miyagawa/homebrew-tap`, filled in from the `.sha256` files in `DIR`.
 
 The targets:
@@ -19,15 +20,15 @@ The archive names carry no version, so `releases/latest/download/caravan-TARGET.
 
 ## Making a release
 
-1. Set `version` in `Cargo.toml`, run `cargo build` so that `Cargo.lock` has the new version too, and commit both. The release builds use `--locked`, which fails when `Cargo.lock` is stale.
+1. Set `version` in `Cargo.toml`, and run `cargo build` so that `Cargo.lock` has the new version too. The release builds use `--locked`, which fails when `Cargo.lock` is stale. In `CHANGELOG.md`, rename the "Unreleased" heading to the version and today's date, such as `## 1.0.0 - 2027-01-05`, and start a new "Unreleased" section above it. Commit all three files.
 2. Tag the commit and push the tag:
 
    ```sh
-   git tag v0.1.0
-   git push origin v0.1.0
+   git tag v1.0.0
+   git push origin v1.0.0
    ```
 
-   The Release workflow (`.github/workflows/release.yml`) checks that the tag matches `Cargo.toml`. It builds the four archives and creates a **draft** release. The draft has the archives, their `.sha256` files, `SHA256SUMS` and `caravan.rb`.
+   The Release workflow (`.github/workflows/release.yml`) checks that the tag matches `Cargo.toml` and that `CHANGELOG.md` has the release's section, with its date. It builds the four archives and creates a **draft** release, with the section as its notes. The draft has the archives, their `.sha256` files, `SHA256SUMS` and `caravan.rb`.
 3. Look over the draft and publish it.
 4. Copy `caravan.rb` from the release to `Formula/caravan.rb` in `miyagawa/homebrew-tap`, then commit and push it.
 5. Publish the crate with `cargo publish`. The crate is `caravan-perl`, because the name `caravan` belongs to another project. Its binary is still `caravan`.
