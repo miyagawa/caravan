@@ -32,7 +32,7 @@ rm -rf $W; mkdir -p $W
 names=(cpm bead-cpm bead-install)
 typeset -A cmd
 cmd[cpm]="orig cpm install -L l --home ../home/cpm $t"
-cmd[bead-cpm]="$C cpm install -L l --home ../home/cpm $t"
+cmd[bead-cpm]="$C cpm install -L l $t"
 cmd[bead-install]="$C install"
 typeset -A cold hot
 for n in $names; do
