@@ -3,16 +3,26 @@
 use super::*;
 use anyhow::Context as _;
 
-impl App {
-    /// Run the test suites of the selected features' dependencies with the project's
-    /// versions, and the test requirements they need on top, resolved for the run.
-    pub(super) fn cmd_test_deps(&self, args: &[String]) -> Result<()> {
+/// `bead test-deps`' arguments
+pub(super) struct TestDepsArgs {
+    jobs: usize,
+    /// the modules or dists to test; empty: all
+    only: Vec<String>,
+    pub(super) frozen: bool,
+    /// a suite's time without output; None: no limit
+    timeout: Option<std::time::Duration>,
+}
+
+impl TestDepsArgs {
+    /// Err: a usage error. Read before anything is installed, so a mistyped option
+    /// changes nothing.
+    pub(super) fn parse(ctx: &Ctx, args: &[String]) -> Result<TestDepsArgs> {
         let mut jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let mut only: Vec<String> = vec![];
         let mut frozen = false;
         // a suite's time without output: bead.toml's test-timeout (BEAD_TEST_TIMEOUT), 30
         // minutes without one; 0 is no limit
-        let mut timeout = Some(self.ctx.settings.timeouts().test).filter(|s| *s > 0).map(std::time::Duration::from_secs);
+        let mut timeout = Some(ctx.settings.timeouts().test).filter(|s| *s > 0).map(std::time::Duration::from_secs);
         let mut it = args.iter();
         while let Some(a) = it.next() {
             if a == "--timeout" {
@@ -32,11 +42,20 @@ impl App {
                 only.push(a.clone());
             }
         }
-
-        let locks = self.ctx.lock_test_deps();
-        if frozen && !locks {
+        if frozen && !ctx.lock_test_deps() {
             return Err(anyhow::Error::new(crate::UsageError::message("bead test-deps --frozen needs lock-test-deps = true in bead.toml: test requirements aren't pinned otherwise")));
         }
+        Ok(TestDepsArgs { jobs, only, frozen, timeout })
+    }
+}
+
+impl App {
+    /// Run the test suites of the selected features' dependencies with the project's
+    /// versions, and the test requirements they need on top, resolved for the run.
+    pub(super) fn cmd_test_deps(&self, args: &[String]) -> Result<()> {
+        let TestDepsArgs { jobs, only, frozen, timeout } = TestDepsArgs::parse(&self.ctx, args)?;
+
+        let locks = self.ctx.lock_test_deps();
         // the suites: the selected features' requirements and what they need to configure,
         // build or run. The other features' dists stay pinned, and aren't tested.
         let chosen = self.selected_features()?;
@@ -55,11 +74,19 @@ impl App {
             // the test requirements of the suites to run, and whose tests ask for each
             let mut test_reqs = Requirements::default();
             let mut why: HashMap<String, Vec<String>> = HashMap::new();
+            let mut asked: Vec<(String, String, String)> = vec![];
             {
                 let repo = self.repo();
                 for a in main.iter().filter_map(|p| repo.by_path(p)).filter(|a| selected(a)) {
                     for (module, r) in a.test_requirements().map {
-                        test_reqs.add(&module, &r);
+                        // two suites that can't share a release of a module can't both run
+                        // with one @INC
+                        if test_reqs.try_add(&module, &r).is_err() {
+                            let mut lines: Vec<String> = asked.iter().filter(|(m, _, _)| *m == module).map(|(_, r, d)| format!("  {:<8}  required by {d}'s tests\n", crate::resolve::show_req(r))).collect();
+                            lines.push(format!("  {:<8}  required by {}'s tests\n", crate::resolve::show_req(&r), a.distname()));
+                            bail!("The dependencies' tests don't agree on {module}:\n{}Name the distributions to test (bead test-deps Foo) to run them apart\n", lines.concat());
+                        }
+                        asked.push((module.clone(), r, a.distname()));
                         why.entry(module).or_default().push(a.distname());
                     }
                 }
@@ -211,7 +238,15 @@ impl App {
             };
             self.frozen.set(true);
             self.frozen_tests.set(true);
-            return self.install(self.requirements()?, Some(&snapshot));
+            let graph = self.install(self.requirements()?, Some(&snapshot))?;
+            // the lock is checked for the test-only builds too, as bead install --frozen
+            // checks it for the project's
+            {
+                let repo = self.repo();
+                let arts: Vec<&Artifact> = graph.paths().iter().filter_map(|p| repo.by_path(p)).collect();
+                self.check_integrity_only(&arts, Some(&snapshot))?;
+            }
+            return Ok(graph);
         }
         if let Some(g) = self.pinned_test_graph()? {
             return Ok(g);

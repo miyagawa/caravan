@@ -43,6 +43,9 @@ use outdated::*;
 use rollout::*;
 pub(crate) use exec::{other_perl, other_perl_given, runtime_lib};
 
+/// An OS name (`$^O`), and the (module, requirement) pairs the cpanfile has there
+type OsRequirements = (String, Vec<(String, String)>);
+
 const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
 
 fn capitalize(s: &str) -> String {
@@ -499,10 +502,13 @@ struct App {
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh
     full_update: std::cell::Cell<bool>,
-    /// bead add and bead remove: the cpanfile as it was before the command's edit (None:
-    /// there was none), for what its requirements reached in the old snapshot
+    /// bead add and bead remove, with lock-test-deps: the modules the cpanfile required on
+    /// any OS before the command's edit, for what they reached in the old snapshot
     /// (`keep_test_orphans`)
-    cpanfile_before: std::cell::RefCell<Option<Vec<u8>>>,
+    cpanfile_before: std::cell::RefCell<Vec<String>>,
+    /// What the cpanfile requires on each OS (`requirements_by_os`), evaluated once for
+    /// the passes that keep another OS's pins
+    by_os: std::cell::OnceCell<Vec<OsRequirements>>,
     /// bead test-deps --frozen: the test requirements are walked though the run is frozen,
     /// and what the snapshot pins for them is built
     frozen_tests: std::cell::Cell<bool>,
@@ -570,7 +576,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -828,7 +834,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings);
-        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.locked().map(|l| &l.held), keep_pins: self.core_floor().is_none(), subst: snapshot.map(|s| self.repickable(self.core_substitutes(s), s)).unwrap_or_default().into(), on_core: Default::default(), repin: self.repin.borrow().clone(), test_edges: false, own_roots: None, test_asked: Default::default() }
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.locked().map(|l| &l.held), keep_pins: self.core_floor().is_none(), subst: snapshot.map(|s| self.repickable(self.core_substitutes(s), s)).unwrap_or_default().into(), on_core: Default::default(), repin: self.repin.borrow().clone(), test_edges: false, own_roots: None, test_asked: Default::default(), test_from: Default::default() }
     }
 
     /// The snapshot's dist built from git that provides `module`
@@ -1458,6 +1464,10 @@ impl App {
         if self.perl.get().is_none() {
             let _ = self.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
         }
+        // lock-test-deps: what the cpanfile requires before the edit, read where it is
+        if old.is_some() && self.ctx.lock_test_deps() {
+            *self.cpanfile_before.borrow_mut() = self.requirements_by_os(path).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m).collect();
+        }
         // an interrupt is a failure too (the signal handler ends bead, so it restores)
         let mut files: Vec<(&Path, Option<&[u8]>)> = vec![(path, old.as_ref().map(|o| o.bytes.as_slice()))];
         if let Some((p, b, _)) = &toml {
@@ -1507,7 +1517,6 @@ impl App {
                 bail!("{}\n", e.trim_end());
             }
         }
-        *self.cpanfile_before.borrow_mut() = old.as_ref().map(|o| o.bytes.clone());
         let res = self.cmd_install(&[]);
         drop(guard);
         if res.is_err() {
@@ -1563,6 +1572,9 @@ impl App {
                 self.repin.borrow_mut().insert(module.to_string());
             }
         };
+        // what the walk over the builds ended up asking of each module: the cpanfile's
+        // requirement merged with the dependencies' (and their tests', with lock-test-deps)
+        let walked = std::cell::RefCell::new(Requirements::default());
         let check = |requirements: &mut Requirements, module: &str, in_args: bool, version: Option<String>| -> Result<()> {
             if module == "perl" {
                 return Ok(());
@@ -1576,8 +1588,17 @@ impl App {
                 }
             }
             // an update stays within the cpanfile's range rather than conflicting with it
+            // and within what the dependencies ask of the module: the newest release isn't a
+            // minimum where one of them rules it out (A needs Foo < 2, and CPAN has Foo 2)
             let range = match &version {
-                None => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
+                None => {
+                    let mut both = Requirements::default();
+                    both.add(module, requirements.get(module).unwrap_or("0"));
+                    if let Some(w) = walked.borrow().get(module) {
+                        both.add(module, w);
+                    }
+                    both.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from)
+                }
                 _ => None,
             };
             // the newest release on CPAN (or the project's mirror) that fits, and that the
@@ -1742,6 +1763,7 @@ impl App {
                         }
                     }
                 }
+                *walked.borrow_mut() = root;
                 Ok((checks, missing.into_inner()))
             };
             let (mut checks, mut missing) = walk(&requirements)?;
@@ -2254,15 +2276,20 @@ impl App {
     /// what it requires here as well: this machine resolved those.
     fn other_os_requirements(&self) -> Vec<(String, String)> {
         let here = self.perl().cfg("osname");
-        let evals = self.requirements_by_os(&self.cpanfile_path());
+        let evals = self.current_by_os();
         let own: HashSet<&(String, String)> = evals.iter().filter(|(o, _)| o == here).flat_map(|(_, r)| r).collect();
         evals.iter().filter(|(o, _)| o != here).flat_map(|(_, r)| r).filter(|w| !own.contains(w)).cloned().collect()
+    }
+
+    /// `requirements_by_os` of the cpanfile as it is now, evaluated once
+    fn current_by_os(&self) -> &[OsRequirements] {
+        self.by_os.get_or_init(|| self.requirements_by_os(&self.cpanfile_path()))
     }
 
     /// What the cpanfile at `path` requires (runtime, test and develop, every feature's) on
     /// each OS: this one first, then the others of darwin, linux and MSWin32. One perl
     /// evaluates them all; an OS whose evaluation fails is left out.
-    fn requirements_by_os(&self, path: &Path) -> Vec<(String, Vec<(String, String)>)> {
+    fn requirements_by_os(&self, path: &Path) -> Vec<OsRequirements> {
         let perl = self.perl();
         let here = perl.cfg("osname");
         let os: Vec<&str> = std::iter::once(here).chain(["darwin", "linux", "MSWin32"].into_iter().filter(|o| *o != here)).collect();
@@ -2299,14 +2326,8 @@ impl App {
             return vec![];
         }
         // what the cpanfile reaches in the old snapshot, on any OS
-        let mut todo: Vec<String> = self.requirements_by_os(&self.cpanfile_path()).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m).collect();
-        if let Some(bytes) = self.cpanfile_before.borrow().as_ref() {
-            let tmp = bead_home().join("tmp").join(format!("cpanfile-before-{}", std::process::id()));
-            if tmp.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&tmp, bytes).is_ok() {
-                todo.extend(self.requirements_by_os(&tmp).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m));
-            }
-            let _ = std::fs::remove_file(&tmp);
-        }
+        let mut todo: Vec<String> = self.current_by_os().iter().flat_map(|(_, r)| r).map(|(m, _)| m.clone()).collect();
+        todo.extend(self.cpanfile_before.borrow().iter().cloned());
         let mut reached: HashSet<&str> = HashSet::new();
         while let Some(m) = todo.pop() {
             if let Some(d) = old.find_module(&m)

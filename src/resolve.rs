@@ -339,6 +339,9 @@ pub(crate) struct Resolver<'a> {
     pub(crate) own_roots: Option<HashSet<String>>,
     /// with `test_edges`, module -> the dists whose tests ask for it, in the last pass
     pub(crate) test_asked: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
+    /// lock-test-deps: how many nodes the last walk had when it turned to the test
+    /// requirements. The nodes from there on were reached for the tests.
+    pub(crate) test_from: std::cell::Cell<usize>,
 }
 
 /// A requirement on a module that nothing asked for, which narrows it wherever it's asked
@@ -708,6 +711,34 @@ impl<'a> Resolver<'a> {
                 }
                 continue;
             }
+            // lock-test-deps: a module a dependency needs that the walk left to core, and a
+            // test requirement then took a dist for (A runs with core's M, its tests need a
+            // newer M). That dist serves A too, so it's a dependency, and its own tests
+            // count: walk again with the requirement in from the start, which reaches it
+            // before the test requirements are asked. Left as it is, the next install would
+            // find it pinned, reach it first, and pin what its tests need only then.
+            if self.test_edges {
+                let promoted: Vec<(String, (String, Vec<Asked>))> = {
+                    let g = self.graph.borrow();
+                    let from = self.test_from.get();
+                    let for_tests = |m: &str| (from..g.nodes.len()).any(|i| self.repo.by_path(&g.nodes[i].0).is_some_and(|a| a.provides_pkg(m)));
+                    let mut seen = HashSet::new();
+                    g.roots
+                        .iter()
+                        .chain(g.edges.iter().take(from).flatten())
+                        .filter(|e| e.to.is_none() && !e.test_only() && seen.insert(e.module.as_str()) && for_tests(&e.module))
+                        .filter_map(|e| {
+                            let want = r.get(&e.module)?.to_string();
+                            (carried.get(&e.module).is_none_or(|(s, _)| s != &want)).then(|| (e.module.clone(), (want, work.why(&e.module))))
+                        })
+                        .collect()
+                };
+                if !promoted.is_empty() {
+                    crate::trace::mark(|| format!("resolver: {:?} left to core, then taken for a test requirement; walking again", promoted.iter().map(|(m, _)| m).collect::<Vec<_>>()));
+                    carried.extend(promoted);
+                    continue;
+                }
+            }
             // what a pick provides that the final requirements rule out
             let mut tighter = vec![];
             let mut stuck = vec![];
@@ -932,6 +963,7 @@ impl<'a> Resolver<'a> {
     /// other requirement reached later (`resolve`), and one that conflicts is an error.
     fn queue_test_requirements(&self, work: &mut Worklist) -> Result<()> {
         let nodes: Vec<(PathBuf, usize)> = self.graph.borrow().nodes.clone();
+        self.test_from.set(nodes.len());
         for (i, (path, depth)) in nodes.iter().enumerate() {
             let Some(a) = self.repo.by_path(path) else { continue };
             let who = a.distname();
@@ -1171,6 +1203,7 @@ mod resolver_tests {
             test_edges: false,
             own_roots: None,
             test_asked: Default::default(),
+            test_from: Default::default(),
         }
     }
 
@@ -1329,6 +1362,31 @@ mod resolver_tests {
         assert!(e.starts_with("error: no version of Lib satisfies every requirement on it:\n"), "{e}");
         assert!(e.contains("required by App-1.0 to test\n"), "{e}");
         assert!(e.contains("lock-test-deps = true"), "{e}");
+    }
+
+    /// lock-test-deps: A runs with core's M, and its tests need a newer M than core has. The
+    /// dist taken for the tests serves A too, so it's a dependency: its own test requirements
+    /// are pinned in the same walk, not on the next install
+    #[test]
+    fn test_requirement_promotes_core() {
+        let f = Fixture::new("test-core");
+        f.artifact_with_tests("A-1.0", &[("A", "1.0")], &[("M", "0")], &[], &[("M", "2.0")]);
+        f.artifact_with_tests("M-2.0", &[("M", "2.0")], &[], &[], &[("T", "0")]);
+        f.artifact("T-1.0", &[("T", "1.0")], &[], &[]);
+        let repo = f.repo();
+        let core: HashMap<String, String> = [("M".to_string(), "1.0".to_string())].into();
+        assert_eq!(run(&resolver(&f, &repo, None, &core), &[("A", "0")]).unwrap().0, ["A-1.0"], "without test edges, core's M");
+        let mut r = resolver(&f, &repo, None, &core);
+        r.test_edges = true;
+        assert_eq!(run(&r, &[("A", "0")]).unwrap().0, ["A-1.0", "M-2.0", "T-1.0"], "M's own test requirement is pinned");
+        let g = r.graph.borrow();
+        assert_eq!(g.dependency_closure(|_| true, |_| None), [0, 1], "M is a dependency, T test-only");
+        drop(g);
+        // the snapshot that walk writes resolves the same way
+        let snap = snapshot(&[("A-1.0", &[("A", "1.0")]), ("M-2.0", &[("M", "2.0")]), ("T-1.0", &[("T", "1.0")])]);
+        let mut r = resolver(&f, &repo, Some(&snap), &core);
+        r.test_edges = true;
+        assert_eq!(run(&r, &[("A", "0")]).unwrap().0, ["A-1.0", "M-2.0", "T-1.0"]);
     }
 
     /// With `own_roots`, a root requirement that isn't the cpanfile's (an update's minimum)

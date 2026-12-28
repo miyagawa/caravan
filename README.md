@@ -230,7 +230,7 @@ bead remove DBD::SQLite          # Remove from all sections and reinstall (or be
 ```
 
 - **`init`**: Creates an empty `cpanfile` and updates `.gitignore` at a Git root. It never overwrites an existing `cpanfile` or `.perl-version`. Inside another project it refuses unless you pass `-f` / `--force`. See `man bead-init`.
-- **`add`**: Adds requirements, installs them, and updates `cpanfile.snapshot`. Adding an existing module replaces its requirement in that section. `add` and `remove` edit plain one-line requirements; for anything else they name the line for you to change by hand. Use `--test`, `--develop`, `--build`, `--configure`, or `--phase NAME` to choose a section (project installs use `runtime`, `test`, and `develop`). Pass `--no-test` to skip distribution tests if `bead.toml` enables them. Restores `cpanfile` if the install fails. See `man bead-add`.
+- **`add`**: Adds requirements, installs them, and updates `cpanfile.snapshot`. Adding an existing module replaces its requirement in that section. `add` and `remove` edit plain one-line requirements; for anything else they name the line for you to change by hand. Use `--test`, `--develop`, `--build`, `--configure`, or `--phase NAME` to choose a section (project installs use `runtime`, `test`, and `develop`). Restores `cpanfile` if the install fails. See `man bead-add`.
 - **`remove`**: Removes `requires`, `recommends`, and `suggests` lines for each module across all sections, then reinstalls. A module stays in the snapshot if another dependency needs it. See `man bead-remove`.
 
 ### Install, list, update, and diff (`install`, `list`, `update`, `diff`)
@@ -636,7 +636,8 @@ Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and
 | `cpm install -g Plack` | `bead lib install Plack` (the perl's site library) |
 | `cpm install` | `bead install --local` (it needs a `cpanfile`) |
 | `cpm install --cpanfile FILE` | `bead install --local --cpanfile FILE` |
-| `-w N`, `--test`, `--mirror URL` | `-j N`, `-t`, `-i URL` |
+| `-w N`, `--mirror URL` | `-j N`, `-i URL` |
+| `--test` | `-t` with modules. With a `cpanfile` it's refused: `bead install` doesn't run dependency tests, `bead test-deps` does |
 | `--with-test`, `--with-develop` (no modules) | `bead install --local --with-test`, `--with-develop` |
 | `--perl`, `--cooldown`, `--feature`, `--pp`, `--show-build-log-on-failure` | the same `bead lib install` options (`--pure-perl`, `--show-logs`) |
 

@@ -219,4 +219,51 @@ subtest 'a test-only module that fails to build fails the install' => sub {
     ok !$app->dir->child('cpanfile.snapshot')->exists, "nothing is written";
 };
 
+# Without a snapshot, an install asks for the newest release of each dist the builds
+# already there reach. That minimum stays within what the dependencies, and their tests,
+# ask of the module: the same install with and without builds in the build cache.
+subtest 'with builds already there, a first install resolves as one without' => sub {
+    my $web = Bead::Test::Web->new;
+    $web->release('Bead-WC-Lib', '1.0');
+    $web->release('Bead-WC-Lib', '2.0');
+    $web->release('Bead-WC-App', '1.0', requires => { 'Bead::WC::Lib' => '< 2' });
+    $web->release('Bead-WC-TApp', '1.0', test_requires => { 'Bead::WC::Lib' => '< 2' });
+    local $ENV{BEAD_TEST_WEB} = $web->dir;
+    my $mirror = $web->mirror;
+    for my $case (['App', '', "a dependency's upper bound"], ['TApp', $on, "a test requirement's, with lock-test-deps"]) {
+        my($name, $toml, $what) = @$case;
+        my $app = cli(clean => 1);
+        $app->write_cpanfile("mirror '$mirror';\nrequires 'Bead::WC::$name';\n");
+        $app->write_file('bead.toml', $toml) if $toml;
+        $app->run_ok("install");
+        my $cold = $snap->($app);
+        like $cold, qr/^  Bead-WC-Lib-1\.0$/m, "$what: the release that fits";
+        $app->dir->child($_)->remove for 'cpanfile.snapshot', 'cpanfile.snapshot.sha256';
+        $app->run_ok("install");
+        is $app->dir->child('cpanfile.snapshot')->slurp, $cold, "$what: the same snapshot from the builds" or diag $app->stderr;
+        $app->run_ok("update");
+        is $app->dir->child('cpanfile.snapshot')->slurp, $cold, "$what: and a full update keeps it" or diag $app->stderr;
+    }
+};
+
+# A's tests need a newer release of a module than core has, which A runs with. The dist
+# taken for the tests serves A too: what its own tests need is pinned by the same install.
+subtest "a core module a test requirement takes from CPAN has its own test requirements pinned at once" => sub {
+    my $web = Bead::Test::Web->new;
+    $web->release('Bead-CP-T', '1.0');
+    $web->release('Text-Wrap', '9999.01', test_requires => { 'Bead::CP::T' => 0 });
+    $web->release('Bead-CP-A', '1.0', requires => { 'Text::Wrap' => 0 }, test_requires => { 'Text::Wrap' => '9999' });
+    local $ENV{BEAD_TEST_WEB} = $web->dir;
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '" . $web->mirror . "';\nrequires 'Bead::CP::A';\n");
+    $app->write_file('bead.toml', $on);
+    $app->run_ok("install");
+    my $first = $snap->($app);
+    is_deeply [ $first =~ /^  (\S+)$/mg ], [qw(Bead-CP-A-1.0 Bead-CP-T-1.0 Text-Wrap-9999.01)], "the dist, and what its tests need" or diag $app->stderr;
+    $app->run_ok("install");
+    is $snap->($app), $first, "the next install changes nothing";
+    like $app->stderr, qr/\AUp to date \(3 dists\)\n\z/, "and lists no change";
+    $app->run_ok("test-deps", "--frozen");
+};
+
 done_testing;

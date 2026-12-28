@@ -86,4 +86,28 @@ like $app->stderr, qr/no test suite for No::Such in the project's dependencies/;
     is $c->dir->child('cpanfile.snapshot')->slurp, $was, "the snapshot is as it was";
 }
 
+# Two suites whose test requirements on a module can't both hold don't run with one @INC:
+# neither is silently run with the other's release
+subtest "test requirements that conflict are an error naming both" => sub {
+    require Bead::Test::Web;
+    my $web = Bead::Test::Web->new;
+    $web->release('Bead-TU-Lib', '1.0');
+    $web->release('Bead-TU-Lib', '2.0');
+    my $t = { 't/ok.t' => "use Test::More tests => 1;\nok 1;\n" };
+    $web->release('Bead-TU-Old', '1.0', test_requires => { 'Bead::TU::Lib' => '< 2' }, files => $t);
+    $web->release('Bead-TU-New', '1.0', test_requires => { 'Bead::TU::Lib' => '2.0' }, files => $t);
+    local $ENV{BEAD_TEST_WEB} = $web->dir;
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '" . $web->mirror . "';\nrequires 'Bead::TU::Old';\nrequires 'Bead::TU::New';\n");
+    $app->run_ok("install");
+    $app->run("test-deps");
+    isnt $app->exit_code, 0;
+    is $app->stderr, "error: The dependencies' tests don't agree on Bead::TU::Lib:\n  >= 2.0    required by Bead-TU-New-1.0's tests\n  < 2       required by Bead-TU-Old-1.0's tests\nName the distributions to test (bead test-deps Foo) to run them apart\n";
+    unlike $app->stdout, qr/^Testing /m, "no suite runs";
+    $app->run_ok("test-deps", "Bead::TU::Old");
+    like $app->stdout, qr/^Testing Bead-TU-Old-1\.0 \.\.\. OK/m, "named, each runs with a release that fits" or diag $app->stdout, $app->stderr;
+    $app->run_ok("test-deps", "Bead::TU::New");
+    like $app->stdout, qr/^Testing Bead-TU-New-1\.0 \.\.\. OK/m or diag $app->stdout, $app->stderr;
+};
+
 done_testing;

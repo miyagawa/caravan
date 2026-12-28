@@ -83,6 +83,18 @@ subtest 'a test requirement the snapshot lacks: --frozen fails, a plain run pins
     is $snapfile->slurp, $written, "the same snapshot";
 };
 
+subtest 'a usage error installs nothing' => sub {
+    my $stale = cli(clean => 1);
+    $stale->write_cpanfile($cpanfile);
+    $stale->write_file('bead.toml', $on);
+    for my $bad (["--timeout", "soon"], ["--frozne"], ["-j", "many"]) {
+        $stale->run("test-deps", @$bad);
+        is $stale->exit_code, 2, "@$bad is a usage error";
+        unlike $stale->stderr, qr/installing the project first/, "and the project isn't installed for it";
+        ok !-e $stale->dir->child('cpanfile.snapshot'), "no snapshot is written";
+    }
+};
+
 subtest 'CI: install --frozen, then test-deps --frozen builds the test-only modules' => sub {
     my $ci = cli(clean => 1);
     $ci->write_cpanfile($cpanfile);
@@ -103,6 +115,20 @@ subtest 'CI: install --frozen, then test-deps --frozen builds the test-only modu
     like $fresh->stderr, qr/^bead test-deps: the project isn't installed yet; installing the project first, with cpanfile\.snapshot's versions/m;
     like $fresh->stdout, qr/^All 1 passed$/m or diag $fresh->stdout, $fresh->stderr;
     is $fresh->dir->child('cpanfile.snapshot')->slurp, $committed;
+};
+
+subtest '--frozen checks the lock for the test-only builds too' => sub {
+    # a build that's reused, so nothing is fetched and checked on the way in: the archive
+    # it was made from isn't the one the lock names
+    my $shafile = $app->dir->child('cpanfile.snapshot.sha256');
+    my $sums = $shafile->slurp_raw;
+    $sums =~ s/^[0-9a-f]{8}(?=[0-9a-f]{56}  \S*Bead-TL-TestDep-)/00000000/m or die "no checksum line for Bead-TL-TestDep:\n$sums";
+    $shafile->spew_raw($sums);
+    $app->run_ok("install", "--frozen");
+    $app->run("test-deps", "--frozen");
+    isnt $app->exit_code, 0, "a build whose archive doesn't match the lock fails the run" or diag $app->stdout;
+    like $app->stderr, qr/Bead-TL-TestDep/, "naming it" or diag $app->stderr; diag $app->stderr;
+    unlike $app->stdout, qr/^Testing /m, "before any suite runs";
 };
 
 done_testing;

@@ -10,10 +10,15 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
     // date (the cpanfile changed, the setting was just turned on) is made first, as bead
     // run makes it, and pins what's missing; --frozen installs the snapshot as it is
     if args.first().is_some_and(|c| c == "test-deps") && ctx.lock_test_deps() {
-        let own: Vec<&String> = args[1..].iter().take_while(|a| *a != "--").collect();
-        if !own.iter().any(|a| *a == "-h" || *a == "--help") {
+        // its arguments as the command will read them. A usage error is the command's to
+        // report, and installs nothing; nor does -h.
+        let mut own = args[1..].to_vec();
+        let (_, help) = take_options(&mut own, true);
+        if help.is_none()
+            && let Ok(parsed) = test_deps::TestDepsArgs::parse(&ctx, &own)
+        {
             set_main_cli_verbosity(&args[1..]);
-            if let Err(code) = crate::project_state::install_if_stale(&ctx, own.iter().any(|a| *a == "--frozen"), "bead test-deps") {
+            if let Err(code) = crate::project_state::install_if_stale(&ctx, parsed.frozen, "bead test-deps") {
                 return code;
             }
         }
