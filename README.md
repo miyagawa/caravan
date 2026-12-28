@@ -1,10 +1,25 @@
 # bead
 
-bead is a fast CPAN installer and Perl project manager written in Rust. It ships as one binary, from the author of cpanm, Carton, and Carmel. bead builds distributions in parallel, shares builds across projects in `~/.bead/builds/`, and downloads ready-to-use perls when you need them. It reads and writes the same `cpanfile` and `cpanfile.snapshot` as Carton and Carmel.
+A fast CPAN installer and Perl project manager, written in Rust, from the author of cpanm, Carton, and Carmel.
 
-[Install](#install) · [Quick start](#quick-start) · [Everyday tasks](#everyday-tasks) · [Advanced topics](#advanced-topics) · [Front ends](#front-ends-for-cpanm-cpm-carton-and-carmel) · [Speed](#speed) · [License](#license)
+bead builds distributions in parallel, shares builds across projects in `~/.bead/builds/`, and downloads ready-to-use perls when you need them. It reads and writes the same `cpanfile` and `cpanfile.snapshot` as Carton and Carmel.
 
-## Install
+[Highlights](#highlights) · [Installation](#installation) · [Features](#features) · [Everyday tasks](#everyday-tasks) · [Advanced topics](#advanced-topics) · [Front ends](#front-ends-for-cpanm-cpm-carton-and-carmel) · [Speed](#speed) · [FAQ](#faq) · [License](#license)
+
+## Highlights
+
+- One binary that installs modules, manages projects, and manages perls, in place of cpanm, cpm, Carton, and Carmel. It needs no CPAN modules to run.
+- [15 times faster](#speed) than `cpanm -L`, and about 3 times faster than `cpm`, installing Dist::Zilla from scratch.
+- [Manages projects](#projects) with `cpanfile` and `cpanfile.snapshot`, in the formats Carton and Carmel use, plus SHA-256 checksums for every archive.
+- Builds each release once and reuses the build in every project on the same perl.
+- [Runs scripts](#scripts) that list their own modules in POD.
+- [Installs CPAN commands](#tools) such as `ack` and `perltidy`, each in an environment of its own.
+- [Downloads and pins](#perl-versions) perl versions.
+- Checks dependencies against the CPAN Security Group's advisories, and can hold back fresh releases for a [cooldown](#release-cooldown).
+- Includes [cpanm-, cpm-, Carton-, and Carmel-compatible front ends](#the-cpanm-and-carton-interface) for existing scripts.
+- Runs on macOS and Linux.
+
+## Installation
 
 bead runs on macOS and Linux. Its ready-to-use perls are for x86_64 and arm64. To build it from source, install [Rust](https://www.rust-lang.org/tools/install) 1.95 or later.
 
@@ -21,8 +36,6 @@ bead --version
 
 Add `~/.local/bin` to `PATH` in your shell profile. `bead generate man DIR` installs man pages into `DIR/man1`, `DIR/man5`, and `DIR/man7`; run it again after upgrading bead.
 
-The main CLI's commands take `-h` (short help) and `--help` (full help). `bead help COMMAND` opens the command's man page on a terminal once the man pages are installed, and prints the full help otherwise. The front ends have one short help page each. Run `man bead-toml` for `bead.toml` keys and `man bead-env` for environment variables.
-
 ### Requirements
 
 - **Perl 5.24 or newer is supported.** Perl 5.12–5.22 is expected to work (not tested in CI). Perl older than 5.12 is refused.
@@ -30,62 +43,181 @@ The main CLI's commands take `-h` (short help) and `--help` (full help). `bead h
 - **macOS:** Do not use `/usr/bin/perl`. Apple's hardened runtime breaks some XS builds, and its `/System/Library/Perl/Extras` is kept off `@INC`. Start projects with `bead init --perl 5.44`, or run `bead perl pin 5.44` in an existing one.
 - **Proxies and custom CAs:** bead reads `https_proxy`, `http_proxy`, `all_proxy`, `no_proxy` (HTTP and SOCKS proxies; `https://` proxies are not supported), `SSL_CERT_FILE`, and `SSL_CERT_DIR`. See `man bead-env`.
 
-## Quick start
+## Documentation
 
-Already have a `cpanfile`? Run `bead install` in your checkout and skip to [Everyday tasks](#everyday-tasks).
+The main CLI's commands take `-h` (short help) and `--help` (full help). `bead help COMMAND` opens the command's man page on a terminal once the man pages are installed, and prints the full help otherwise. The front ends have one short help page each.
 
-### 1. Start a project and add a module
+The man pages start at `man bead`. Each command has its own (`man bead-install`, `man bead-lib-install`), `man bead-toml` covers `bead.toml` keys, and `man bead-env` covers environment variables.
 
-```sh
-git init myapp
-cd myapp
-bead add Plack
+How bead works inside, and how it differs from the Perl tools it follows, is in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Features
+
+### Projects
+
+bead manages a project's modules with a `cpanfile` and a lock file, as Carton and Carmel do:
+
+```console
+$ git init -q example && cd example
+
+$ bead init --perl 5.44
+Created cpanfile
+Pinned perl 5.44.0 (~/.bead/perls/5.44.0.1/bin/perl) in .perl-version
+Created .gitignore with local/ and .bead/
+
+$ bead add Plack
+Adding Plack to cpanfile
+Installed 36 dists in 424ms (all reused)
+ + Plack 1.0057
+ … and 35 more
+
+$ bead run -MPlack -e 'print "Plack $Plack::VERSION on perl $^V\n"'
+Plack 1.0057 on perl v5.44.0
 ```
 
-Outside a project, `bead add` creates a `cpanfile` at a Git root or in an empty directory (never in `$HOME`). At a Git root it also adds `.bead/` and `local/` to `.gitignore`. It writes `requires 'Plack';`, builds Plack and its dependencies, and writes two lock files:
+Commit `cpanfile`, `cpanfile.snapshot`, `cpanfile.snapshot.sha256`, and `.perl-version`. A teammate's checkout installs exactly the same versions:
 
-- **`cpanfile.snapshot`** — exact distribution versions (including build dependencies) shared by your team.
-- **`cpanfile.snapshot.sha256`** — SHA-256 checksums for each CPAN archive. bead checks downloaded archives, and the builds it reuses, against it. Keeping checksums in a separate file lets Carton and Carmel read `cpanfile.snapshot`.
+```console
+$ cd .. && git clone -q example clone && cd clone
 
-### 2. Run code
+$ bead install --frozen
+Up to date (36 dists)
 
-```sh
-bead run -MPlack -e 'print "Plack $Plack::VERSION on perl $^V\n"'
-
-cat > app.psgi <<'PERL'
-my $app = sub {
-    return [200, ['Content-Type' => 'text/plain'], ["Hello from perl $^V\n"]];
-};
-PERL
-
-bead exec -- plackup app.psgi
+$ bead install --frozen --local
+Up to date (36 dists)
+Copied 29 dists into …/clone/local
 ```
 
-`bead run` runs a Perl script, one-liner, or command and installs the project first when it isn't installed or its install is out of date. `bead exec` runs a command with the project's perl and modules without ever installing or going online. Neither requires setting `PERL5LIB`.
+See [Everyday tasks](#everyday-tasks) for every project command.
 
-### 3. Commit and share
+### Scripts
 
-Commit `cpanfile`, `cpanfile.snapshot`, and `cpanfile.snapshot.sha256` (plus `.perl-version` if you pinned a perl). Ignore `.bead/` and `local/`.
+A script can list the modules it needs in a `=for cpanfile` POD block. bead installs them into an environment of the script's own:
 
-```sh
-git add app.psgi cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 .gitignore
-git commit -m 'Start the Plack app'
+```console
+$ cat hello.pl
+use Text::Table::Tiny 'generate_table';
+
+=for cpanfile
+Text::Table::Tiny
+
+=cut
+
+print generate_table(rows => [['name', 'version'], ['perl', sprintf '%vd', $^V]], header_row => 1), "\n";
+
+$ bead run hello.pl
+Installed 5 dists in 941ms (built 5)
+ + Ref-Util 0.204
+ + Ref-Util-XS 0.117
+ + String-TtyLength 0.03
+ + Text-Table-Tiny 1.03
+ + Unicode-EastAsianWidth 12.0
++------+---------+
+| name | version |
++------+---------+
+| perl | 5.34.1  |
++------+---------+
 ```
 
-After checkout, a teammate runs:
+The next run installs nothing and uses the same versions. A `#!/usr/bin/env -S bead run --script` line makes the script run on its own. See [Run scripts and commands](#run-scripts-and-commands-run-exec).
 
-```sh
-bead install
-bead exec -- plackup app.psgi
+### Tools
+
+bead installs commands from CPAN on your `PATH`, each with modules of its own, on the perl you choose:
+
+```console
+$ bead tool install --perl 5.44 App::Ack
+Installing App::Ack as a tool, for perl 5.44.0 (~/.bead/perls/5.44.0.1/bin/perl)
+Installed 2 dists in 416ms (built 2)
+ + File-Next 1.18
+ + ack v3.10.0
+Installed ack v3.10.0: ack
+
+$ ack --version
+ack v3.10.0 (standard build)
+Running under Perl v5.44.0 at ~/.bead/perls/5.44.0.1/bin/perl
 ```
 
-`bead run plackup app.psgi` does both in one step.
+Add modules for one run with `bead run --with`, without a project or a tool:
+
+```console
+$ bead run --with JSON::MaybeXS -e 'use JSON::MaybeXS; print encode_json({perl => "$^V"}), "\n"'
+Installed 2 dists in 53ms (all reused)
+ + Cpanel-JSON-XS 4.86
+ + JSON-MaybeXS 1.004008
+{"perl":"v5.34.1"}
+```
+
+See [Install CPAN commands on your PATH](#install-cpan-commands-on-your-path-tool).
+
+### Perl versions
+
+bead downloads [relocatable-perl](https://github.com/skaji/relocatable-perl) builds and uses the perls you already have from plenv, perlbrew, and `PATH`:
+
+```console
+$ bead perl install 5.42
+Downloading perl 5.42.2.0 (https://github.com/skaji/relocatable-perl/releases/download/5.42.2.0/perl-darwin-arm64.tar.gz)
+Installed perl 5.42.2.0 into ~/.bead/perls/5.42.2.0
+
+$ bead perl pin 5.42
+Pinned perl 5.42.3 (~/.plenv/versions/5.42.3/bin/perl) in .perl-version
+
+$ bead run -e 'print "$^V\n"'
+v5.42.3
+```
+
+`bead perl pin 5.42` took plenv's 5.42.3, the newest 5.42 installed. See [Manage perls](#manage-perls-perl).
+
+### The cpanm and Carton interface
+
+`bead cpanm`, `bead cpm`, `bead carton`, and `bead carmel` take those tools' common commands and options, so existing scripts keep working while builds are shared with the main CLI:
+
+```console
+$ bead cpanm -nL mylib Try::Tiny
+--> Working on Try::Tiny
+Fetching https://www.cpan.org/authors/id/E/ET/ETHER/Try-Tiny-0.32.tar.gz ... OK
+Configuring Try-Tiny-0.32 ... OK
+Building Try-Tiny-0.32 ... OK
+Successfully installed Try-Tiny-0.32
+1 distribution installed
+```
+
+A Carton project needs no conversion. `bead install` reads the same snapshot and adds `cpanfile.snapshot.sha256`:
+
+```console
+$ bead carton install
+Installing modules using …/carton-app/cpanfile
+Complete! Modules were installed into …/carton-app/local
+
+$ bead install
+Up to date (1 dist)
+```
+
+See [Front ends](#front-ends-for-cpanm-cpm-carton-and-carmel) and [Switching from Carton or Carmel](#switching-from-carton-or-carmel).
 
 ## Everyday tasks
 
 Project commands search for `cpanfile` in the current directory and its parents, stopping at the Git root. The commands that install (`install`, `add`, `remove`, `update`, `test-deps`, `run`, and `lib install`) take `-q` (errors only), `-v` (per-distribution steps), and `-vv` (full build output), before or after the command name (`bead -q install`). Each run's full build log is in `~/.bead/work/`, linked from `~/.bead/build.log`.
 
 Run `bead help COMMAND` or `man bead-COMMAND` for the complete option list of any command below.
+
+### Lock files and sharing
+
+Already have a `cpanfile`? Run `bead install` in your checkout.
+
+Outside a project, `bead add` creates a `cpanfile` at a Git root or in an empty directory (never in `$HOME`). At a Git root it also adds `.bead/` and `local/` to `.gitignore`. It writes the `requires` line, builds the module and its dependencies, and writes two lock files:
+
+- **`cpanfile.snapshot`** — exact distribution versions (including build dependencies) shared by your team.
+- **`cpanfile.snapshot.sha256`** — SHA-256 checksums for each CPAN archive. bead checks downloaded archives, and the builds it reuses, against it. Keeping checksums in a separate file lets Carton and Carmel read `cpanfile.snapshot`.
+
+Commit `cpanfile`, `cpanfile.snapshot`, and `cpanfile.snapshot.sha256` (plus `.perl-version` if you pinned a perl). Ignore `.bead/` and `local/`. After checkout, a teammate runs:
+
+```sh
+bead install
+bead exec -- plackup app.psgi
+```
+
+`bead run plackup app.psgi` does both in one step. `bead run` installs the project first when it isn't installed or its install is out of date; `bead exec` never installs or goes online. Neither requires setting `PERL5LIB`.
 
 ### Start a project and edit requirements (`init`, `add`, `remove`)
 
@@ -466,6 +598,34 @@ Installing Dist::Zilla and its dependencies from scratch took **4.2 seconds** wi
 | Fresh checkout, already built | < 0.1 | | 2.9 | 1.6 |
 
 `cpanm` does not reuse builds, so a fresh checkout builds everything again (62.4 seconds). Times are rounded to 0.1 seconds.
+
+## Contributing
+
+[tests/README.md](tests/README.md) explains the integration suites: bead's own, and the suites of cpanm, Carton, Carmel, and cpm, ported to run against bead or the original tool. Run them with `tests/bin/prove` after `cargo build --release`. [docs/DESIGN.md](docs/DESIGN.md) describes the code's layout and each part of Perl's toolchain that bead reimplements in Rust.
+
+## FAQ
+
+#### What platforms does bead support?
+
+macOS and Linux, on x86_64 and arm64. bead compiles for Windows, but that port is not finished or tested: `bead perl install`, `bead tool install`, and `--sudo` don't work there yet. See [docs/DESIGN.md](docs/DESIGN.md).
+
+#### Which perls does bead work with?
+
+Perl 5.24 or newer is supported. Perl 5.12–5.22 is expected to work but is not tested in CI. See [Requirements](#requirements).
+
+#### How does bead relate to cpanm, Carton, Carmel, and cpm?
+
+bead does their jobs in one binary, and its front ends (`bead cpanm`, `bead cpm`, `bead carton`, `bead carmel`) take their commands for existing scripts. Their test suites are ported to run against bead. See [Front ends](#front-ends-for-cpanm-cpm-carton-and-carmel).
+
+#### Can my team keep using Carton or Carmel?
+
+Yes. bead reads and writes the same `cpanfile` and `cpanfile.snapshot`, and keeps its checksums in a separate file. See [Switching from Carton or Carmel](#switching-from-carton-or-carmel).
+
+## Acknowledgements
+
+bead follows the behaviour of [cpanm](https://metacpan.org/pod/App::cpanminus), [Carton](https://metacpan.org/pod/Carton), [Carmel](https://metacpan.org/pod/Carmel), and [cpm](https://metacpan.org/pod/App::cpm), and its integration tests are adapted from their suites. It reads `cpanfile` as [Module::CPANfile](https://metacpan.org/pod/Module::CPANfile) does, and version ranges as [CPAN::Meta::Requirements](https://metacpan.org/pod/CPAN::Meta::Requirements) does.
+
+bead looks up releases on [MetaCPAN](https://metacpan.org) and cpanmetadb, downloads perls from [relocatable-perl](https://github.com/skaji/relocatable-perl), checks advisories from the CPAN Security Group, as [CPAN::Audit](https://metacpan.org/pod/CPAN::Audit) does, and applies [CPAN.pm distroprefs](https://metacpan.org/pod/CPAN#Configuration-for-individual-distributions). Its Windows platform layer follows [uv](https://github.com/astral-sh/uv)'s.
 
 ## License
 
