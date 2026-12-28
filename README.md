@@ -60,7 +60,7 @@ The main CLI's commands take `-h` (short help) and `--help` (full help). `carava
 
 The man pages start at `man caravan`. Each command has its own (`man caravan-install`, `man caravan-lib-install`), `man caravan-toml` covers `caravan.toml` keys, and `man caravan-env` covers environment variables.
 
-How Caravan works inside, and how it differs from the Perl tools it follows, is in [docs/DESIGN.md](docs/DESIGN.md).
+How Caravan works inside, and how it differs from the Perl tools it follows, is in [docs/DESIGN.md](https://github.com/miyagawa/caravan/blob/master/docs/DESIGN.md).
 
 ## Features
 
@@ -715,9 +715,9 @@ cargo build --release
 cp target/release/caravan ~/.local/bin/
 ```
 
-[tests/README.md](tests/README.md) explains the integration suites: Caravan's own, and the suites of cpanm, Carton, Carmel, and cpm, ported to run against Caravan or the original tool. Run them with `tests/bin/prove` after `cargo build --release`. [docs/DESIGN.md](docs/DESIGN.md) describes the code's layout and each part of Perl's toolchain that Caravan reimplements in Rust.
+[tests/README.md](https://github.com/miyagawa/caravan/blob/master/tests/README.md) explains the integration suites: Caravan's own, and the suites of cpanm, Carton, Carmel, and cpm, ported to run against Caravan or the original tool. Run them with `tests/bin/prove` after `cargo build --release`. [docs/DESIGN.md](https://github.com/miyagawa/caravan/blob/master/docs/DESIGN.md) describes the code's layout and each part of Perl's toolchain that Caravan reimplements in Rust.
 
-[CHANGELOG.md](CHANGELOG.md) lists the changes in each release. Add a line under "Unreleased" for a change users will notice.
+[CHANGELOG.md](https://github.com/miyagawa/caravan/blob/master/CHANGELOG.md) lists the changes in each release. Add a line under "Unreleased" for a change users will notice.
 
 ## FAQ
 
@@ -727,7 +727,7 @@ Perl projects that travel well. A caravan travels as a group and carries everyth
 
 #### What platforms does Caravan support?
 
-macOS and Linux, on x86_64 and arm64. Caravan compiles for Windows, but that port is not finished or tested: `caravan perl install`, `caravan tool install`, and `--sudo` don't work there yet. See [docs/DESIGN.md](docs/DESIGN.md).
+macOS and Linux, on x86_64 and arm64. Caravan compiles for Windows, but that port is not finished or tested: `caravan perl install`, `caravan tool install`, and `--sudo` don't work there yet. See [docs/DESIGN.md](https://github.com/miyagawa/caravan/blob/master/docs/DESIGN.md).
 
 #### Which perls does Caravan work with?
 
@@ -751,4 +751,4 @@ Caravan looks up releases on [MetaCPAN](https://metacpan.org) and [cpanmetadb](h
 
 Copyright (c) 2026 Tatsuhiko Miyagawa.
 
-Licensed under either of the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The test suites adapted from cpanm, Carton, Carmel and cpm keep those distributions' terms, the same as Perl itself: see [tests/LICENSE.md](tests/LICENSE.md).
+Licensed under either of the [MIT License](https://github.com/miyagawa/caravan/blob/master/LICENSE-MIT) or the [Apache License, Version 2.0](https://github.com/miyagawa/caravan/blob/master/LICENSE-APACHE), at your option. The test suites adapted from cpanm, Carton, Carmel and cpm keep those distributions' terms, the same as Perl itself: see [tests/LICENSE.md](https://github.com/miyagawa/caravan/blob/master/tests/LICENSE.md).

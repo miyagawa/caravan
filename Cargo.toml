@@ -9,6 +9,11 @@ license = "MIT OR Apache-2.0"
 authors = ["Tatsuhiko Miyagawa"]
 homepage = "https://caravan.cpanmin.us"
 repository = "https://github.com/miyagawa/caravan"
+readme = "README.md"
+keywords = ["perl", "cpan", "cpanm", "carton", "package-manager"]
+categories = ["command-line-utilities", "development-tools"]
+# what cargo install needs to build caravan; the suites, benchmarks and docs stay in the repository
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 [[bin]]
 name = "caravan"
