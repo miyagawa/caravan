@@ -31,7 +31,7 @@ subtest 'no build: the index fields and the installed state' => sub {
     like $out, qr{\ABead::Test::LibInfo 1\.0\nrelease:    BEADTEST/Bead-Test-LibInfo-1\.0\.tar\.gz \(\S+\), released 2010-01-01\ninstalled:  no \(in \S+/extlib\)\n}, "the release, its date from MetaCPAN, and that it isn't installed" or diag $out;
     like $out, qr{^build:      none of Bead-Test-LibInfo-1\.0 in \S+/builds: the abstract, license and requirements come from a build$}m, "says what a build would add" or diag $out;
     unlike $out, qr/^(license|requires|provides)/m, "and has no metadata";
-    like $out, qr/^note: bead lib install -L \S+extlib Bead::Test::LibInfo installs 1\.0$/m;
+    like $out, qr/^note: bead lib install -L \S+extlib --default-index \Q$mirror\E Bead::Test::LibInfo installs 1\.0$/m, "the install that picks the same release: its destination and index";
     is $app->stderr, "", "nothing on stderr outside a project";
     ok !glob($app->dir->child(".state/cache") . "/dists/*/*/*/*/Bead-Test-LibInfo*"), "no archive is downloaded";
     ok !$app->dir->child("extlib")->exists, "nothing is installed";
@@ -64,7 +64,7 @@ subtest 'with a build, and installed' => sub {
     like $out, qr/^requires: +\S+extlib has\n  Bead::Test::LibDep >= 0\.2 +0\.5\n  Bead::Test::LibMissing >= 1\.0 +1\.0\n  Carp +core [\d._]+\n  also: /m, "what the local::lib has for each requirement" or diag $out;
     like $out, qr/^provides:   2 packages \(--all lists them\)$/m;
     like $out, qr{^build:      \S+/BEADTEST/Bead-Test-LibInfo-1\.0$}m;
-    like $out, qr/^note: 1\.0 is installed: bead lib install -L \S+ Bead::Test::LibInfo has nothing to do$/m;
+    like $out, qr/^note: 1\.0 is installed: bead lib install -L \S+ --default-index \S+ Bead::Test::LibInfo has nothing to do$/m;
 
     # another local::lib has none of it
     $app->run_ok("lib", "info", "-L", "other", "--json", @cpan, "Bead::Test::LibInfo");
@@ -93,16 +93,18 @@ subtest 'versions, ranges and the cooldown' => sub {
     $web->release('Bead-Test-LibInfo', '2.0', undated => 1);
     $app->run_ok("lib", "info", "-L", "extlib", @cpan, "Bead::Test::LibInfo");
     like $app->stdout, qr{\ABead::Test::LibInfo 2\.0\nrelease:    BEADTEST/Bead-Test-LibInfo-2\.0\.tar\.gz \(\S+\)\ninstalled:  1\.0 in }, "the latest release; no date when MetaCPAN has none" or diag $app->stdout;
-    like $app->stdout, qr/^note: bead lib install -L \S+ Bead::Test::LibInfo upgrades 1\.0 to 2\.0$/m;
+    like $app->stdout, qr/^note: bead lib install -L \S+ --default-index \S+ Bead::Test::LibInfo upgrades 1\.0 to 2\.0$/m;
 
     $app->run_ok("lib", "info", "-L", "extlib", @cpan, 'Bead::Test::LibInfo@1.0');
     like $app->stdout, qr{^release:    BEADTEST/Bead-Test-LibInfo-1\.0\.tar\.gz \(\S+\), released 2010-01-01; latest 2\.0$}m, "Foo\@1.0: that release, and what's latest" or diag $app->stdout, $app->stderr;
 
     $app->run_ok("lib", "info", "-L", "extlib", @cpan, 'Bead::Test::LibInfo>=0.5,<2');
     like $app->stdout, qr{^release:    BEADTEST/Bead-Test-LibInfo-1\.0\.tar\.gz }m, "a range: the newest release in it" or diag $app->stdout, $app->stderr;
+    like $app->stdout, qr/^note: 1\.0 is installed: bead lib install -L \S+ --default-index \S+ 'Bead::Test::LibInfo>=0\.5,<2' has nothing to do$/m, "a range is quoted for the shell" or diag $app->stdout;
 
     $app->run_ok("lib", "info", "-L", "extlib", "--cooldown", "1d", @cpan, "Bead::Test::LibInfo");
     like $app->stdout, qr{^release:    BEADTEST/Bead-Test-LibInfo-1\.0\.tar\.gz \(\S+\), released 2010-01-01; latest 2\.0, held back by the cooldown \(its upload date isn't known yet; cooldown 1d\)$}m, "the cooldown passes the undated release over, and says so" or diag $app->stdout, $app->stderr;
+    like $app->stdout, qr/^note: 1\.0 is installed: bead lib install -L \S+ --default-index \S+ --cooldown 1d Bead::Test::LibInfo has nothing to do$/m, "the install keeps the cooldown" or diag $app->stdout;
     $app->run_ok("lib", "info", "--json", "-L", "extlib", "--cooldown", "1d", @cpan, "Bead::Test::LibInfo");
     is_deeply $json->($app)->{latest}, { version => "2.0", pathname => "B/BE/BEADTEST/Bead-Test-LibInfo-2.0.tar.gz", held_back_by => "the cooldown (its upload date isn't known yet; cooldown 1d)" };
 
@@ -121,6 +123,10 @@ subtest '--dev' => sub {
     $api->spew(JSON::PP->new->encode({ download_url => "https://cpan.metacpan.org/authors/id/B/BE/BEADTEST/Bead-Test-LibInfo-2.1-TRIAL.tar.gz", version => "2.1", distribution => "Bead-Test-LibInfo", date => "2010-06-01T00:00:00" }));
     $app->run_ok("lib", "info", "-L", "extlib", "--dev", @cpan, "Bead::Test::LibInfo");
     like $app->stdout, qr{\ABead::Test::LibInfo 2\.1\nrelease:    BEADTEST/Bead-Test-LibInfo-2\.1-TRIAL\.tar\.gz }, "--dev: MetaCPAN's newest, a developer release" or diag $app->stdout, $app->stderr;
+    like $app->stdout, qr/^note: bead lib install -L \S+ --default-index \S+ --dev Bead::Test::LibInfo upgrades 1\.0 to 2\.1$/m, "and the install keeps --dev" or diag $app->stdout;
+    # a range only the developer release is in
+    $app->run_ok("lib", "info", "-L", "extlib", "--dev", @cpan, 'Bead::Test::LibInfo>2.0');
+    like $app->stdout, qr{\ABead::Test::LibInfo 2\.1\nrelease:    BEADTEST/Bead-Test-LibInfo-2\.1-TRIAL\.tar\.gz }, "--dev finds a release no stable one matches" or diag $app->stdout, $app->stderr;
     $app->run_ok("lib", "info", "-L", "extlib", @cpan, "Bead::Test::LibInfo");
     like $app->stdout, qr/\ABead::Test::LibInfo 2\.0\n/, "not without --dev";
     $api->remove;
@@ -155,7 +161,17 @@ subtest '--offline' => sub {
     # an index that was never fetched: nothing is cached, and nothing is asked
     $app->run("lib", "info", "--offline", "--default-index", "http://127.0.0.1:9/pan", "Bead::Test::LibInfo");
     is $app->exit_code, 1, "no cached index: exit 1";
-    like $app->stderr, qr{^error: No copy of the index http://127\.0\.0\.1:9/pan is cached yet: run `bead lib info Bead::Test::LibInfo` once without --offline$}m or diag $app->stderr;
+    like $app->stderr, qr{^error: No copy of the index http://127\.0\.0\.1:9/pan is cached yet: run `bead lib info --default-index http://127\.0\.0\.1:9/pan Bead::Test::LibInfo` once to fetch it$}m, "the command to run keeps the index" or diag $app->stderr;
+    $app->run("lib", "info", "--offline", "--default-index", 'http://me:secret@127.0.0.1:9/pan', "Bead::Test::LibInfo");
+    unlike $app->stderr, qr/secret/, "credentials aren't printed";
+    like $app->stderr, qr/is cached yet: run it once without --offline$/m or diag $app->stderr;
+
+    # no perl is downloaded to answer
+    for my $off ([], ["--offline"]) {
+        $app->run("lib", "info", @$off, "--perl", "5.98.9", @cpan, "Bead::Test::LibInfo");
+        is $app->exit_code, 1, "@$off --perl with a version that isn't installed: exit 1";
+        like $app->stderr, qr/perl 5\.98\.9 isn't installed and this command installs no perl: run `bead perl install 5\.98\.9`/ or diag $app->stderr;
+    }
     $app->run("lib", "info", "--offline", "--dev", @cpan, "Bead::Test::LibInfo");
     is $app->exit_code, 2, "--offline and --dev don't go together";
 };
@@ -180,10 +196,14 @@ subtest 'a private index' => sub {
 
 subtest 'inside a project with indexes of its own' => sub {
     my $proj = cli(clean => 1);
-    $proj->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::LibDep';\n");
+    # the cpanfile is read as text, never run
+    $proj->write_cpanfile("open my \$f, '>', 'ran' or die; mirror '$mirror';\nmirror '$mirror';\nrequires 'Bead::Test::LibDep';\n");
     $proj->run_ok("lib", "info", "-L", "extlib", @cpan, "Bead::Test::LibDep");
+    ok !$proj->dir->child('ran')->exists, "the project's cpanfile isn't run";
     like $proj->stderr, qr/\Anote: this project's indexes don't apply to bead lib: Bead::Test::LibDep is looked up on public CPAN\. --default-index URL keeps names off public services; bead info Bead::Test::LibDep shows the project's pin\.\n\z/, "a note on stderr" or diag $proj->stderr;
     like $proj->stdout, qr/\ABead::Test::LibDep 0\.5\n/, "and the answer on stdout";
+    $proj->run_ok("lib", "info", "--offline", "-L", "extlib", @cpan, "Bead::Test::LibDep");
+    is $proj->stderr, "", "no note under --offline, which asks no server";
 
     # a default index that replaces public CPAN keeps names private: no note
     my $dark = Bead::Test::Web->new;

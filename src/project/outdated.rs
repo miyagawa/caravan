@@ -7,6 +7,12 @@ impl App {
     /// requirement on one of the dist's packages (the cpanfile's, or another dist's) that its
     /// version there doesn't meet, or the cooldown
     pub(super) fn outdated_rows(&self, snapshot: &Snapshot) -> Result<Vec<Outdated>> {
+        self.outdated_rows_of(snapshot, None)
+    }
+
+    /// `outdated_rows` for the dist named `only` (its Dist-1.0) alone: nothing is asked about
+    /// the others, whose requirements still say what holds it back
+    pub(super) fn outdated_rows_of(&self, snapshot: &Snapshot, only: Option<&str>) -> Result<Vec<Outdated>> {
         // mirror-only: the cooldown's dates only for a public CPAN mirror's releases
         let _ = self.sources();
         let lookups = self.lookups();
@@ -18,7 +24,7 @@ impl App {
         // each dist's latest from the index that owns its main package, and that
         // index, whether it's public CPAN's (dated by MetaCPAN)
         let mut owners = vec![];
-        for d in snapshot.dists.iter().filter(|d| !d.pathname.is_empty()) {
+        for d in snapshot.dists.iter().filter(|d| !d.pathname.is_empty() && only.is_none_or(|n| d.name == n)) {
             let Some(pkg) = self.owner_package(d) else { continue };
             let Some(o) = lookups.latest_checked(&pkg).map_err(|e| anyhow!("Can't look {pkg} up: {e}\n"))? else { continue };
             let Ok(index) = lookups.index(&o.url) else { continue };
@@ -137,6 +143,11 @@ impl App {
     /// stable release (`rows`'s, or the pinned one). Informational: the cooldown doesn't
     /// keep one out, but one within it says so, as `rows` do.
     pub(super) fn dev_rows(&self, snapshot: &Snapshot, rows: &[Outdated]) -> Vec<DevRow> {
+        self.dev_rows_of(snapshot, rows, None)
+    }
+
+    /// `dev_rows` for the dist named `only` alone
+    pub(super) fn dev_rows_of(&self, snapshot: &Snapshot, rows: &[Outdated], only: Option<&str>) -> Vec<DevRow> {
         // the main CLI: not a dist pinned to an index or owned by one other than public CPAN,
         // whose releases are that index's alone
         let public = |d: &SnapshotDist| {
@@ -144,7 +155,7 @@ impl App {
             let Some(pkg) = self.owner_package(d) else { return true };
             set.pin(&pkg).is_none() && self.lookups().latest_checked(&pkg).is_ok_and(|o| o.is_none_or(|o| o.public))
         };
-        let dists: Vec<&SnapshotDist> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty() && public(d)).collect();
+        let dists: Vec<&SnapshotDist> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty() && only.is_none_or(|n| d.name == n) && public(d)).collect();
         let names: Vec<String> = dists.iter().map(|d| d.info().dist).collect();
         if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
             eprintln!("! --dev can't check for developer releases: {} (they're on MetaCPAN)", crate::sources::current().why());

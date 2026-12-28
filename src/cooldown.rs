@@ -166,6 +166,18 @@ impl Policy {
         human(self.secs)
     }
 
+    /// The options that set this policy on another command line: nothing when it's off
+    pub fn flags(&self) -> Vec<String> {
+        if !self.active() {
+            return vec![];
+        }
+        let mut out = vec!["--cooldown".to_string(), self.human()];
+        if !self.exempt.is_empty() {
+            out.extend(["--cooldown-exempt".to_string(), self.exempt.join(",")]);
+        }
+        out
+    }
+
     pub fn active(&self) -> bool {
         self.secs > 0
     }

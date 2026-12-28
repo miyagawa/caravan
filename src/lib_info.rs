@@ -41,12 +41,14 @@ fn target(arg: &str) -> Result<(String, Option<String>), String> {
 }
 
 /// Inside a project whose bead.toml or cpanfile sets indexes: say they don't apply here, so
-/// a private module's name isn't sent to public CPAN unnoticed
-fn project_indexes_note(module: &str, perl: &crate::perl::Perl) {
+/// a private module's name isn't sent to public CPAN unnoticed. The cpanfile is read as
+/// text for its `mirror` lines, never run: `bead lib` runs no code of the project's.
+fn project_indexes_note(module: &str) {
     let Some(root) = crate::find_project() else { return };
     let toml = crate::bead_toml::load(&root).ok().flatten();
-    let cpanfile = crate::cpanfile::CpanFile::load(&root.join("cpanfile"), Some(&perl.path)).ok();
-    if crate::indexes::project_sets(cpanfile.as_ref(), toml.as_ref()) {
+    let mirror_line = |l: &str| l.trim_start().strip_prefix("mirror").is_some_and(|rest| rest.starts_with([' ', '\t', '(', '\'', '"']));
+    let in_cpanfile = std::fs::read_to_string(root.join("cpanfile")).is_ok_and(|text| text.lines().any(mirror_line));
+    if in_cpanfile || crate::indexes::project_sets(toml.as_ref()) {
         eprintln!("note: this project's indexes don't apply to bead lib: {module} is looked up on public CPAN. --default-index URL keeps names off public services; bead info {module} shows the project's pin.");
     }
 }
@@ -74,8 +76,8 @@ pub(crate) fn run(a: Args) -> ExitCode {
     };
     let set = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
     let replaces_cpan = set.as_ref().is_some_and(|s| s.replaces_cpan());
-    if !replaces_cpan {
-        project_indexes_note(&module, &perl);
+    if !replaces_cpan && !a.offline {
+        project_indexes_note(&module);
     }
     if a.dev && replaces_cpan && !a.offline {
         eprintln!("! --dev has no effect with --default-index: developer releases are looked up on MetaCPAN, which the default index replaces");
@@ -93,6 +95,36 @@ pub(crate) fn run(a: Args) -> ExitCode {
         None if crate::indexes::public_cpan(url) => "CPAN".to_string(),
         None => crate::log::redact_uri(url.trim_end_matches('/')),
     };
+    // another bead lib command with this one's perl, destination, indexes and cooldown, so
+    // it picks the same release and asks the same servers; None when an index URL carries
+    // credentials, which aren't printed
+    let command = |sub: &str, more: &[&str]| -> Option<String> {
+        let mut words: Vec<String> = vec!["bead".into(), "lib".into(), sub.into()];
+        match &a.dest {
+            Dest::Site => {}
+            Dest::Local(d) => words.extend(["-l".to_string(), d.display().to_string()]),
+            Dest::Contained(d) => words.extend(["-L".to_string(), d.display().to_string()]),
+        }
+        if let Some(p) = &a.perl {
+            words.extend(["--perl".to_string(), p.clone()]);
+        }
+        if let Some(s) = &set {
+            // a default index that was set, whether or not it's a mirror of public CPAN
+            let default = Some(s.default_url().to_string()).filter(|u| u.trim_end_matches('/') != crate::indexes::CPAN.trim_end_matches('/'));
+            let listed: Vec<String> = s.searched().map(|i| i.url.clone()).filter(|u| Some(u) != default.as_ref()).collect();
+            if listed.iter().chain(default.iter()).any(|u| crate::log::redact_uri(u) != *u) {
+                return None;
+            }
+            words.extend(listed.into_iter().flat_map(|u| ["-i".to_string(), u]));
+            words.extend(default.into_iter().flat_map(|u| ["--default-index".to_string(), u]));
+        }
+        if !a.offline {
+            words.extend(cooldown().flags());
+        }
+        words.extend(more.iter().map(|m| m.to_string()));
+        words.push(a.target.clone());
+        Some(words.iter().map(|w| crate::runner::shell_quote(w)).collect::<Vec<_>>().join(" "))
+    };
     if a.offline {
         // the copies bead has, or nothing: an index with no copy can't say what it lists
         let urls: Vec<String> = match &set {
@@ -101,13 +133,35 @@ pub(crate) fn run(a: Args) -> ExitCode {
         };
         for url in urls {
             if picker.index(url.trim_end_matches('/')).is_err() {
-                return fail(format!("No copy of the index {} is cached yet: run `bead lib info {module}` once without --offline", shown(&url)));
+                let how = command("info", &[]).map_or_else(|| "run it once without --offline".to_string(), |c| format!("run `{c}` once to fetch it"));
+                return fail(format!("No copy of the index {} is cached yet: {how}", shown(&url)));
             }
         }
     }
     let owner = match picker.latest_checked(&module) {
         Ok(o) => o,
         Err(e) => return fail(e),
+    };
+    // public CPAN's: MetaCPAN dates it and knows its developer releases. Not a module an
+    // index other than public CPAN owns or is pinned to: its name stays there
+    let private = owner.as_ref().is_some_and(|o| o.pinned || !o.public) || set.as_ref().is_some_and(|s| s.pin(&module).is_some());
+    let public = !private && !replaces_cpan && crate::sources::allowed(crate::sources::Service::ReleaseData);
+    let v = |s: Option<&str>| Version::parse(s.filter(|s| !s.is_empty() && *s != "undef").unwrap_or("0")).unwrap_or_else(Version::zero);
+    // --dev: MetaCPAN's newest release in the range, developer releases included, when
+    // it's newer than `than` and the cooldown lets it through
+    let dev_release = |than: Option<&Found>| -> Option<Found> {
+        if !(a.dev && public && !a.offline) {
+            return None;
+        }
+        let range = version.as_deref().filter(|v| !v.is_empty() && *v != "0");
+        let d = crate::index::search_metacpan(&http, &module, range, true).ok().flatten()?;
+        if than.is_some_and(|t| v(d.version.as_deref()) <= v(t.version.as_deref())) {
+            return None;
+        }
+        // the cooldown holds a developer release back as it does any other
+        let exact = version.as_deref().is_some_and(|r| r.trim_start().starts_with("=="));
+        let cooled = !exact && cooldown().applies(&module, Some(&crate::cooldown::dist_name(&d.distfile))) && !crate::cooldown::release_date(&http, &crate::cache_dir(), &crate::dist::expand_pause_path(&d.distfile), true).is_some_and(|t| !cooldown().too_new(t));
+        (!cooled).then_some(d)
     };
     let fits = |f: &Found, v: &str| crate::requirements::Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")));
     let asked = version.as_deref().map(|v| format!(" {}", crate::resolve::show_req(v))).unwrap_or_default();
@@ -121,31 +175,20 @@ pub(crate) fn run(a: Args) -> ExitCode {
         }
     } else {
         let mut said = vec![];
-        match picker.newest(&module, version.as_deref(), &mut |m| said.push(m.to_string())) {
+        let picked = picker.newest(&module, version.as_deref(), &mut |m| said.push(m.to_string()));
+        // no stable release fits: a developer release may
+        let picked = match picked {
+            Err(Unfit::NotFound | Unfit::Cooldown) => dev_release(None).ok_or(picked.unwrap_err()),
+            p => p,
+        };
+        match picked {
             Ok(f) => f,
             Err(Unfit::NotFound) => return fail(format!("{module}{asked} isn't on {}", index_names(&set, &picker, &shown))),
             Err(Unfit::Cooldown) => return fail(format!("{}\nNo release of {module}{asked} is outside the cooldown ({}); --cooldown 0 turns it off", said.join("\n"), cooldown().human())),
             Err(Unfit::Unreachable(e)) => return fail(e),
         }
     };
-    // public CPAN's: MetaCPAN dates it and knows its developer releases
-    let private = owner.as_ref().is_some_and(|o| o.pinned || !o.public);
-    let public = !private && !replaces_cpan && crate::sources::allowed(crate::sources::Service::ReleaseData);
-    let v = |s: Option<&str>| Version::parse(s.filter(|s| !s.is_empty() && *s != "undef").unwrap_or("0")).unwrap_or_else(Version::zero);
-    let mut found = found;
-    if a.dev && public && !a.offline {
-        let range = version.as_deref().filter(|v| !v.is_empty() && *v != "0");
-        if let Ok(Some(d)) = crate::index::search_metacpan(&http, &module, range, true)
-            && v(d.version.as_deref()) > v(found.version.as_deref())
-        {
-            // the cooldown holds a developer release back as it does any other
-            let exact = version.as_deref().is_some_and(|r| r.trim_start().starts_with("=="));
-            let cooled = !exact && cooldown().applies(&module, Some(&crate::cooldown::dist_name(&d.distfile))) && !crate::cooldown::release_date(&http, &crate::cache_dir(), &crate::dist::expand_pause_path(&d.distfile), true).is_some_and(|t| !cooldown().too_new(t));
-            if !cooled {
-                found = d;
-            }
-        }
-    }
+    let found = dev_release(Some(&found)).unwrap_or(found);
     let di = crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&found.distfile));
     let mut info = Info { kind: Kind::Lib, module: module.clone(), ..Default::default() };
     info.version = found.version.clone().filter(|v| !v.is_empty() && v != "undef");
@@ -247,12 +290,8 @@ pub(crate) fn run(a: Args) -> ExitCode {
         }
     }
     // what an install would do
-    let flags = match &a.dest {
-        Dest::Site => String::new(),
-        Dest::Local(d) => format!("-l {} ", d.display()),
-        Dest::Contained(d) => format!("-L {} ", d.display()),
-    };
-    let cmd = format!("bead lib install {flags}{}", a.target);
+    let dev: &[&str] = if a.dev { &["--dev"] } else { &[] };
+    let cmd = command("install", dev).unwrap_or_else(|| "bead lib install with these options".to_string());
     let new = info.version.clone().unwrap_or_else(|| di.version.clone());
     info.notes.push(match at.as_ref().map(|i| (i.version.clone(), i.from_perl_lib)) {
         None => format!("{cmd} installs {new}"),

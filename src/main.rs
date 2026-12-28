@@ -1539,7 +1539,9 @@ fn real_main() -> ExitCode {
             }
             project::run_from_main_cli(c, a)
         }),
-        Command::Info { module, all, outdated, dev, path, json, .. } => in_project("info", true, |c| {
+        Command::Info { module, all, outdated, dev, path, json, .. } => {
+            perls::READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+            in_project("info", true, |c| {
             let mut a = vec!["info".to_string()];
             for (on, flag) in [(all, "--all"), (outdated, "--outdated"), (dev, "--dev"), (path, "--path"), (json, "--json")] {
                 if on {
@@ -1548,7 +1550,8 @@ fn real_main() -> ExitCode {
             }
             a.push(module);
             project::run_from_main_cli(c, a)
-        }),
+            })
+        }
         Command::Look { module, .. } => in_project("look", true, |c| project::run_from_main_cli(c, vec!["look".into(), module])),
         Command::Add { args } if wants_help(&args) => help::print_for(&["add"], &args),
         Command::Remove { args } if wants_help(&args) => help::print_for(&["remove"], &args),

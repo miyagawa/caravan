@@ -968,8 +968,11 @@ snapshot records.
 provides. --path prints only the build directory, for scripts. --json prints
 one object with every field; a field that doesn't apply is null.
 
-It exits 1 when the module isn't in the project. For a release the project
-doesn't have, or any module outside a project: bead lib info.";
+It installs no perl: when the project's perl isn't installed, it says so.
+
+It exits 1 when the module isn't in the project, or is in the cpanfile but not
+in cpanfile.snapshot yet (run bead install). For a release the project doesn't
+have, or any module outside a project: bead lib info.";
 
 pub(crate) const INFO_EXAMPLES: &str = "Examples:
   bead info Plack                     What the project has for Plack
@@ -997,11 +1000,13 @@ when the index's latest release is held back by the cooldown. With
 public service. --offline reads the cached copy of the index and asks no
 server: no release date, no cooldown, and only the index's latest release.
 
-Like the rest of bead lib, it ignores a project's cpanfile and bead.toml. In a
-project that sets indexes it says so first: use --default-index to keep names
-private, or bead info for the project's pin.
+Like the rest of bead lib, it ignores a project's cpanfile and bead.toml, and
+runs no code of the project's. In a project that sets indexes it says so first
+(not under --offline): use --default-index to keep names private, or bead info
+for the project's pin.
 
-It exits 1 when no index has the module.";
+It installs no perl: --perl takes one that's installed. It exits 1 when no
+index has the module.";
 
 pub(crate) const LIB_INFO_EXAMPLES: &str = "Examples:
   bead lib info Moo                    The latest release, and what the perl on PATH has

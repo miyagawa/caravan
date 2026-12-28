@@ -65,6 +65,8 @@ pub(crate) struct Req {
     pub relationship: String,
     pub requirement: String,
     pub have: Option<Have>,
+    /// the optional feature that asks for it; None: the release itself
+    pub feature: Option<String>,
 }
 
 /// Who requires the module in the project
@@ -75,6 +77,8 @@ pub(crate) struct By {
     pub phase: Option<String>,
     pub relationship: String,
     pub requirement: String,
+    /// a cpanfile feature's requirement: its name, and whether the project installs it
+    pub feature: Option<(String, bool)>,
 }
 
 pub(crate) struct Provided {
@@ -159,6 +163,8 @@ pub(crate) struct Info {
     // what only the text says
     /// `--outdated` was given: the answer is fresh, and a note needn't point to it
     pub checked: bool,
+    /// with `--outdated`: why no index could say whether there's a newer release
+    pub not_checked: Option<String>,
     /// the pinned version, which `latest` is newer than or not
     pub pinned_version: Option<String>,
     /// where the lib's "has" column looks: `perl 5.34.1`, or the local::lib
@@ -215,10 +221,18 @@ pub(crate) fn requirements(meta: &crate::meta::Meta, info: &mut Info, have: &mut
                 }
                 continue;
             }
-            info.requires.push(Req { module: module.clone(), phase: Some(phase.clone()), relationship: rel.clone(), requirement: req.clone(), have: have(module) });
+            info.requires.push(Req { module: module.clone(), phase: Some(phase.clone()), relationship: rel.clone(), requirement: req.clone(), have: have(module), feature: None });
         }
     }
-    info.requires.sort_by_key(|r| (phase_order(r.phase.as_deref()), rel_order(&r.relationship)));
+    // the optional features' own, which an install takes only when asked
+    for f in &meta.features {
+        for ((phase, rel), map) in &f.prereqs.map {
+            for (module, req) in map.iter().filter(|(m, _)| *m != "perl") {
+                info.requires.push(Req { module: module.clone(), phase: Some(phase.clone()), relationship: rel.clone(), requirement: req.clone(), have: have(module), feature: Some(f.name.clone()) });
+            }
+        }
+    }
+    info.requires.sort_by_key(|r| (r.feature.is_some(), phase_order(r.phase.as_deref()), rel_order(&r.relationship)));
 }
 
 fn phase_order(p: Option<&str>) -> usize {
@@ -336,6 +350,7 @@ impl Info {
             line(format!("{}{cpanfile}", field("pinned", &from)));
             match (&self.outdated, &self.latest, self.checked) {
                 (Some(o), _, _) => line(field("newer", &format!("{}  {}", o.version, o.hint))),
+                (None, _, true) if self.not_checked.is_some() => line(field("newer", &format!("not checked: {}", self.not_checked.as_deref().unwrap_or_default()))),
                 (None, _, true) => line(field("newer", &format!("none: {} is the latest release", self.pinned_version.as_deref().unwrap_or("the pin")))),
                 (None, Some(l), false) if self.newer(&l.version) => line(field("latest", &format!("{} (in bead's index copy; --outdated checks the index)", l.version))),
                 _ => {}
@@ -360,7 +375,7 @@ impl Info {
         }
         // the requirements: runtime's, each with what's in use; the rest as counts, or
         // under their own headings with --all
-        let group = |phase: Option<&str>, rel: &str| -> Vec<&Req> { self.requires.iter().filter(|r| r.phase.as_deref() == phase && r.relationship == rel).collect() };
+        let group = |phase: Option<&str>, rel: &str| -> Vec<&Req> { self.requires.iter().filter(|r| r.feature.is_none() && r.phase.as_deref() == phase && r.relationship == rel).collect() };
         let rows = |reqs: &[&Req], indent: usize, w: usize| -> Vec<String> { reqs.iter().map(|r| format!("{:indent$}{:<w$}  {}", "", format!("{}{}", r.module, req_shown(&r.requirement)), self.have_shown(r.have.as_ref()))).collect() };
         let width = |reqs: &[&Req]| reqs.iter().map(|r| r.module.len() + req_shown(&r.requirement).len()).max().unwrap_or(0);
         if self.metadata_from.as_deref() == Some("cpanfile.snapshot") {
@@ -375,10 +390,16 @@ impl Info {
             let mut others: Vec<(String, Vec<&Req>)> = vec![];
             for r in &self.requires {
                 let (Some(phase), rel) = (r.phase.as_deref(), r.relationship.as_str()) else { continue };
-                if phase == "runtime" && rel == "requires" {
+                if r.feature.is_none() && phase == "runtime" && rel == "requires" {
                     continue;
                 }
-                let label = if rel == "requires" { phase.to_string() } else { format!("{phase} {rel}") };
+                let label = match (&r.feature, rel) {
+                    (None, "requires") => phase.to_string(),
+                    (None, _) => format!("{phase} {rel}"),
+                    (Some(f), "requires") if phase == "runtime" => format!("feature {f}"),
+                    (Some(f), "requires") => format!("feature {f}, {phase}"),
+                    (Some(f), _) => format!("feature {f}, {phase} {rel}"),
+                };
                 match others.iter_mut().find(|(l, _)| *l == label) {
                     Some((_, v)) => v.push(r),
                     None => others.push((label, vec![r])),
@@ -387,7 +408,9 @@ impl Info {
             if runtime.is_empty() && others.is_empty() {
                 line(field("requires", "nothing"));
             } else {
-                let w = width(&self.requires.iter().filter(|r| all || (r.phase.as_deref() == Some("runtime") && r.relationship == "requires")).collect::<Vec<_>>());
+                // one column for what's in use, past the widest row at its own indent
+                let nested: Vec<&Req> = if all { others.iter().flat_map(|(_, v)| v.iter().copied()).collect() } else { vec![] };
+                let w = width(&runtime).max(if nested.is_empty() { 0 } else { width(&nested) + 2 });
                 let head = if self.lib() && !runtime.is_empty() { format!("{:<w$}  {} has", "requires:", self.have_where, w = w + 2) } else { "requires:".to_string() };
                 line(if runtime.is_empty() && !all { field("requires", "nothing at run time") } else { head });
                 rows(&runtime, 2, w).into_iter().for_each(&mut line);
@@ -424,7 +447,12 @@ impl Info {
                         (Some(p), rel) => format!(" [{p} {rel}]"),
                         (None, rel) => format!(" [{rel}]"),
                     };
-                    let what = format!("{}{}{mark}", b.module, req_shown(&b.requirement));
+                    let feature = match &b.feature {
+                        Some((f, true)) => format!(" (feature {f})"),
+                        Some((f, false)) => format!(" (feature {f}, not selected)"),
+                        None => String::new(),
+                    };
+                    let what = format!("{}{}{mark}{feature}", b.module, req_shown(&b.requirement));
                     match who.iter_mut().find(|(n, _)| *n == name) {
                         Some((_, v)) => v.push(what),
                         None => who.push((name, vec![what])),
@@ -499,7 +527,7 @@ impl Info {
             "metadata_from": self.metadata_from,
             "dynamic_config": self.dynamic_config,
             "perl": self.perl,
-            "requires": self.requires.iter().map(|r| json!({"module": r.module, "phase": r.phase, "relationship": r.relationship, "requirement": if matches!(r.requirement.trim(), "" | "0") { "0".to_string() } else { crate::resolve::show_req(&r.requirement) }, "have": have(&r.have)})).collect::<Vec<_>>(),
+            "requires": self.requires.iter().map(|r| json!({"module": r.module, "phase": r.phase, "relationship": r.relationship, "requirement": if matches!(r.requirement.trim(), "" | "0") { "0".to_string() } else { crate::resolve::show_req(&r.requirement) }, "have": have(&r.have), "feature": r.feature})).collect::<Vec<_>>(),
             "required_by": self.required_by.as_ref().map(|by| by.iter().map(|b| json!({
                 "by": if b.dist.is_some() { "dist" } else { "cpanfile" },
                 "dist": b.dist.as_ref().map(|(d, v)| if v.is_empty() { d.clone() } else { format!("{d}-{v}") }),
@@ -507,6 +535,8 @@ impl Info {
                 "module": b.module,
                 "phase": b.phase,
                 "relationship": b.relationship,
+                "feature": b.feature.as_ref().map(|(f, _)| f),
+                "feature_selected": b.feature.as_ref().map(|(_, on)| on),
                 "requirement": if matches!(b.requirement.trim(), "" | "0") { "0".to_string() } else { crate::resolve::show_req(&b.requirement) },
             })).collect::<Vec<_>>()),
             "provides": self.provides.iter().map(|p| json!({"module": p.module, "version": p.version, "file": p.file})).collect::<Vec<_>>(),
@@ -573,15 +603,17 @@ mod tests {
         i.requirement = Some("1.0048".into());
         i.metadata_from = Some("MYMETA.json".into());
         i.requires = vec![
-            Req { module: "URI".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "1.59".into(), have: Some(Have { version: Some("5.40".into()), dist: Some("URI-5.40".into()), core: false }) },
-            Req { module: "parent".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "0".into(), have: Some(Have { version: Some("0.244".into()), dist: None, core: true }) },
-            Req { module: "Nope".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "0".into(), have: None },
-            Req { module: "Test::More".into(), phase: Some("test".into()), relationship: "requires".into(), requirement: "0.88".into(), have: None },
+            Req { module: "URI".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "1.59".into(), have: Some(Have { version: Some("5.40".into()), dist: Some("URI-5.40".into()), core: false }), feature: None },
+            Req { module: "parent".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "0".into(), have: Some(Have { version: Some("0.244".into()), dist: None, core: true }), feature: None },
+            Req { module: "Nope".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "0".into(), have: None, feature: None },
+            Req { module: "Test::More".into(), phase: Some("test".into()), relationship: "requires".into(), requirement: "0.88".into(), have: None, feature: None },
+            Req { module: "DBD::Pg".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "3".into(), have: None, feature: Some("pg".into()) },
         ];
         i.required_by = Some(vec![
-            By { dist: None, module: "Plack".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "1.0048".into() },
-            By { dist: None, module: "Plack::Request".into(), phase: Some("test".into()), relationship: "requires".into(), requirement: "0".into() },
-            By { dist: Some(("Starman".into(), "0.4019".into())), module: "Plack".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "0.9971".into() },
+            By { dist: None, module: "Plack".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "1.0048".into(), feature: None },
+            By { dist: None, module: "Plack::Request".into(), phase: Some("test".into()), relationship: "requires".into(), requirement: "0".into(), feature: None },
+            By { dist: None, module: "Plack".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "1.1".into(), feature: Some(("web".into(), false)) },
+            By { dist: Some(("Starman".into(), "0.4019".into())), module: "Plack".into(), phase: Some("runtime".into()), relationship: "requires".into(), requirement: "0.9971".into(), feature: None },
         ]);
         i.provides = vec![Provided { module: "Plack".into(), version: Some("1.0057".into()), file: Some("lib/Plack.pm".into()) }, Provided { module: "Plack::Request".into(), version: None, file: Some("lib/Plack/Request.pm".into()) }];
         i.latest = Some(Latest { version: "1.0058".into(), pathname: "M/MI/MIYAGAWA/Plack-1.0058.tar.gz".into(), held_back_by: None });
@@ -592,11 +624,11 @@ mod tests {
     fn project_text() {
         let t = sample().text(false);
         assert!(t.starts_with("Plack::Request (no version) in Plack-1.0057\npinned:     MIYAGAWA/Plack-1.0057.tar.gz (CPAN)   cpanfile: >= 1.0048\nlatest:     1.0058 (in bead's index copy; --outdated checks the index)\n"), "{t}");
-        assert!(t.contains("requires:\n  URI >= 1.59  5.40\n  parent       core\n  Nope         not pinned\n  also: test 1 (--all lists them)\n"), "{t}");
-        assert!(t.contains("required by:\n  cpanfile         Plack >= 1.0048, Plack::Request [test]\n  Starman 0.4019   Plack >= 0.9971\n"), "{t}");
+        assert!(t.contains("requires:\n  URI >= 1.59  5.40\n  parent       core\n  Nope         not pinned\n  also: test 1, feature pg 1 (--all lists them)\n"), "{t}");
+        assert!(t.contains("required by:\n  cpanfile         Plack >= 1.0048, Plack::Request [test], Plack >= 1.1 (feature web, not selected)\n  Starman 0.4019   Plack >= 0.9971\n"), "{t}");
         assert!(t.contains("provides:   2 packages, Plack::Request in lib/Plack/Request.pm (--all lists them)\n"), "{t}");
         let t = sample().text(true);
-        assert!(t.contains("  test requires:\n    Test::More >= 0.88  not pinned\n"), "{t}");
+        assert!(t.contains("  test requires:\n    Test::More >= 0.88  not pinned\n  feature pg:\n    DBD::Pg >= 3        not pinned\n"), "{t}");
         assert!(t.contains("provides:   2 packages, Plack::Request in lib/Plack/Request.pm\n  Plack 1.0057                 lib/Plack.pm\n  Plack::Request (no version)  lib/Plack/Request.pm\n"), "{t}");
     }
 

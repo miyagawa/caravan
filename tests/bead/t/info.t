@@ -17,6 +17,7 @@ $web->release('Bead-Test-Info', '1.0',
     perl => '5.008',
     packages => { 'Bead::Test::Info::Extra' => '0.1' },
     resources => { homepage => 'https://example.com/info', repository => { type => 'git', url => 'https://example.com/info.git' } },
+    optional_features => { extra => { description => 'Extras', prereqs => { runtime => { requires => { 'Bead::Test::InfoOpt' => '2' } } } } },
 );
 local $ENV{BEAD_TEST_WEB} = $web->dir;
 my $mirror = $web->mirror;
@@ -37,7 +38,7 @@ subtest 'a pinned module' => sub {
     like $out, qr{^homepage:   https://example\.com/info$}m;
     like $out, qr{^repository: https://example\.com/info\.git$}m;
     like $out, qr/^perl:       >= 5\.008$/m;
-    like $out, qr/^requires:\n  Bead::Test::InfoDep >= 0\.2 +0\.5\n  Carp +core\n  also: [^\n]*configure \d[^\n]* \(--all lists them\)$/m, "runtime requirements with the version in use, other phases counted" or diag $out;
+    like $out, qr/^requires:\n  Bead::Test::InfoDep >= 0\.2 +0\.5\n  Carp +core\n  also: [^\n]*configure \d[^\n]*, feature extra 1 \(--all lists them\)$/m, "runtime requirements with the version in use, other phases and features counted" or diag $out;
     like $out, qr/^required by:\n  cpanfile +Bead::Test::Info >= 0\.5$/m, "the cpanfile requires it";
     like $out, qr/^provides:   2 packages \(--all lists them\)$/m;
     like $out, qr{^build:      \S+/builds/\S+/BEADTEST/Bead-Test-Info-1\.0$}m;
@@ -47,6 +48,7 @@ subtest 'a pinned module' => sub {
 
     $app->run_ok("info", "--all", "Bead::Test::Info");
     like $app->stdout, qr/^  configure requires:\n    ExtUtils::MakeMaker\S* +core$/m, "--all lists the other phases" or diag $app->stdout;
+    like $app->stdout, qr/^  feature extra:\n    Bead::Test::InfoOpt >= 2 +not pinned$/m, "and the optional features'";
     like $app->stdout, qr{^provides:   2 packages\n  Bead::Test::Info 1\.0 +lib/Bead/Test/Info\.pm\n  Bead::Test::Info::Extra 0\.1 +lib/Bead/Test/Info/Extra\.pm$}m, "and each package";
 };
 
@@ -84,10 +86,12 @@ subtest '--json' => sub {
     is $j->{metadata_from}, "MYMETA.json";
     is $j->{perl}, ">= 5.008";
     my %req = map { ("$_->{phase} $_->{relationship} $_->{module}" => $_) } @{ $j->{requires} };
-    is_deeply $req{"runtime requires Bead::Test::InfoDep"}, { module => "Bead::Test::InfoDep", phase => "runtime", relationship => "requires", requirement => ">= 0.2", have => { version => "0.5", dist => "Bead-Test-InfoDep-0.5", core => JSON::PP::false } };
+    is_deeply $req{"runtime requires Bead::Test::InfoDep"}, { module => "Bead::Test::InfoDep", phase => "runtime", relationship => "requires", requirement => ">= 0.2", feature => undef, have => { version => "0.5", dist => "Bead-Test-InfoDep-0.5", core => JSON::PP::false } };
+    my ($opt) = grep { $_->{module} eq "Bead::Test::InfoOpt" } @{ $j->{requires} };
+    is_deeply $opt, { module => "Bead::Test::InfoOpt", phase => "runtime", relationship => "requires", requirement => ">= 2", feature => "extra", have => undef }, "an optional feature's requirement, with the feature's name";
     ok $req{"runtime requires Carp"}{have}{core}, "Carp is core's";
     ok $req{"configure requires ExtUtils::MakeMaker"}, "every phase is in the JSON";
-    is_deeply $j->{required_by}, [{ by => "cpanfile", dist => undef, version => undef, module => "Bead::Test::Info", phase => "runtime", relationship => "requires", requirement => ">= 0.5" }];
+    is_deeply $j->{required_by}, [{ by => "cpanfile", dist => undef, version => undef, module => "Bead::Test::Info", phase => "runtime", relationship => "requires", requirement => ">= 0.5", feature => undef, feature_selected => undef }];
     is scalar @{ $j->{provides} }, 2;
     like $j->{build}, qr{^/.*Bead-Test-Info-1\.0$}, "a full path";
     like $j->{sha256}, qr/^[0-9a-f]{64}$/;
@@ -190,7 +194,60 @@ subtest 'sources in the cpanfile, and local/' => sub {
     my $j = JSON::PP->new->decode($src->stdout);
     is $j->{source}{type}, "url";
     is $j->{source}{url}, "file://$tar";
+    $src->run_ok("info", "--outdated", "Bead::Test::InfoDep");
+    like $src->stdout, qr/^newer:      not checked: it comes from the cpanfile's source, not an index$/m, "--outdated doesn't call a source's pin the latest release" or diag $src->stdout;
     is $j->{local}, "local/lib/perl5/Bead/Test/InfoDep.pm";
+};
+
+subtest 'what the snapshot does not pin' => sub {
+    # the artifact repository has a build of Bead::Test::InfoSide (another install's), and
+    # the cpanfile now asks for it, but the snapshot is the one from before
+    $web->release('Bead-Test-InfoSide', '1.0');
+    my $side = cli(clean => 1);
+    $side->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::InfoDep';\n");
+    $side->run_ok("install");
+    my %before = map { ($_ => $side->dir->child($_)->slurp) } "cpanfile.snapshot", "cpanfile.snapshot.sha256";
+    $side->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::InfoDep';\nrequires 'Bead::Test::InfoSide';\n");
+    $side->run_ok("install");
+    $side->dir->child($_)->spew($before{$_}) for keys %before;
+    $side->run("info", "Bead::Test::InfoSide");
+    is $side->exit_code, 1, "a build in the repository isn't the project's pin: exit 1";
+    is $side->stdout, "";
+    like $side->stderr, qr/^error: Bead::Test::InfoSide is in the cpanfile but not in cpanfile\.snapshot: run bead install$/m or diag $side->stderr;
+    $side->run("info", "--path", "Bead::Test::InfoSide");
+    is $side->exit_code, 1, "nor does --path print it";
+
+    # a core module asked for at a version the perl's own doesn't reach isn't left to core
+    $side->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::InfoDep';\nrequires 'Carp', '999';\n");
+    $side->run("info", "Carp");
+    is $side->exit_code, 1, "core's version doesn't satisfy the cpanfile: exit 1";
+    like $side->stderr, qr/^error: Carp is in the cpanfile but not in cpanfile\.snapshot: run bead install$/m or diag $side->stderr;
+};
+
+subtest 'cpanfile features' => sub {
+    my $feat = cli(clean => 1);
+    $feat->write_cpanfile("mirror '$mirror';\nrequires 'Carp';\nfeature 'dep', 'The dep' => sub { requires 'Bead::Test::InfoDep', '0.3' };\n");
+    $feat->run_ok("install");
+    $feat->run_ok("info", "Bead::Test::InfoDep");
+    like $feat->stdout, qr/^required by:\n  cpanfile +Bead::Test::InfoDep >= 0\.3 \(feature dep, not selected\)$/m, "a feature's requirement names the feature" or diag $feat->stdout;
+    $feat->run_ok("info", "--json", "Bead::Test::InfoDep");
+    my $j = JSON::PP->new->decode($feat->stdout);
+    is $j->{required_by}[0]{feature}, "dep";
+    ok !$j->{required_by}[0]{feature_selected}, "not selected";
+    $feat->run_ok("install", "--feature", "dep");
+    $feat->run_ok("info", "Bead::Test::InfoDep");
+    like $feat->stdout, qr/^  cpanfile +Bead::Test::InfoDep >= 0\.3 \(feature dep\)$/m, "selected" or diag $feat->stdout;
+};
+
+subtest 'no perl is installed for it' => sub {
+    my $pin = cli(clean => 1);
+    $pin->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::InfoDep';\n");
+    $pin->run_ok("install");
+    $pin->dir->child(".perl-version")->spew("5.98.9\n");
+    $pin->run("info", "Bead::Test::InfoDep");
+    isnt $pin->exit_code, 0, "a pinned perl that isn't installed: an error";
+    like $pin->stderr, qr/perl 5\.98\.9 isn't installed and this command installs no perl: run `bead perl install 5\.98\.9`/, "says so, and downloads nothing" or diag $pin->stderr;
+    unlike $pin->stderr, qr/installing it/;
 };
 
 subtest 'the aliases' => sub {

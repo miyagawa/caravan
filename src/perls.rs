@@ -17,6 +17,10 @@ const RELEASES: &str = "https://api.github.com/repos/skaji/relocatable-perl/rele
 /// which use an installed perl (--perl's, else the one on PATH).
 pub static AUTO_INSTALL: AtomicBool = AtomicBool::new(false);
 
+/// Set by a command that only reads (`bead info`, `bead lib info`): the perl is chosen as
+/// ever, and one that isn't installed is an error, never a download
+pub static READ_ONLY: AtomicBool = AtomicBool::new(false);
+
 pub fn perls_dir() -> PathBuf {
     crate::bead_home().join("perls")
 }
@@ -131,6 +135,9 @@ fn plenv_named(name: &str) -> Option<PathBuf> {
 /// Why a missing perl isn't downloaded, None when it may be: BEAD_NO_PERL_DOWNLOAD, and for
 /// the main CLI's project `ctx` its bead.toml's `perl.download` (`Settings`)
 fn downloads_off(ctx: Option<&Ctx>) -> Option<String> {
+    if READ_ONLY.load(Ordering::Relaxed) {
+        return Some("this command installs no perl".into());
+    }
     ctx.map_or_else(crate::settings::Settings::env, |c| c.settings.clone()).perl_download_off().map(String::from)
 }
 

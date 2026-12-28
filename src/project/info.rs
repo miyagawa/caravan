@@ -39,18 +39,41 @@ impl App {
         let repo = self.repo();
         // the walk over the builds: Err when one of the project's dists isn't built
         let graph = self.graph().ok();
-        let node = graph.as_ref().and_then(|g| g.find(module));
         let pinned = snapshot.as_ref().and_then(|s| s.find_module(module));
+        // a snapshot says what the project has: a build the walk found for a module it
+        // doesn't pin (another project's, in the shared repository) isn't the project's
+        let node = graph.as_ref().and_then(|g| g.find(module)).filter(|_| pinned.is_some() || snapshot.is_none());
         let on_core = |name: &str| self.on_core.borrow().contains(name);
-        let required = || self.requirements().is_ok_and(|r| r.get(module).is_some()) || snapshot.as_ref().is_some_and(|s| s.dists.iter().any(|d| d.requirements.contains_key(module)));
+        let root = self.requirements().ok();
+        let in_cpanfile = root.as_ref().is_some_and(|r| r.get(module).is_some());
+        // every requirement on the module: the cpanfile's and the snapshot's dists'
+        let asked: Vec<String> = root.iter().filter_map(|r| r.get(module).map(String::from)).chain(snapshot.iter().flat_map(|s| s.dists.iter().filter_map(|d| d.requirements.get(module).cloned()))).collect();
+        // the perl's own copy does for a requirement only when its version satisfies it
+        let core_fits = |m: &str, req: &str| self.running_core().get(m).is_some_and(|v| crate::engine::satisfy_version(if v.is_empty() { "0" } else { v }, req));
+        // the pinned release's build, by the walk's rules: made from the pin's source (the
+        // PAUSE path, the cpanfile's url, the snapshot's commit) with the project's options
+        let resolver = self.resolver(&repo, snapshot.as_ref());
+        let build_of = |d: &SnapshotDist| {
+            let pin = std::iter::once(module).chain(d.provides.keys().map(String::as_str)).find_map(|p| resolver.pin_for(p));
+            repo.by_distname(&d.name).find(|a| {
+                let from_source = match &d.git {
+                    Some(g) => a.git_rev() == Some(g.rev.as_str()),
+                    None if !d.pathname.is_empty() => same_pause_path(a.pathname(), &d.pathname) && (pin.is_some() || a.url_archive().is_none()),
+                    None => pin.is_some(),
+                };
+                from_source && pin.is_none_or(|p| p.matches(a)) && resolver.build_ok(a)
+            })
+        };
         let subject = match (node, pinned) {
             (Some(i), _) => Subject::Dist(pinned, graph.as_ref().map(|g| g.artifact(i))),
-            // not in the walk: left to core, or not built; its build, when the artifact
-            // repository has the pinned release
-            (None, Some(d)) => Subject::Dist(Some(d), repo.by_distname(&d.name).find(|a| same_pause_path(a.pathname(), &d.pathname) && a.build_key().is_none())),
-            (None, None) if self.running_core().contains_key(module) && required() => Subject::Core,
-            (None, None) if self.requirements().is_ok_and(|r| r.get(module).is_some()) => {
+            // not in the walk: left to core, or not built
+            (None, Some(d)) => Subject::Dist(Some(d), build_of(d)),
+            (None, None) if !asked.is_empty() && asked.iter().all(|r| core_fits(module, r)) => Subject::Core,
+            (None, None) if in_cpanfile => {
                 bail!("{module} is in the cpanfile but not in cpanfile.snapshot: run bead install\n")
+            }
+            (None, None) if !asked.is_empty() => {
+                bail!("{module} is required in this project but not in cpanfile.snapshot, and the perl's own doesn't satisfy what's required: run bead install\n")
             }
             (None, None) => {
                 let names: Vec<&str> = snapshot.iter().flat_map(|s| s.dists.iter().flat_map(|d| d.provides.keys().map(String::as_str))).collect();
@@ -70,7 +93,7 @@ impl App {
         }
         let perl_version = self.perl().cfg("version").to_string();
         let mut info = Info { module: module.to_string(), checked: outdated, ..Default::default() };
-        info.requirement = self.requirements().ok().and_then(|r| r.get(module).map(String::from));
+        info.requirement = root.as_ref().and_then(|r| r.get(module).map(String::from));
         // what the project uses for a requirement: its pin, else the perl's own copy
         let have = |m: &str| -> Option<Have> {
             let core = || self.running_core().get(m).map(|v| Have { version: Some(v.clone()).filter(|v| !v.is_empty() && v != "0"), dist: None, core: true });
@@ -80,19 +103,23 @@ impl App {
                 }
                 return Some(Have { version: d.provides.get(m).cloned().flatten(), dist: Some(d.name.clone()), core: false });
             }
-            if let Some(a) = graph.as_ref().and_then(|g| g.find(m).map(|i| g.artifact(i))) {
+            if let Some(a) = graph.as_ref().filter(|_| snapshot.is_none()).and_then(|g| g.find(m).map(|i| g.artifact(i))) {
                 return Some(Have { version: a.provides().get(m).cloned().flatten(), dist: Some(a.distname()), core: false });
             }
             core()
         };
         // who requires it: the cpanfile, then the project's dists
+        // the cpanfile's own requirements, then each feature's: the snapshot pins every
+        // feature's, selected or not
         let features = self.selected_features().unwrap_or_default();
-        let prereqs = cf.prereqs_with(&features).unwrap_or_else(|_| cf.prereqs.clone());
         let mut by: Vec<By> = vec![];
         let mut cpanfile_requires = |provides: &dyn Fn(&str) -> bool| {
-            for ((phase, rel), map) in &prereqs.map {
-                for (m, r) in map.iter().filter(|(m, _)| provides(m)) {
-                    by.push(By { dist: None, module: m.clone(), phase: Some(phase.clone()), relationship: rel.clone(), requirement: r.clone() });
+            let sets = std::iter::once((None, &cf.prereqs)).chain(cf.features.iter().map(|f| (Some((f.name.clone(), features.contains(&f.name))), &f.prereqs)));
+            for (feature, prereqs) in sets {
+                for ((phase, rel), map) in &prereqs.map {
+                    for (m, r) in map.iter().filter(|(m, _)| provides(m)) {
+                        by.push(By { dist: None, module: m.clone(), phase: Some(phase.clone()), relationship: rel.clone(), requirement: r.clone(), feature: feature.clone() });
+                    }
                 }
             }
         };
@@ -112,7 +139,7 @@ impl App {
                             continue;
                         }
                         for e in edges.iter().filter(|e| provides(&e.module)) {
-                            out.push(By { dist: Some((crate::context::dist_name(&a.distname()), a.version_str())), module: e.module.clone(), phase: Some(phase_of(e.phases)), relationship: "requires".into(), requirement: e.req.clone() });
+                            out.push(By { dist: Some((crate::context::dist_name(&a.distname()), a.version_str())), module: e.module.clone(), phase: Some(phase_of(e.phases)), relationship: "requires".into(), requirement: e.req.clone(), feature: None });
                         }
                     }
                 }
@@ -120,7 +147,7 @@ impl App {
                     for d in s.dists.iter().filter(|d| d.name != own) {
                         let i = d.info();
                         for (m, r) in d.requirements.iter().filter(|(m, _)| provides(m)) {
-                            out.push(By { dist: Some((i.dist.clone(), i.version.clone())), module: m.clone(), phase: None, relationship: "requires".into(), requirement: r.clone() });
+                            out.push(By { dist: Some((i.dist.clone(), i.version.clone())), module: m.clone(), phase: None, relationship: "requires".into(), requirement: r.clone(), feature: None });
                         }
                     }
                 }
@@ -204,11 +231,30 @@ impl App {
                     info.source.index = Some(crate::log::redact_uri(&url));
                     info.source.public = Some(public);
                 }
+                // whether an index can say there's nothing newer: only when it lists this dist
+                if outdated {
+                    let pin = Version::parse(info.pinned_version.as_deref().unwrap_or("0")).unwrap_or_else(Version::zero);
+                    info.not_checked = match (&listed, info.source.kind) {
+                        (_, "git") => Some("it comes from a git repository, not an index".into()),
+                        (_, "url" | "path") => Some("it comes from the cpanfile's source, not an index".into()),
+                        (None, _) => Some(format!("no index lists {name}")),
+                        (Some((f, ..)), _) => {
+                            let l = crate::dist::DistnameInfo::new(&f.distfile);
+                            if l.dist != name {
+                                Some(format!("the index has {} in {}", owner.as_deref().unwrap_or(module), l.distvname))
+                            } else if Version::parse(&l.version).unwrap_or_else(Version::zero) < pin {
+                                Some(format!("the index's latest is {}, older than the pin", l.version))
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                }
                 if let Some((found, ..)) = listed.filter(|(f, ..)| crate::dist::DistnameInfo::new(&f.distfile).dist == name) {
                     info.latest = Some(Latest { version: crate::dist::DistnameInfo::new(&found.distfile).version, pathname: found.distfile, held_back_by: None });
                 }
-                if let (true, Some(s)) = (outdated, &snapshot) {
-                    let rows = self.outdated_rows(s)?;
+                if let (true, Some(s), Some(d)) = (outdated, &snapshot, d.filter(|_| info.not_checked.is_none())) {
+                    let rows = self.outdated_rows_of(s, Some(&d.name))?;
                     if let Some(r) = rows.iter().find(|r| r.dist == name) {
                         let held = (!r.blockers.is_empty()).then(|| r.blockers.join(", "));
                         if let Some(l) = &mut info.latest {
@@ -216,7 +262,7 @@ impl App {
                         }
                         info.outdated = Some(crate::info::Outdated { version: r.latest.clone(), update_takes_it: r.blockers.is_empty(), held_back_by: held, hint: r.hint() });
                     }
-                    if dev && let Some(dr) = self.dev_rows(s, &rows).into_iter().find(|r| r.dist == name) {
+                    if dev && let Some(dr) = self.dev_rows_of(s, &rows, Some(&d.name)).into_iter().find(|r| r.dist == name) {
                         info.developer_release = Some((dr.release.shown.clone(), dr.line(true)));
                     }
                 }
@@ -231,6 +277,12 @@ impl App {
                         if let Some(meta) = a.meta() {
                             crate::info::requirements(meta, &mut info, &mut |m| have(m));
                         }
+                        // the perl's own copy counts only when it satisfies the requirement
+                        for r in info.requires.iter_mut().filter(|r| r.relationship != "conflicts") {
+                            if r.have.as_ref().is_some_and(|h| h.core) && !core_fits(&r.module, &r.requirement) {
+                                r.have = None;
+                            }
+                        }
                         let meta = a.meta();
                         let manifest = a.manifest();
                         let file = |pkg: &str| {
@@ -243,7 +295,7 @@ impl App {
                     None => {
                         // the snapshot's own record of it
                         info.metadata_from = Some("cpanfile.snapshot".into());
-                        info.requires = d.iter().flat_map(|d| d.requirements.iter()).filter(|(m, _)| *m != "perl").map(|(m, r)| Req { module: m.clone(), phase: None, relationship: "requires".into(), requirement: r.clone(), have: have(m) }).collect();
+                        info.requires = d.iter().flat_map(|d| d.requirements.iter()).filter(|(m, _)| *m != "perl").map(|(m, r)| Req { module: m.clone(), phase: None, relationship: "requires".into(), requirement: r.clone(), have: have(m).filter(|h| !h.core || core_fits(m, r)), feature: None }).collect();
                         info.perl = d.and_then(|d| d.requirements.get("perl")).map(|r| show_req(r));
                         info.provides = provides.iter().map(|(p, v)| Provided { module: p.clone(), version: v.clone().filter(|v| !v.is_empty()), file: None }).collect();
                         info.no_metadata = Some("not built: run bead install (the abstract, license and requirements by phase come from the build)".into());

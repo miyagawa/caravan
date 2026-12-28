@@ -442,11 +442,11 @@ One object, snake_case keys as `audit --json` has them. Keys whose value is unkn
   "perl": ">= 5.012",
   "requires": [
     {"module": "URI", "phase": "runtime", "relationship": "requires", "requirement": ">= 1.59",
-     "have": {"version": "5.40", "dist": "URI-5.40", "core": false}}
+     "feature": null, "have": {"version": "5.40", "dist": "URI-5.40", "core": false}}
   ],
   "required_by": [
-    {"by": "cpanfile", "dist": null, "version": null, "module": "Plack", "phase": "runtime", "requirement": ">= 1.0048"},
-    {"by": "dist", "dist": "Starman-0.4019", "version": "0.4019", "module": "Plack", "phase": "runtime", "requirement": ">= 0.9971"}
+    {"by": "cpanfile", "dist": null, "version": null, "module": "Plack", "phase": "runtime", "relationship": "requires", "feature": null, "feature_selected": null, "requirement": ">= 1.0048"},
+    {"by": "dist", "dist": "Starman-0.4019", "version": "0.4019", "module": "Plack", "phase": "runtime", "relationship": "requires", "feature": null, "feature_selected": null, "requirement": ">= 0.9971"}
   ],
   "provides": [{"module": "Plack", "version": "1.0057", "file": "lib/Plack.pm"}],
   "core": null,
@@ -463,11 +463,13 @@ One object, snake_case keys as `audit --json` has them. Keys whose value is unkn
 
 - `source.type` is one of `index`, `dist`, `url`, `path`, `git` or `core`. `git` is `{"url", "ref", "commit"}`.
 - `requires` lists every phase and relationship whatever `--all` says. `have` is the snapshot's pin (project), what the destination has (lib), or `null`.
+- A requirement of one of the release's optional features has that feature's name in `feature`; the text lists these under `feature NAME:` with `--all`. In `required_by`, a requirement from a cpanfile feature has the feature's name in `feature` and whether the project installs it in `feature_selected`.
+- `have` is `null` for a core module whose version in this perl doesn't satisfy the requirement (project).
 - `core` is `{"perl": "5.42.3", "version": "6.04", "used": true}`.
 - `installed` (lib only) is `{"where": "site" | "local_lib", "root": PATH, "version", "file", "record": "install.json" | "packlist" | null}`, or `null`.
 - `release_date` (lib) is `null` unless public CPAN owns the module, and under `--offline`. `latest` is `{"version", "pathname", "held_back_by": TEXT | null}`: in a project, the owning index's release from bead's cached copy (`null` with no copy), or the fresh answer with `--outdated`; in lib, the index's latest release.
 - `metadata_from` is `MYMETA.json` or `MYMETA.yml` for a build, `cpanfile.snapshot` for a project's dist that isn't built (its requirements then have `"phase": null`), and `null` when there's no build to read (lib).
-- `outdated` (project with `--outdated`) is `{"version", "update_takes_it": bool, "held_back_by"}`.
+- `outdated` (project with `--outdated`) is `{"version", "update_takes_it": bool, "held_back_by"}`. Only the requested dist is looked up. The text says `newer: none` only when the index lists the dist at the pinned version or older; for a git, url or path pin, or a dist no index lists, it says `newer: not checked` and why.
 - `developer_release` (project with `--outdated --dev`) is `{"version"}` for a TRIAL release on MetaCPAN newer than the stable ones, or `null`.
 - Home directories are written out in full in JSON (the `~` above is for this page). Credentials in index URLs are masked, as everywhere else.
 - Exit status: 0 when the module was found, 1 when it wasn't, 2 for a usage error.
@@ -499,3 +501,11 @@ Recommendation: **fold `show` into `info` and remove `bead show`.**
 4. **MetaCPAN's release date and `latest ... held back by` are shown in `lib info`** when public CPAN owns the module. `--offline` opts out: cached index only, no MetaCPAN, no network.
 5. **Inside a project, `lib info` ignores the project's indexes**, as all of `bead lib` does, and says so in a stderr note that names `--default-index`.
 6. **`requires` lists the runtime requirements with the version in use by default**; the other phases are under `--all`.
+
+## Rules both commands keep
+
+- Neither installs a perl. The perl is chosen as for any command (`--perl`, `BEAD_PERL`, `.perl-version`), and one that isn't installed is an error naming `bead perl install`.
+- `bead lib info` never runs the project's cpanfile. Its note about a project's indexes reads bead.toml and the cpanfile's `mirror` lines as text, and isn't printed under `--offline`.
+- `bead info` describes only what the snapshot pins. With a snapshot, a module it doesn't pin is an error (exit 1) that says to run `bead install`, even when the artifact repository has a build of it; a core module counts as left to core only when the perl's version satisfies every requirement on it.
+- A pinned dist's build is found by its source: the PAUSE path, the cpanfile's url, or the snapshot's git commit, with the project's build options.
+- The commands `bead lib info` suggests keep `-l`/`-L`, `--perl`, the indexes, `--dev` and the cooldown, quoted for a shell. When an index URL carries credentials, no command is printed.

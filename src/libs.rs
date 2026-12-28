@@ -286,6 +286,7 @@ pub(crate) fn main(cmd: LibCommand) -> ExitCode {
         LibCommand::Install(a) => install(a),
         LibCommand::Look(a) => look(a),
         LibCommand::Info(a) => {
+            crate::perls::READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
             let dest = match (&a.local_lib, &a.contained) {
                 (Some(d), _) => Dest::Local(absolute(d)),
                 (None, Some(d)) => Dest::Contained(absolute(d)),
