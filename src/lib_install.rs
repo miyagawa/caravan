@@ -212,7 +212,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // configuring a dist only to read requirements its META leaves to its Makefile.PL
         scandeps: a.dry_run,
         scan_requirements: a.dry_run && a.list_requirements,
-        format: if a.dry_run { "plan".into() } else { options::Options::default().format },
         ..Default::default()
     };
     let mut o = o;

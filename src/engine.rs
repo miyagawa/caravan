@@ -243,7 +243,7 @@ impl Target {
 /// What resolving one requirement came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DepOutcome {
-    /// already there (core, installed, up to date), or nothing to build (info, showdeps, ...)
+    /// already there (core, installed, up to date), or nothing to build (a dry run's plan)
     Satisfied,
     /// built (or reused) and published to the artifact repository
     Artifact(PathBuf),
@@ -963,7 +963,7 @@ impl Engine {
         BuildReport { roots }
     }
 
-    /// cpanm's dump_scandeps. A dist's parent is the nearest dist that asked for it; siblings
+    /// `bead lib install --dry-run`'s plan, as a tree after cpanm's dump_scandeps. A dist's parent is the nearest dist that asked for it; siblings
     /// are in name order (they're scanned in parallel, so arrival order isn't stable).
     fn dump_scandeps(&self) {
         let nodes = self.scan_nodes.lock().unwrap().clone();
@@ -998,53 +998,19 @@ impl Engine {
             out(i, depth, false);
         }
         let roots = children.get(&None).cloned().unwrap_or_default();
-        match self.opts.format.as_str() {
-            "tree" => {
-                for &r in &roots {
-                    walk(r, 0, &nodes, &children, &mut |i, d, pre| {
-                        if pre {
-                            if d == 0 { println!("{}", nodes[i].2) } else { println!("{}\\_ {}", " ".repeat(d - 1), nodes[i].2) }
-                        }
-                    });
+        let reqs = self.scan_reqs.lock().unwrap();
+        let unconfigured = self.scan_unconfigured.lock().unwrap();
+        for &r in &roots {
+            walk(r, 0, &nodes, &children, &mut |i, d, pre| {
+                if !pre {
+                    return;
                 }
-            }
-            "plan" => {
-                let reqs = self.scan_reqs.lock().unwrap();
-                let unconfigured = self.scan_unconfigured.lock().unwrap();
-                for &r in &roots {
-                    walk(r, 0, &nodes, &children, &mut |i, d, pre| {
-                        if !pre {
-                            return;
-                        }
-                        let (id, _, name, path) = &nodes[i];
-                        println!("{}", plan_line(d, name, path.as_deref(), unconfigured.contains(id)));
-                        for dep in reqs.get(id).map(|v| v.as_slice()).unwrap_or(&[]) {
-                            println!("{}", plan_requirement(d + 1, dep));
-                        }
-                    });
+                let (id, _, name, path) = &nodes[i];
+                println!("{}", plan_line(d, name, path.as_deref(), unconfigured.contains(id)));
+                for dep in reqs.get(id).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    println!("{}", plan_requirement(d + 1, dep));
                 }
-            }
-            "dist" | "dists" => {
-                for &r in &roots {
-                    walk(r, 0, &nodes, &children, &mut |i, _, pre| {
-                        if !pre {
-                            println!("{}", nodes[i].3.as_deref().map(format_dist).unwrap_or_else(|| nodes[i].2.clone()));
-                        }
-                    });
-                }
-            }
-            "json" | "yaml" => {
-                fn tree(i: usize, nodes: &[ScanNode], children: &HashMap<Option<TaskId>, Vec<usize>>) -> serde_json::Value {
-                    let kids: Vec<_> = children.get(&Some(nodes[i].0)).map(|v| v.iter().map(|&c| tree(c, nodes, children)).collect()).unwrap_or_default();
-                    serde_json::json!([{ "distvname": nodes[i].2, "pathname": nodes[i].3 }, kids])
-                }
-                let v: Vec<_> = roots.iter().map(|&r| tree(r, &nodes, &children)).collect();
-                if self.opts.format == "yaml" {
-                    self.log.diag("--format yaml isn't supported; printing JSON\n", true);
-                }
-                print!("{}", serde_json::Value::Array(v));
-            }
-            f => self.log.diag(&format!("Unknown format: {f}\n"), true),
+            });
         }
     }
 
@@ -1434,11 +1400,6 @@ impl Engine {
                 }
             }
 
-            if self.opts.cmd == Cmd::Info {
-                println!("{}/{}", dist.cpanid, dist.filename);
-                return Next::Done(w, DepOutcome::Satisfied);
-            }
-
             if let Some(dmod) = dist.module.clone() {
                 let mv = dist.module_version.clone().unwrap_or_default();
                 if !satisfy_version(&mv, version.unwrap_or("0")) {
@@ -1545,7 +1506,7 @@ impl Engine {
                 }
                 // a dry run (`bead lib install -n .`) configures the user's directory to read
                 // its requirements: in a clean copy, so the checkout is left as it was
-                Some(d) if self.opts.scandeps && self.opts.format == "plan" && !d.starts_with(&self.base) => {
+                Some(d) if self.opts.scandeps && !d.starts_with(&self.base) => {
                     let copy = self.base.join(format!(".plan-{}", sanitize(&d.to_string_lossy()))).join(d.file_name().unwrap_or(std::ffi::OsStr::new("dist")));
                     match crate::store::clean_source_copy(&d, &copy) {
                         Ok(()) => Some(copy),
@@ -2730,12 +2691,8 @@ impl Engine {
     fn deps_finish(&self, job: &mut Job, dw: &DepWait) -> (bool, Vec<String>) {
         let mut fail = dw.fail.clone();
         if self.opts.scandeps {
-            // cpanm --scandeps lists what it found and goes on; `bead lib install --dry-run`
-            // fails as the install would: a required module that can't be found, or the
-            // perl a dist needs (nothing installed, so the outcomes decide)
-            if self.opts.format != "plan" {
-                return (true, vec![]);
-            }
+            // `bead lib install --dry-run` fails as the install would: a required module that
+            // can't be found, or the perl a dist needs (nothing installed, so the outcomes decide)
             for r in &dw.reqs {
                 if let Some(dep) = &r.dep
                     && dep.is_requirement()
@@ -2837,7 +2794,7 @@ impl Engine {
     }
 
     fn deps_only(&self, depth: usize) -> bool {
-        (self.opts.installdeps && depth == 0) || self.opts.showdeps || self.opts.scandeps
+        (self.opts.installdeps && depth == 0) || self.opts.scandeps
     }
 
     /// The dist is unpacked (cpanm's build_stuff). The requirements a static META declares
@@ -2854,7 +2811,7 @@ impl Engine {
             && self.opts.notest
             && self.opts.jobs > 1
             && self.opts.cmd == Cmd::Install
-            && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only || self.deps_only(depth))
+            && !(self.opts.scandeps || self.opts.installdeps || self.opts.test_only || self.deps_only(depth))
             && !self.opts.settings.disabled("static-early");
         let meta = if early { Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
         // one its requirements can't be merged for goes the usual way, which fails it once
@@ -3023,7 +2980,7 @@ impl Engine {
 
         // a dry run's plan (`--format plan`) has the test requirements only with tests on, as
         // the install would
-        let mut want_phases: Vec<&str> = if self.opts.notest && (!self.deps_only(depth) || self.opts.format == "plan") { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
+        let mut want_phases: Vec<&str> = if self.opts.notest && (!self.deps_only(depth) || self.opts.scandeps) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
         if self.opts.with_develop && depth == 0 {
             want_phases.push("develop");
         }
@@ -3062,7 +3019,7 @@ impl Engine {
             }
             // a dry run's dist whose configure failed: the plan is its META's requirements,
             // not a MYMETA the failed Makefile.PL may have left half written
-            None if self.opts.scandeps && self.opts.format == "plan" && !b.state.configured_ok && !b.skip_configure => {
+            None if self.opts.scandeps && !b.state.configured_ok && !b.skip_configure => {
                 let feats = self.features_for(&b.meta, depth);
                 match b.meta.effective_prereqs(&feats).and_then(|p| deps_from_prereqs(&p, &want_phases, &self.opts.install_types)) {
                     Ok(d) => d,
@@ -3100,21 +3057,6 @@ impl Engine {
             self.drop_own_packages(job, dir, &b, &mut deps);
         }
 
-        if self.opts.showdeps {
-            for dep in b.config_deps.iter().chain(deps.iter()) {
-                let v = if dep.version.is_empty() || dep.version == "0" { String::new() } else { format!("~{}", dep.version) };
-                println!("{}{}", dep.module, v);
-            }
-            // what's shown is only what META says: the run fails, so a script that reads
-            // the list knows it's not the whole (cpanminus #433)
-            if !b.state.configured_ok && !b.skip_configure {
-                let name = if b.meta_name.is_empty() { stuff.to_string() } else { format!("{}-{}", b.meta_name, b.meta_version) };
-                job.fail(&format!("Configuring {name} failed. See {} for details.", self.log.path.display()), true);
-                return Next::Done(w, DepOutcome::Failed);
-            }
-            return Next::Done(w, DepOutcome::Satisfied);
-        }
-
         b.distname = if !b.meta_name.is_empty() { format!("{}-{}", b.meta_name, b.meta_version) } else { stuff.to_string() };
 
         if self.opts.scandeps {
@@ -3137,7 +3079,7 @@ impl Engine {
             && self.opts.notest
             && self.opts.jobs > 1
             && b.state.cpanfile.is_none()
-            && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
+            && !(self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
             && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
             && !self.opts.settings.disabled("split-deps");
         let deps = if split {
@@ -3211,15 +3153,11 @@ impl Engine {
 
         if self.opts.scandeps {
             if !b.state.configured_ok && !b.skip_configure {
-                if self.opts.format == "plan" {
-                    // bead lib install --dry-run: a target's plan is only what its META says,
-                    // and the run fails; a dependency's is marked in the plan
-                    if depth == 0 {
-                        job.fail(&format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, self.log.path.display()), true);
-                        return Next::Done(w, DepOutcome::Failed);
-                    }
-                } else {
-                    job.diag(&format!("!\n! Configuring {} failed. See {} for details.\n! You might have to install the following modules first to get --scandeps working correctly.\n!\n", b.distname, self.log.path.display()), true);
+                // a target's plan is only what its META says, and the run fails; a
+                // dependency's is marked in the plan
+                if depth == 0 {
+                    job.fail(&format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, self.log.path.display()), true);
+                    return Next::Done(w, DepOutcome::Failed);
                 }
             }
             return Next::Done(w, DepOutcome::Satisfied);

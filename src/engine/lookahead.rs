@@ -20,7 +20,7 @@ pub(super) type AheadQueue = Mutex<Option<std::sync::mpsc::Sender<(String, Strin
 
 impl Engine {
     pub(super) fn lookahead_on(&self) -> bool {
-        self.opts.jobs > 1 && self.opts.cmd == Cmd::Install && !(self.opts.showdeps || self.opts.scandeps || self.opts.test_only) && !self.opts.settings.disabled("lookahead")
+        self.opts.jobs > 1 && self.opts.cmd == Cmd::Install && !(self.opts.scandeps || self.opts.test_only) && !self.opts.settings.disabled("lookahead")
     }
 
     /// Run the lookahead workers in `s` until `run` returns
