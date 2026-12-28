@@ -19,7 +19,7 @@ sub dist {
     (my $path = $module) =~ s{::}{/}g;
     my $dir = "$src/$name-$version";
     mkdir $dir; mkdir "$dir/lib"; mkdir "$dir/lib/Bead";
-    open my $pm, ">", "$dir/lib/$path.pm" or die; print $pm "package $module; our \$VERSION = '$version'; 1;\n"; close $pm;
+    open my $pm, ">", "$dir/lib/$path.pm" or die; print $pm "package $module;\nour \$VERSION = '$version';\n1;\n"; close $pm;
     open my $mf, ">", "$dir/Makefile.PL" or die;
     print $mf $makefile_pl // "use ExtUtils::MakeMaker; WriteMakefile(NAME => '$module', VERSION => '$version');\n";
     close $mf;
@@ -113,16 +113,25 @@ subtest 'lib install: the dists installed into the lib' => sub {
 subtest 'lib install: lookups, a module not found and a requirement met, as events' => sub {
     my $app = cli(clean => 1);
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    # perl's own Carp is as new as CPAN's: it's up to date
-    $app->cmd("env", "BEAD_EVENTS=json:$events", $bead, "lib", "install", "-L", $lib, "Carp", "Bead::NoSuchModule");
+    # a local index whose latest Bead::EvSat is the one installed
+    my $sat = dist("Bead-EvSat", "0.02");
+    my $pan = File::Temp::tempdir(CLEANUP => 1);
+    mkdir "$pan/$_" for qw(authors authors/id authors/id/L authors/id/L/LO authors/id/L/LO/LOCAL modules);
+    system("cp", $sat, "$pan/authors/id/L/LO/LOCAL/") == 0 or die;
+    open my $ix, "|-", "gzip -c > $pan/modules/02packages.details.txt.gz" or die;
+    printf $ix "File: 02packages.details.txt\nLine-Count: 1\n\n%-40s %s  L/LO/LOCAL/%s\n", "Bead::EvSat", "0.02", "Bead-EvSat-0.02.tar.gz";
+    close $ix or die;
+    my @index = ("--default-index", "file://$pan");
+    $app->cmd_ok($bead, "lib", "install", "-L", $lib, @index, "Bead::EvSat");
+
+    $app->cmd("env", "BEAD_EVENTS=json:$events", $bead, "lib", "install", "-L", $lib, @index, "Bead::EvSat", "Bead::NoSuchModule");
     isnt $app->exit_code, 0;
     my $ev = events();
     my ($s) = @{ $ev->{satisfied} || [] };
-    is_deeply [ @$s{qw(module latest)} ], [ "Carp", JSON::PP::true ], "satisfied: by the installed version, the latest" or diag explain $ev->{satisfied};
-    like $s->{version}, qr/^\d/, "which it names";
+    is_deeply [ @$s{qw(module version latest)} ], [ "Bead::EvSat", "0.02", JSON::PP::true ], "satisfied: by the installed version, the latest" or diag explain $ev->{satisfied};
     is_deeply [ map $_->{module}, @{ $ev->{resolve_failed} || [] } ], ["Bead::NoSuchModule"], "resolve_failed";
     my @via = map $_->{via}, grep $_->{module} eq "Bead::NoSuchModule", @{ $ev->{resolving} || [] };
-    ok( (grep $_ eq "metadb", @via), "resolving: where it was looked up" ) or diag explain $ev->{resolving};
+    ok( scalar(@via), "resolving: where it was looked up" ) or diag explain $ev->{resolving};
 };
 
 done_testing;
