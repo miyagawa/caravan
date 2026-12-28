@@ -347,6 +347,11 @@ pub fn parse_lib(arg: &str) -> Result<Target, String> {
 /// A `bead add` argument: a module, or `Foo@SOURCE`. `add_hint`: the module a source given
 /// alone most likely provides, for the error (read from a local dist's META).
 pub fn parse_add(arg: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Result<(Target, Option<Source>), String> {
+    parse_add_as(arg, "bead add", add_hint)
+}
+
+/// [`parse_add`], for `cmd`, which its errors name: `bead run --with` takes what `bead add` takes
+pub fn parse_add_as(arg: &str, cmd: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Result<(Target, Option<Source>), String> {
     let arg = &*module_file(arg);
     if let Some(h) = equals_hint(arg) {
         return Err(h);
@@ -357,14 +362,14 @@ pub fn parse_add(arg: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Res
     let src = match source(arg) {
         // the old URL.git@REF: a repository, named as bead add writes one
         Err(e) => match git_respelling(arg).filter(|_| !arg.starts_with("git+") && (arg.contains("://") || arg.contains('@'))) {
-            Some(g) => return Err(format!("{arg}: a repository needs git+ before it, and bead add needs the module's name\nhelp: bead add Its::Module@{g}")),
+            Some(g) => return Err(format!("{arg}: a repository needs git+ before it, and {cmd} needs the module's name\nhelp: {cmd} Its::Module@{g}")),
             None => return Err(e),
         },
         Ok(s) => s,
     };
     if let Some(s) = src {
         let m = add_hint(&s).unwrap_or_else(|| "Its::Module".into());
-        return Err(format!("bead add needs the module name for {arg}\nhelp: bead add {m}@{arg}"));
+        return Err(format!("{cmd} needs the module name for {arg}\nhelp: {cmd} {m}@{arg}"));
     }
     module(arg).map(|t| (t, None))
 }

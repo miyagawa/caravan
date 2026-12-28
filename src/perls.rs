@@ -423,7 +423,7 @@ pub fn for_cpanfile(ctx: Option<&Ctx>, perl: &Path, current: &str) -> Result<Opt
 
 /// For a `requires 'perl'` with a version like 5.36: what it means as a decimal number,
 /// and how to write perl 5.36 (none for 5.036, v5.36.0 or 5.36.0)
-fn decimal_hint(want: &str) -> Option<String> {
+pub(crate) fn decimal_hint(want: &str) -> Option<String> {
     let v = want.split(',').map(|r| r.trim().trim_start_matches(['>', '<', '=', '!']).trim()).find(|v| {
         v.strip_prefix("5.").is_some_and(|m| (1..=2).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_digit()) && !m.starts_with('0'))
     })?;

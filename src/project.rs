@@ -281,7 +281,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
 
 /// A local dist's main module, from its META (a directory, or an archive unpacked into a
 /// temporary directory): the package named after the dist, if META's name is a dist name.
-fn local_main_module(path: &Path) -> Option<String> {
+pub(crate) fn local_main_module(path: &Path) -> Option<String> {
     let meta = if path.is_dir() {
         crate::meta::Meta::load_first(path, &["META.json", "META.yml", "MYMETA.json"]).map(|(_, m)| m)
     } else {
@@ -823,7 +823,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings);
-        Resolver { front: self.front, repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
+        Resolver { front: self.front, repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.ctx.locked.as_deref().map(|l| &l.held) }
     }
 
     /// The snapshot's dist built from git that provides `module`
@@ -2435,6 +2435,8 @@ impl App {
                         self.explain_missing(m, v, mirror.as_deref()) + &why
                     })
                     .collect();
+                // bead run --with: a module the project's versions narrow, which says what to do
+                let hint = self.ctx.locked.as_ref().map(|l| &l.held).filter(|h| constraints.iter().any(|c| missing.map.contains_key(&c.module) && h.is_snapshot(&c.why))).map(|h| format!("{}\n", h.hint));
                 // a dependency no release of which runs on the cpanfile's perl: what it's for
                 // shows as "wasn't built" below
                 let refused: Vec<String> = self.perl_refused.borrow().keys().filter(|m| !missing.map.contains_key(*m)).cloned().collect();
@@ -2451,6 +2453,7 @@ impl App {
                         0
                     }
                 });
+                lines.extend(hint);
                 bail!("{}", lines.concat());
             }
             if !test_deps && stalled {

@@ -143,7 +143,7 @@ bead exec -- prove -lr t
 ```
 
 - **`run`**: Runs a `.pl`/`.t` file, a file with a Perl `#!` line, perl switches (`-e`, `-M`), or any command. In a project, it installs first when `cpanfile`, `cpanfile.snapshot`, or the perl has changed. Pass `--frozen` to refuse snapshot changes, or `--test` / `--no-test` to control build tests. Put bead options before the script name. See `man bead-run`.
-  - **Ad-hoc modules:** `--with MODULE` (repeatable; a name, `Foo@1.0`, or a range) adds modules for this run only, without touching `cpanfile` or the project's pins.
+  - **Ad-hoc modules:** `--with MODULE` (repeatable) adds modules for this run only, without touching `cpanfile` or the project's pins. It takes what `bead add` takes: a name, `Foo@1.0`, a range, `Foo/Bar.pm`, or a module from a source (`Foo@./dir`, `Foo@dist:AUTHOR/Foo-1.0.tar.gz`, `Foo@git+https://…#ref`). A relative path is from the current directory.
   - **Standalone scripts:** Add a `=for cpanfile` (or `=begin cpanfile` … `=end cpanfile`) POD block or pass `--script` to give a script its own isolated environment in `~/.bead/scripts/`, even inside a project. Run `bead run --refresh script.pl` to check for newer versions.
 
 ```perl

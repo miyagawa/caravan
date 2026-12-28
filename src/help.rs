@@ -248,7 +248,7 @@ struct ExecHelp {
 #[derive(Args)]
 #[command(long_about = RUN_LONG, after_long_help = RUN_EXAMPLES, override_usage = "bead run [OPTIONS] <SCRIPT | -e CODE | COMMAND> [ARGS]...")]
 struct RunHelp {
-    /// Add a module, such as 'Plack>=1.0' (repeat for more)
+    /// Add a module, as bead add takes it: 'Plack>=1.0', Foo@./dir, Foo@git+URL#REF (repeat for more)
     #[arg(long, value_name = "MODULE")]
     with: Vec<String>,
     /// Check for newer versions of the script's modules
@@ -1057,14 +1057,21 @@ project, and --with adds to it. bead saves its snapshot under ~/.bead/scripts/
 and reuses those versions. Outside a project, a script with no list starts with
 just the core modules.
 
+--with takes what bead add takes: a module (Foo, Foo@1.0, 'Foo>=1.0,<2',
+Foo/Bar.pm), or a module from a source (Foo@./dir, Foo@./Foo-1.0.tar.gz,
+Foo@dist:AUTHOR/Foo-1.0.tar.gz, Foo@git+URL#REF, Foo@https://...). A relative
+path is from the current directory.
+
 In a project, --with without a POD list adds modules to the project's: the
 project's versions stay as cpanfile.snapshot pins them. Nothing is written into
-the cpanfile or the snapshot.";
+the cpanfile or the snapshot. An extra that would change a project version, or
+install a .pm file the project has, stops the run and says so.";
 
 pub(crate) const RUN_EXAMPLES: &str = "Examples:
   bead run app.pl
   bead run -MPlack -e 'print \"Plack $Plack::VERSION\\n\"'
   bead run --with Try::Tiny script.pl
+  bead run --with Foo@../Foo -e 'use Foo'  A module from a local checkout
   #!/usr/bin/env -S bead run --script      A script's first line";
 
 pub(crate) const PERL_LONG: &str = "List, download and choose perl versions.

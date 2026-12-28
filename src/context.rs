@@ -124,9 +124,25 @@ pub(crate) struct Locked {
     pub(crate) name: String,
     /// the modules `--with` asks for, which a conflict names as its
     pub(crate) extras: Vec<String>,
+    /// who holds each package and each dist's release (`Locked::new`)
+    pub(crate) held: Held,
+}
+
+/// A dist's name without its version, from its release name ("JSON-PP-4.19" => "JSON-PP")
+pub(crate) fn dist_name(distvname: &str) -> String {
+    crate::dist::DistnameInfo::new(&format!("{distvname}.tar.gz")).dist
 }
 
 impl Locked {
+    /// `name`: what a conflict calls the snapshot ("the project's cpanfile.snapshot"),
+    /// `snapshot_name` its file's name
+    pub(crate) fn new(snapshot: crate::snapshot::Snapshot, name: String, snapshot_name: &str, extras: Vec<String>) -> Locked {
+        let mut held = Self::held(&snapshot);
+        held.name = name.clone();
+        held.hint = held_hint(snapshot_name);
+        Locked { snapshot, name, extras, held }
+    }
+
     /// Each package the snapshot's dists provide at a version, pinned to exactly that version.
     /// A package two of its dists provide (Log::Message::Handlers, in both Log-Message and
     /// Log-Message-Simple) isn't pinned: each copy is its own dist's, which its other
@@ -149,6 +165,50 @@ impl Locked {
         }
         out
     }
+
+    /// Who holds each package: package => the name of the project's dist that provides it
+    /// ("JSON::PP::Boolean" => "JSON-PP"), and each project dist's release: dist name =>
+    /// its name and version ("JSON-PP" => "JSON-PP-4.19"). The pins of `constraints` hold
+    /// the project's dist to its release; a dist outside the project that declares one of its
+    /// packages too (Types-Serialiser has JSON::PP::Boolean 1.01 in Types/Serialiser.pm)
+    /// isn't ruled out by them (`Resolver::accepts`), and `check_layer` refuses only a copy
+    /// that would hide the project's file.
+    fn held(snapshot: &crate::snapshot::Snapshot) -> Held {
+        let mut held = Held::default();
+        for d in &snapshot.dists {
+            let dist = dist_name(&d.name);
+            for pkg in d.provides.keys() {
+                held.packages.entry(pkg.clone()).or_insert_with(|| dist.clone());
+            }
+            held.dists.insert(dist, d.name.clone());
+        }
+        held
+    }
+}
+
+/// What `Locked::held` gives the resolver
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Held {
+    /// package => the project's dist name that provides it
+    pub(crate) packages: std::collections::HashMap<String, String>,
+    /// the project's dist name => its release, by name and version
+    pub(crate) dists: std::collections::HashMap<String, String>,
+    /// what a conflict names the snapshot's pins by (`Locked::name`)
+    pub(crate) name: String,
+    /// what a conflict with the snapshot's pins says to do
+    pub(crate) hint: String,
+}
+
+impl Held {
+    /// Whether a requirement's `who` (`Constraint::why`) is the snapshot's pin
+    pub(crate) fn is_snapshot(&self, who: &str) -> bool {
+        !self.name.is_empty() && who.starts_with(&self.name)
+    }
+}
+
+/// What a conflict with the project's versions says to do, for `bead run --with`
+pub(crate) fn held_hint(snapshot_name: &str) -> String {
+    format!("bead run --with adds to the project without changing its versions ({snapshot_name}); to let them change, add the module to the project with `bead add`.")
 }
 
 impl Ctx {

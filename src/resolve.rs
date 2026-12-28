@@ -315,6 +315,9 @@ pub(crate) struct Resolver<'a> {
     /// who asks for a cpanfile requirement, where it isn't the cpanfile: `bead run --with`'s
     /// extras, in the cpanfile of the environment it adds to a project
     pub(crate) root_why: HashMap<String, String>,
+    /// `bead run --with` in a project: the project's dists, which hold their packages and
+    /// releases (`Locked::held`)
+    pub(crate) held: Option<&'a crate::context::Held>,
 }
 
 /// A requirement on a module that nothing asked for, which narrows it wherever it's asked
@@ -638,7 +641,7 @@ impl<'a> Resolver<'a> {
                     let want = r.get(pkg).unwrap_or("0").to_string();
                     let lines = work.why(pkg);
                     if carried.get(pkg).is_some_and(|(s, _)| s == &want) {
-                        stuck.push(not_satisfied_message(pkg, &a.distname(), v, &lines, self.pin_for(pkg).is_some()));
+                        stuck.push(self.held_hint(not_satisfied_message(pkg, &a.distname(), v, &lines, self.pin_for(pkg).is_some()), &lines));
                     } else {
                         tighter.push((pkg.clone(), (want, lines)));
                     }
@@ -648,7 +651,7 @@ impl<'a> Resolver<'a> {
                 stuck.extend(tighter.iter().filter_map(|(pkg, (_, lines))| {
                     let (p, _) = picks.iter().find(|(p, _)| self.repo.by_path(p).is_some_and(|a| a.provides_pkg(pkg)))?;
                     let a = self.repo.by_path(p)?;
-                    Some(not_satisfied_message(pkg, &a.distname(), &a.version_str_for(pkg), lines, self.pin_for(pkg).is_some()))
+                    Some(self.held_hint(not_satisfied_message(pkg, &a.distname(), &a.version_str_for(pkg), lines, self.pin_for(pkg).is_some()), lines))
                 }));
                 bail!("{}", stuck.concat());
             }
@@ -687,7 +690,7 @@ impl<'a> Resolver<'a> {
             let lines = work.why.entry(c.module.clone()).or_default();
             lines.push(Asked::new(&c.req, &c.why));
             if work.wanted.try_add(&c.module, &c.req).is_err() {
-                bail!("{}", conflict_message(&c.module, lines));
+                bail!("{}", self.held_hint(conflict_message(&c.module, lines), lines));
             }
         }
         // from an earlier pass: who asked, so a conflict names them, not what's carried
@@ -699,7 +702,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             if work.wanted.try_add(m, req).is_err() {
-                bail!("{}", conflict_message(m, lines));
+                bail!("{}", self.held_hint(conflict_message(m, lines), lines));
             }
         }
         work.queue.extend(root.map.iter().map(|(m, v)| Item { parent: None, module: m.clone(), req: v.clone(), phases: 0, depth: 0 }));
@@ -795,7 +798,7 @@ impl<'a> Resolver<'a> {
                     if self.front.is_main() {
                         let mut lines = work.why(m);
                         lines.push(Asked { req: new.clone(), who: who.clone(), phases });
-                        return anyhow!("{}", conflict_message(m, &lines));
+                        return anyhow!("{}", self.held_hint(conflict_message(m, &lines), &lines));
                     }
                     anyhow!("Found conflicting requirement for {}: '{}' <=> '{}' ({}): {}\n", m, old, new, who, strip_illegal(&e))
                 })?;
@@ -829,11 +832,37 @@ impl<'a> Resolver<'a> {
     /// distroprefs.
     pub(crate) fn usable(&self, a: &Artifact, pin: Option<&Pin>) -> bool {
         self.build_ok(a)
+            && self.held_release(&a.distname())
             && match pin {
                 Some(p) => p.matches(a),
                 // and a build from a repo or a patched tarball is only for those asking for it
                 None => !Pin::from_elsewhere(a),
             }
+    }
+
+    /// A conflict's message, with what to do when the project's versions (`bead run --with`)
+    /// are among the requirements in it: `Held::hint`
+    pub(crate) fn held_hint(&self, msg: String, lines: &[Asked]) -> String {
+        match self.held {
+            Some(h) if lines.iter().any(|l| h.is_snapshot(&l.who)) => format!("{msg}{}\n", h.hint),
+            _ => msg,
+        }
+    }
+
+    /// Not another release of a dist the project holds (`bead run --with`): only its own
+    /// (a release named without a version holds nothing by name)
+    fn held_release(&self, distvname: &str) -> bool {
+        self.held.is_none_or(|h| h.dists.get(&crate::context::dist_name(distvname)).is_none_or(|v| v == distvname || split_distvname(v).1.is_none()))
+    }
+
+    /// Whether the release `distvname`, with `provides`, fits every requirement on what it
+    /// provides (`accepts_all`). A package the project holds is the project's dist's to
+    /// provide (`bead run --with`): another dist's copy of it doesn't count
+    /// (Types-Serialiser's JSON::PP::Boolean 1.01, with JSON-PP-4.19's pinned).
+    pub(crate) fn accepts(&self, root: &Requirements, distvname: &str, provides: &BTreeMap<String, Option<String>>) -> bool {
+        let Some(held) = self.held else { return accepts_all(root, provides) };
+        let dist = crate::context::dist_name(distvname);
+        provides.iter().all(|(pkg, v)| held.packages.get(pkg).is_some_and(|h| h != &dist) || root.accepts_module(pkg, v.as_deref().filter(|s| !s.is_empty()).unwrap_or("0")))
     }
 
     /// Is it the project's to provide, not core's: `core` is `App::core` (the one core rule,
@@ -878,7 +907,10 @@ impl<'a> Resolver<'a> {
     }
 
     pub(crate) fn find_in_snapshot(&self, module: &str, root: &Requirements) -> Option<&'a SnapshotDist> {
-        let d = self.snapshot?.find_module(module)?;
+        let snapshot = self.snapshot?;
+        // a package the project holds: its dist, not an extra's that declares it too
+        let held = self.held.and_then(|h| h.dists.get(h.packages.get(module)?)).and_then(|v| snapshot.dists.iter().find(|d| &d.name == v && d.provides.contains_key(module)));
+        let d = held.or_else(|| snapshot.find_module(module))?;
         // pinned elsewhere: the snapshot's dist counts only if its build is from there
         match self.pin_for(module) {
             Some(Pin::Dist(dv, path)) if dv != &d.name || path.as_ref().is_some_and(|p| !same_pause_path(&d.pathname, p)) => return None,
@@ -891,7 +923,7 @@ impl<'a> Resolver<'a> {
             Some(p @ (Pin::Url(_) | Pin::Git(..))) if self.repo.find_dist_where(module, &d.name, |a| p.matches(a)).is_none() => return None,
             _ => {}
         }
-        accepts_all(root, &d.provides).then_some(d)
+        self.accepts(root, &d.name, &d.provides).then_some(d)
     }
 }
 
@@ -979,6 +1011,7 @@ mod resolver_tests {
             picker: Picker::builds(),
             graph: Default::default(),
             root_why: HashMap::new(),
+            held: None,
         }
     }
 

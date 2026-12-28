@@ -101,14 +101,55 @@ fn compact_line(line: &str) -> String {
     }
     // several specs on a line (each without spaces), else the line is one spec
     let tokens: Vec<&str> = t.split_whitespace().collect();
-    let each: Option<Vec<String>> = if tokens.len() > 1 { tokens.iter().map(|s| with_line(s).ok()).collect() } else { None };
-    each.map(|v| v.concat()).or_else(|| with_line(t).ok()).unwrap_or_else(|| format!("{line}\n"))
+    let each: Option<Vec<String>> = if tokens.len() > 1 { tokens.iter().map(|s| spec_line(s).ok()).collect() } else { None };
+    each.map(|v| v.concat()).or_else(|| spec_line(t).ok()).unwrap_or_else(|| format!("{line}\n"))
 }
 
-/// `--with Foo>=1.0` as a cpanfile line: `requires 'Foo', '1.0';`. The spec is read as
-/// `bead add` reads one: `Foo`, `Foo@1.0` (exactly), `Foo>=1.0,<2`.
+/// A block's compact spec as a cpanfile line: `requires 'Foo', '1.0';`. Read as `bead add`
+/// reads a module: `Foo`, `Foo@1.0` (exactly), `Foo>=1.0,<2` (a source goes on a cpanfile line
+/// of the block's own, which is read next to the script).
+fn spec_line(spec: &str) -> Result<String, String> {
+    let s = crate::cpanfile_edit::parse_spec(spec).map_err(|e| format!("{e:#}"))?;
+    Ok(format!("{}\n", crate::cpanfile_edit::requires_stmt("requires", &s)))
+}
+
+/// What `--with SPEC` asks for, read as `bead add` reads its argument: a module (`Foo`,
+/// `Foo@1.0` exactly, `Foo>=1.0,<2`, `Foo/Bar.pm`), or a module from a source (`Foo@./dir`,
+/// `Foo@../Foo-1.0.tar.gz`, `Foo@dist:AUTHOR/Foo-1.0.tar.gz`, `Foo@git+URL#REF`,
+/// `Foo@https://...`). A local path is the caller's, made absolute: the environment's
+/// cpanfile is elsewhere.
+pub fn with_spec(spec: &str) -> Result<crate::cpanfile_edit::Spec, String> {
+    use crate::target::{Source, Target};
+    let hint = |s: &Source| match s {
+        Source::File(p) | Source::Dir(p) => crate::project::local_main_module(p),
+        _ => None,
+    };
+    let (target, source) = crate::target::parse_add_as(spec.trim(), "bead run --with", hint).map_err(|e| format!("--with {}: {e}", spec.trim()))?;
+    let Target::Module { name, version } = target else { unreachable!("parse_add's target is a module") };
+    let opts = match source {
+        None => vec![],
+        Some(Source::Url(u)) => vec![("url".into(), u)],
+        Some(Source::Dist(d)) => vec![("dist".into(), d)],
+        Some(Source::Git { url, git_ref }) => std::iter::once(("git".to_string(), url)).chain(git_ref.map(|r| ("ref".to_string(), r))).collect(),
+        Some(Source::File(abs) | Source::Dir(abs)) => {
+            // `../x` from a subdirectory names the environment as `/abs/x` does (a symlink
+            // stays the link, as bead add writes it). Windows' absolute paths have no `..`
+            // already, and its canonical ones are `\\?\` paths, which aren't a file URL's
+            #[cfg(unix)]
+            let abs = match (abs.parent().and_then(|d| std::fs::canonicalize(d).ok()), abs.file_name()) {
+                (Some(d), Some(f)) => d.join(f),
+                _ => abs,
+            };
+            vec![("url".into(), crate::http::file_url(&abs))]
+        }
+    };
+    Ok(crate::cpanfile_edit::Spec { module: name, version: version.filter(|v| !v.is_empty() && v != "0"), opts, keep_source: false })
+}
+
+/// `--with SPEC` as a cpanfile line (`with_spec`): `requires 'Foo', '1.0';`,
+/// `requires 'Foo', git => 'https://...', ref => 'v1';`
 pub fn with_line(spec: &str) -> Result<String, String> {
-    let s = crate::cpanfile_edit::parse_spec(spec).map_err(|e| format!("--with {}: {e:#}", spec.trim()))?;
+    let s = with_spec(spec)?;
     Ok(format!("{}\n", crate::cpanfile_edit::requires_stmt("requires", &s)))
 }
 
@@ -234,7 +275,14 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
             Stale::Perl(now, was) => eprintln!("bead run: the script's environment was built for perl {was}, and this is perl {now}; installing it again"),
             _ => eprintln!("bead run: the script's environment is out of date: {}; installing it again", stale.reason(&ctx)),
         }
-        let code = install_for(&ctx, caller_perl(&ctx), block.is_none() && r.with.is_empty());
+        let perl = caller_perl(&ctx);
+        if let Some(p) = &perl
+            && let Err(e) = check_with_perl(&r.with, p, "the script runs with perl")
+        {
+            crate::print_error(e);
+            return ExitCode::from(1);
+        }
+        let code = install_for(&ctx, perl, block.is_none() && r.with.is_empty());
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -338,16 +386,19 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     ctx.opts.pure_perl = Some(pure_perl.on);
     ctx.prefs_root = Some(root.clone());
     ctx.pin_root = Some(root.clone());
-    let extras = r.with.iter().filter_map(|s| crate::cpanfile_edit::parse_spec(s).ok().map(|s| s.module)).collect();
-    ctx.locked = Some(std::sync::Arc::new(crate::context::Locked { snapshot: snapshot.clone(), name: format!("the project's {}", p.snapshot_name()), extras }));
+    let extras = r.with.iter().filter_map(|s| with_spec(s).ok().map(|s| s.module)).collect();
+    ctx.locked = Some(std::sync::Arc::new(crate::context::Locked::new(snapshot.clone(), format!("the project's {}", p.snapshot_name()), &p.snapshot_name(), extras)));
     let recorded = std::fs::read_to_string(&env_json).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     if let Some(stale) = crate::project_state::check(&ctx, recorded.as_ref(), true) {
         if !matches!(stale, crate::project_state::Stale::NotInstalled) {
             eprintln!("bead run: the environment --with adds to the project is out of date: {}; installing it again", stale.reason(&ctx));
         }
+        if let Err(e) = check_with_perl(&r.with, &perl, "the project's perl is") {
+            return fail(e, 1);
+        }
+        // a conflict with the project's versions says what to do itself (`Held::hint`)
         let code = install_for(&ctx, Some(perl), false);
         if code != ExitCode::SUCCESS {
-            eprintln!("bead run --with adds to the project without changing its versions ({}); to let them change, add the module to the project with `bead add`.", p.snapshot_name());
             return code;
         }
     }
@@ -363,6 +414,22 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     args.extend(r.rest);
     ctx.prepared = true;
     crate::project::run_from_main_cli(ctx, args)
+}
+
+/// `--with 'perl>=5.36'` against the perl the environment is built for, which bead names to
+/// the install itself: the install's error would blame BEAD_PERL and the cpanfile. `whose`
+/// is how the error names that perl ("the project's perl is").
+fn check_with_perl(with: &[String], perl: &Path, whose: &str) -> Result<(), String> {
+    for spec in with {
+        let Ok(s) = with_spec(spec) else { continue };
+        let Some(want) = s.version.filter(|_| s.module == "perl") else { continue };
+        let Ok(found) = crate::perl::Perl::detect_cached(perl) else { continue };
+        if !crate::engine::satisfy_version(&found.version, &want) {
+            let hint = crate::perls::decimal_hint(&want).unwrap_or_default();
+            return Err(format!("error: --with {} needs perl {}{hint}, and {whose} {} ({})", spec.trim(), crate::resolve::show_req(&want), crate::perl::dotted(&found.version), perl.display()));
+        }
+    }
+    Ok(())
 }
 
 /// The environment `--with` adds to a project: named by its cpanfile (the project's and the
@@ -390,8 +457,9 @@ fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_
 
 /// What the environment `--with` adds to a project must keep: every dist the project's
 /// snapshot pins at its version, the project's builds of them on @INC (another build of an
-/// XS dist would load another .so), the project's perl, and no package of the project's in
-/// a dist of the extras' too (one would hide the other on @INC).
+/// XS dist would load another .so), the project's perl, and no .pm file of the project's in a
+/// dist of the extras' too (one would hide the other on @INC). A package both declare in
+/// files of their own is fine.
 fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &serde_json::Value, snap_name: &str) -> Result<(), String> {
     let layered = crate::snapshot::Snapshot::load(&dir.join("cpanfile.snapshot")).map_err(|e| format!("{}: {e:#}", dir.join("cpanfile.snapshot").display()))?;
     let env: serde_json::Value = std::fs::read_to_string(dir.join(".bead/env.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -399,15 +467,24 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
     let mut extras = vec![];
     for d in &layered.dists {
         match ours.get(&d.info().dist) {
-            Some(o) if o.name != d.name => return Err(format!("the project's {snap_name} pins {}, and the environment --with adds has {}: bead run --with doesn't change the project's versions", o.name, d.name)),
+            Some(o) if o.name != d.name => return Err(format!("the project's {snap_name} pins {}, and the environment --with adds has {}\n{}", o.name, d.name, crate::context::held_hint(snap_name))),
             Some(_) => {}
             None => extras.push(d),
         }
     }
+    // a package in both is fine in two files (Types-Serialiser declares JSON::PP::Boolean in
+    // Types/Serialiser.pm, JSON-PP in JSON/PP/Boolean.pm); the same file in both hides one
+    let builds = Builds::new(project_env, &env);
     for d in &extras {
         for pkg in d.provides.keys() {
-            if let Some(o) = project.dists.iter().find(|o| o.provides.contains_key(pkg)) {
-                return Err(format!("{pkg} is in both {} (the project's) and {} (what --with adds): one would hide the other on @INC", o.name, d.name));
+            let Some(o) = project.dists.iter().find(|o| o.provides.contains_key(pkg)) else { continue };
+            let hidden = match (builds.module_files(&o.name), builds.module_files(&d.name)) {
+                (Some(ours), Some(theirs)) => ours.keys().find(|f| theirs.contains_key(*f)).cloned(),
+                // a build that can't be read: the package name is all there is to go by
+                _ => Some(format!("{}.pm", pkg.replace("::", "/"))),
+            };
+            if let Some(file) = hidden {
+                return Err(format!("{file} is in both {} (the project's) and {} (what --with adds): the one first on @INC would hide the other", o.name, d.name));
             }
         }
     }
@@ -426,6 +503,36 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
         return Err(format!("the environment --with adds doesn't load the project's build {missing}: it would run other builds than the project's"));
     }
     Ok(())
+}
+
+/// The builds the project's and the layered environment's env.json put on @INC, by their
+/// release's name ("JSON-PP-4.19"), loaded when they're asked for
+struct Builds {
+    dirs: std::collections::HashMap<String, PathBuf>,
+    loaded: std::cell::RefCell<std::collections::HashMap<String, Option<std::collections::BTreeMap<String, PathBuf>>>>,
+}
+
+impl Builds {
+    fn new(project_env: &serde_json::Value, env: &serde_json::Value) -> Builds {
+        let mut dirs = std::collections::HashMap::new();
+        for e in [project_env, env] {
+            for lib in e["inc"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(Path::new) {
+                // .../AUTHOR/Foo-1.0/blib/lib (or blib/arch)
+                if let Some(dir) = lib.parent().filter(|b| b.ends_with("blib")).and_then(Path::parent)
+                    && let Some(name) = dir.file_name()
+                {
+                    dirs.entry(name.to_string_lossy().into_owned()).or_insert_with(|| dir.to_path_buf());
+                }
+            }
+        }
+        Builds { dirs, loaded: Default::default() }
+    }
+
+    /// The .pm files a release's build puts on @INC ("JSON/PP/Boolean.pm"), None when its
+    /// build isn't known or can't be read
+    fn module_files(&self, name: &str) -> Option<std::collections::BTreeMap<String, PathBuf>> {
+        self.loaded.borrow_mut().entry(name.to_string()).or_insert_with(|| crate::store::Artifact::load(self.dirs.get(name)?).ok().map(|a| a.module_files())).clone()
+    }
 }
 
 /// What runs `target` under exec: perl for a perl script (`script`: it is one), and for a
@@ -581,6 +688,20 @@ mod tests {
         assert!(with_line("1Foo").is_err(), "not a module name");
         assert!(with_line("Foo'; system('x'); '").is_err());
         assert!(with_line(">=1").is_err());
+        // the targets bead add takes
+        assert_eq!(with_line("Foo/Bar.pm").unwrap(), "requires 'Foo::Bar';\n", "a module as perl names its file");
+        assert_eq!(with_line("Foo@dist:AUTHOR/Foo-1.0.tar.gz").unwrap(), "requires 'Foo', dist => 'AUTHOR/Foo-1.0.tar.gz';\n");
+        assert_eq!(with_line("Foo@git+https://example.com/Foo.git#v1").unwrap(), "requires 'Foo', git => 'https://example.com/Foo.git', ref => 'v1';\n");
+        assert_eq!(with_line("Foo@https://example.com/Foo-1.0.tar.gz").unwrap(), "requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz';\n");
+        let dir = std::env::temp_dir().join(format!("bead-with-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = with_line(&format!("Foo@{}", dir.display())).unwrap();
+        let real = if cfg!(unix) { std::fs::canonicalize(&dir).unwrap() } else { dir.clone() };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(l, format!("requires 'Foo', url => '{}';\n", crate::http::file_url(&real)));
+        let e = with_line("dist:AUTHOR/Foo-1.0.tar.gz").unwrap_err();
+        assert!(e.contains("bead run --with needs the module name") && e.contains("bead run --with Its::Module@dist:AUTHOR/Foo-1.0.tar.gz"), "{e}");
+        assert!(with_line("Foo@./no-such-dir-here").unwrap_err().contains("no such file or directory"));
     }
 
     #[test]
@@ -656,10 +777,38 @@ mod tests {
         let e = check(&other, ok_env.clone()).unwrap_err();
         assert!(e.contains("pins Foo-1.0") && e.contains("has Foo-1.1"), "{e}");
 
+        // a package of the project's in an extra's dist: refused when the two builds have
+        // the same file, as they're on @INC; fine in a file of the extra's own
         let mut dup = layered.clone();
-        dup.add(dist("Baz-3.0", "A/AU/AUTHOR/Baz-3.0.tar.gz", &[("Foo::Util", "3.0")]));
+        dup.add(dist("Baz-3.0", "A/AU/AUTHOR/Baz-3.0.tar.gz", &[("Baz", "3.0"), ("Foo::Util", "3.0")]));
         let e = check(&dup, ok_env.clone()).unwrap_err();
-        assert!(e.contains("Foo::Util is in both Foo-1.0") && e.contains("Baz-3.0"), "{e}");
+        assert!(e.contains("Foo/Util.pm is in both Foo-1.0") && e.contains("Baz-3.0"), "no builds to go by: the package's file {e}");
+        let build = |name: &str, files: &[&str]| {
+            let b = dir.join("b").join(name);
+            for f in files {
+                let p = b.join("blib/lib").join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, "1;\n").unwrap();
+            }
+            std::fs::create_dir_all(b.join("blib/meta")).unwrap();
+            // (the file list is read again)
+            let _ = std::fs::remove_file(b.join("blib/meta/bead-files.json"));
+            std::fs::write(b.join("blib/meta/install.json"), serde_json::json!({"name": name.rsplit_once('-').unwrap().0, "provides": {}}).to_string()).unwrap();
+            b.join("blib/lib").display().to_string()
+        };
+        let foo = build("Foo-1.0", &["Foo.pm", "Foo/Util.pm"]);
+        let baz = build("Baz-3.0", &["Baz.pm"]);
+        let built_env = serde_json::json!({"perl": perl, "inc": [foo, baz]});
+        let built_project_env = serde_json::json!({"perl": perl, "inc": [foo]});
+        let check_built = |layered: &Snapshot| {
+            std::fs::write(dir.join("cpanfile.snapshot"), layered.emit()).unwrap();
+            std::fs::write(dir.join(".bead/env.json"), built_env.to_string()).unwrap();
+            check_layer(&project, &dir, &built_project_env, "cpanfile.snapshot")
+        };
+        assert_eq!(check_built(&dup), Ok(()), "Foo::Util in Baz.pm hides nothing");
+        build("Baz-3.0", &["Foo/Util.pm"]);
+        let e = check_built(&dup).unwrap_err();
+        assert!(e.contains("Foo/Util.pm is in both Foo-1.0 (the project's) and Baz-3.0"), "{e}");
 
         let e = check(&layered, serde_json::json!({"perl": perl, "inc": ["/b/Foo-1.0-rebuilt/blib/lib"]})).unwrap_err();
         assert!(e.contains("/b/Foo-1.0/blib/lib"), "{e}");

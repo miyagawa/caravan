@@ -7,7 +7,7 @@
 //! The policies that pass a release over for an older one are here too: the cooldown and
 //! the perl ceiling. cpanm's `--cascade-search` is a mode of the list (`Picker::cascade`).
 
-use super::{accepts_all, artifact_perl_too_new, same_pause_path, Query, Resolver};
+use super::{artifact_perl_too_new, same_pause_path, Query, Resolver};
 use crate::cpanfile::CpanFile;
 use crate::dist::Dist;
 use crate::engine::{perl_too_new, satisfy_version};
@@ -663,7 +663,7 @@ impl Picker {
                 // --frozen: only the snapshot's dist, when the engine built from a source
                 // that isn't a release (a directory that moved on to another version)
                 let pinned = |a: &Artifact| !r.frozen || q.dist.is_none_or(|d| d.name == a.distname());
-                repo.find_match(module, |a| picked.contains(&a.path) && ok(a) && pinned(a) && accepts_all(root, a.provides())).map(Some)
+                repo.find_match(module, |a| picked.contains(&a.path) && ok(a) && pinned(a) && r.accepts(root, &a.distname(), a.provides())).map(Some)
             }
             Source::Snapshot => {
                 let d = q.dist?;
@@ -732,7 +732,7 @@ impl Picker {
                 });
                 let floor = latest.as_deref().and_then(Version::parse);
                 let pick = |floor: Option<&Version>, fits: &dyn Fn(&Artifact) -> bool| {
-                    repo.find_match(module, |a| ok(a) && from_owner(a) && accepts_all(root, a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
+                    repo.find_match(module, |a| ok(a) && from_owner(a) && r.accepts(root, &a.distname(), a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
                 };
                 // not a release that needs a newer perl than the cpanfile's: a task
                 // would pass it over
