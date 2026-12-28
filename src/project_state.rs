@@ -4,7 +4,7 @@
 //! the feature selection; nothing else is kept. Installs take `.bead/lock`, so concurrent
 //! runs build once, and env.json is written last, so a run never sees a half-built install.
 //!
-//! A project may have several cpanfiles (`--cpanfile FILE`, or PERL_CARMEL_CPANFILE): each has
+//! A project may have several cpanfiles (`--cpanfile FILE`): each has
 //! its own snapshot (FILE.snapshot) and its own installed state (`Project::state`), so switching
 //! between them reinstalls nothing; the artifact repository is shared. `project()` is the one
 //! place those paths come from.
@@ -16,9 +16,9 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// The cpanfile named for this run (`--cpanfile FILE`, else PERL_CARMEL_CPANFILE), made
-/// absolute against the directory bead was started in, and whether `--cpanfile` named it
-static NAMED: OnceLock<Option<(PathBuf, bool)>> = OnceLock::new();
+/// The cpanfile named for this run (`--cpanfile FILE`), made absolute against the directory
+/// bead was started in
+static NAMED: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// a script's or a tool's environment: its own cpanfile, not the one named
 static IGNORE_NAMED: AtomicBool = AtomicBool::new(false);
 
@@ -32,7 +32,7 @@ fn absolute_cpanfile(p: &str) -> PathBuf {
     }
 }
 
-/// Set the cpanfile `--cpanfile` named (None: PERL_CARMEL_CPANFILE's, if any). Called once,
+/// Set the cpanfile `--cpanfile` named, if any. Called once,
 /// before anything looks the project up. Err: `--cpanfile` named a file that isn't there.
 pub(crate) fn set_named(arg: Option<&str>) -> Result<(), String> {
     let named = match arg {
@@ -45,22 +45,12 @@ pub(crate) fn set_named(arg: Option<&str>) -> Result<(), String> {
             if !p.is_file() {
                 return Err(format!("--cpanfile {a}: there's no {}", p.display()));
             }
-            Some((p, true))
+            Some(p)
         }
-        None => from_env(),
+        None => None,
     };
     let _ = NAMED.set(named);
     Ok(())
-}
-
-fn from_env() -> Option<(PathBuf, bool)> {
-    cpanfile_env().map(|p| (absolute_cpanfile(&p), false))
-}
-
-/// PERL_CARMEL_CPANFILE, when it names a file: Carmel tests it for truth, so an empty one
-/// or `0` is as good as unset
-pub(crate) fn cpanfile_env() -> Option<String> {
-    std::env::var("PERL_CARMEL_CPANFILE").ok().filter(|p| !p.is_empty() && p != "0")
 }
 
 /// The cpanfile named for this run, if one was
@@ -68,12 +58,7 @@ pub(crate) fn named() -> Option<&'static Path> {
     if IGNORE_NAMED.load(Ordering::Relaxed) {
         return None;
     }
-    NAMED.get_or_init(from_env).as_ref().map(|(p, _)| p.as_path())
-}
-
-/// Whether `--cpanfile` (not the environment) named the cpanfile
-pub(crate) fn named_by_arg() -> bool {
-    !IGNORE_NAMED.load(Ordering::Relaxed) && NAMED.get().and_then(|n| n.as_ref()).is_some_and(|(_, a)| *a)
+    NAMED.get().and_then(|n| n.as_deref())
 }
 
 /// A script's or a tool's environment: the cpanfile named for the run isn't its own

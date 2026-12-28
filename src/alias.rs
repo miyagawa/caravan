@@ -534,12 +534,15 @@ fn carmel(args: &[String]) -> Result<Vec<String>, Stop> {
         }
         Ok(out)
     };
+    // PERL_CARMEL_CPANFILE is --cpanfile; Carmel tests it for truth, so "" and "0" are unset
+    let cpanfile: Vec<String> = std::env::var("PERL_CARMEL_CPANFILE").ok().filter(|f| !f.is_empty() && f != "0").map(|f| vec!["--cpanfile".into(), f]).unwrap_or_default();
+    let with = |cmd: &[&str]| s(cmd).into_iter().chain(cpanfile.iter().cloned()).collect::<Vec<_>>();
     match cmd {
         "help" | "-h" | "--help" => Err(Stop::Help),
         "version" | "--version" => Ok(s(&["--version"])),
-        "install" => options(s(&["install"]), &["--frozen", "-v", "--verbose", "-q", "--quiet"]),
-        "rollout" => options(s(&["install", "--frozen", "--local", "--with-test", "--with-develop"]), &["-v", "--verbose", "-q", "--quiet"]),
-        "exec" => Ok(exec(rest)),
+        "install" => options(with(&["install"]), &["--frozen", "-v", "--verbose", "-q", "--quiet"]),
+        "rollout" => options(with(&["install", "--frozen", "--local", "--with-test", "--with-develop"]), &["-v", "--verbose", "-q", "--quiet"]),
+        "exec" => Ok(with(&["exec"]).into_iter().chain(exec(rest).into_iter().skip(1)).collect()),
         c => Err(refused(t, &format!("`carmel {c}`"))),
     }
 }

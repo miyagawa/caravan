@@ -1,4 +1,4 @@
-# bead: several cpanfiles in one project. `--cpanfile FILE` (or PERL_CARMEL_CPANFILE) picks
+# bead: several cpanfiles in one project. `--cpanfile FILE` (bead carmel: PERL_CARMEL_CPANFILE) picks
 # one; each has its own FILE.snapshot and its own installed state (.bead/env.json for the
 # project's cpanfile, .bead/projects/<name>/ for another), so switching back and forth
 # reinstalls nothing and `bead exec` never runs with the other file's modules. Two cpanfiles
@@ -48,8 +48,10 @@ subtest 'alternating installs and execs' => sub {
         is $app->stdout, "Class::Tiny\n", "--cpanfile=FILE, then --";
         {
             local $ENV{PERL_CARMEL_CPANFILE} = "cpanfile.dev";
+            $app->run("carmel", "exec", "perl", "-e", $probe);
+            is $app->stdout, "Class::Tiny\n", "PERL_CARMEL_CPANFILE names it for bead carmel";
             $app->run("exec", "perl", "-e", $probe);
-            is $app->stdout, "Class::Tiny\n", "PERL_CARMEL_CPANFILE names it too";
+            is $app->stdout, "Try::Tiny\n", "... and not for the main CLI";
         }
 
         $app->run("run", "-e", $probe);
@@ -132,9 +134,9 @@ subtest 'from a subdirectory' => sub {
         is $app->stdout, "Try::Tiny\n", "round $round: exec from the subdirectory";
         {
             local $ENV{PERL_CARMEL_CPANFILE} = "../cpanfile.dev";
-            $app->run_in_dir('sub', "run", "-e", $probe);
+            $app->run_in_dir('sub', "carmel", "exec", "perl", "-e", $probe);
             is $app->stdout, "Class::Tiny\n", "a relative PERL_CARMEL_CPANFILE is from where bead runs";
-            unlike $app->stderr, $notice;
+            is $app->stderr, "";
         }
         $app->run_in_dir('sub', "run", "-e", $probe);
         unlike $app->stderr, $notice, "round $round: no reinstall";
@@ -201,7 +203,7 @@ subtest 'a rollout clash is refused' => sub {
 };
 
 # a project with only another cpanfile (from Carton's xt/cli/cpanfile.t): --cpanfile or an
-# absolute PERL_CARMEL_CPANFILE (Carton's PERL_CARTON_CPANFILE) names it, it gets
+# absolute PERL_CARMEL_CPANFILE with bead carmel names it, it gets
 # FILE.snapshot and no cpanfile.snapshot, and list, exec and install --frozen use it
 subtest 'only another cpanfile' => sub {
     for my $how ("--cpanfile", "env") {
@@ -210,16 +212,16 @@ subtest 'only another cpanfile' => sub {
         $app->write_file('cpanfile.foo', "requires 'Try::Tiny', '== 0.11';\n");
         my $abs = $app->dir->child('cpanfile.foo')->absolute->stringify;
         local $ENV{PERL_CARMEL_CPANFILE} = $how eq "env" ? $abs : undef;
-        my @opt = $how eq "env" ? () : ("--cpanfile", "cpanfile.foo");
-        $app->run_ok("install", @opt);
+        my @cmd = $how eq "env" ? ("carmel", "install") : ("install", "--cpanfile", "cpanfile.foo");
+        $app->run_ok(@cmd);
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$how: no cpanfile.snapshot";
         ok $app->dir->child('cpanfile.foo.snapshot')->exists, "$how: cpanfile.foo.snapshot";
         like $app->dir->child('cpanfile.foo.snapshot')->slurp, qr/^  Try-Tiny-0\.11$/m, "$how: ... pinning Try-Tiny-0.11";
-        $app->run_ok("install", "--frozen", @opt);
+        $app->run_ok(@cmd, "--frozen");
+        $app->run_ok("list", "--cpanfile", $abs);
+        like $app->stdout, qr/^Try::Tiny \(0\.11\)$/m, "$how: list --cpanfile";
         local $ENV{PERL_CARMEL_CPANFILE} = $abs;
-        $app->run_ok("list");
-        like $app->stdout, qr/^Try::Tiny \(0\.11\)$/m, "$how: list with PERL_CARMEL_CPANFILE";
-        $app->run_ok("exec", "perl", "-MTry::Tiny", "-e", 'print $Try::Tiny::VERSION');
+        $app->run_ok("carmel", "exec", "perl", "-MTry::Tiny", "-e", 'print $Try::Tiny::VERSION');
         is $app->stdout, "0.11", "$how: exec loads Try::Tiny 0.11";
     }
 };

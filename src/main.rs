@@ -1136,7 +1136,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
 }
 
 /// The project a directory above this one is (as `find_project` finds it from here, a
-/// cpanfile up to the Git root, not $HOME's), whatever --cpanfile or PERL_CARMEL_CPANFILE name
+/// cpanfile up to the Git root, not $HOME's), whatever --cpanfile names
 fn parent_project() -> Option<PathBuf> {
     let start = std::env::current_dir().ok()?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1154,7 +1154,7 @@ fn parent_project() -> Option<PathBuf> {
 /// The project the main CLI acts on: the nearest directory with a cpanfile, from
 /// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
 /// $HOME itself (a stray one there shouldn't capture every directory below it).
-/// `--cpanfile FILE` or PERL_CARMEL_CPANFILE names the cpanfile instead: its directory is the root.
+/// `--cpanfile FILE` names the cpanfile instead: its directory is the root.
 pub(crate) fn find_project() -> Option<PathBuf> {
     if let Some(p) = project_state::named() {
         return p.is_file().then(|| p.parent().map(PathBuf::from)).flatten();
@@ -1546,14 +1546,14 @@ fn real_main() -> ExitCode {
             let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
             // --cpanfile names the project's environment: a script's own isn't it (--with adds
             // to the project's)
-            if project_state::named_by_arg() && r.script {
+            if project_state::named().is_some() && r.script {
                 eprintln!("error: bead run --cpanfile runs with a project's cpanfile; --script makes a script's own environment");
                 return ExitCode::from(2);
             }
-            let block = block.filter(|_| !project_state::named_by_arg());
+            let block = block.filter(|_| project_state::named().is_none());
             // `bead run ./tool` for a `#!/usr/bin/env -S bead run --script` tool: as its #! runs it
             let mut r = r;
-            if !project_state::named_by_arg() && r.rest.first().and_then(|t| script::bead_shebang(std::path::Path::new(t))) == Some(true) {
+            if project_state::named().is_none() && r.rest.first().and_then(|t| script::bead_shebang(std::path::Path::new(t))) == Some(true) {
                 r.script = true;
             }
             if script::wanted(&r, block.as_deref(), find_project().is_some()) {

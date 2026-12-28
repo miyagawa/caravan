@@ -77,9 +77,6 @@ pub(crate) enum ToolCommand {
 }
 
 pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
-    // a tool's environment is its own: not a cpanfile named by the shell
-    // SAFETY: bead tool calls this first, while bead has a single thread.
-    unsafe { std::env::remove_var("PERL_CARMEL_CPANFILE") };
     crate::project_state::ignore_named();
     match cmd {
         ToolCommand::Install { .. } | ToolCommand::Upgrade { .. } if crate::platform::unsupported("bead tool install").is_some() => {

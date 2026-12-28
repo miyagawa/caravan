@@ -76,10 +76,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     // running
     user(Some("BEAD_KEEP_PERL5LIB"), Some("exec.keep-perl5lib"), "", "off", "1 (true): bead exec and bead run keep the shell's PERL5LIB after the project's modules. 0 overrides bead.toml."),
     // other programs' variables bead reads
-    user(Some("PERL_CARMEL_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "The cpanfile project commands use. A relative path is from the current directory."),
-    user(Some("PERL_CARTON_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "bead carton only: the cpanfile."),
-    user(Some("PERL_CARTON_PATH"), None, "--path", "local/ next to the cpanfile", "bead carton only: where install puts the modules."),
-    user(Some("PERL_CARTON_MIRROR"), None, "", "public CPAN", "bead carton only: the mirror to install from, a URL or a directory."),
+    user(Some("PERL_CARMEL_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "bead carmel only: the cpanfile its install, rollout and exec use, as --cpanfile FILE. A relative path is from the current directory."),
     user(Some("https_proxy"), None, "", "none", "The proxy for https:// URLs (HTTPS_PROXY works too; lower case wins): http://[user:password@]host:port, or a SOCKS proxy (socks5://, socks5h://, socks4://, socks4a://)."),
     user(Some("http_proxy"), None, "", "none", "The proxy for http:// URLs (HTTP_PROXY works too)."),
     user(Some("all_proxy"), None, "", "none", "The proxy for both when the other two are unset (ALL_PROXY works too)."),

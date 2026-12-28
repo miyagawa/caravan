@@ -14,7 +14,7 @@ pub(crate) struct Ctx {
     /// the project's root (`find_project`), where `.bead/` lives and where `.perl-version`
     /// is looked for; None: the current directory (the carmel and carton front ends)
     pub(crate) root: Option<PathBuf>,
-    /// the cpanfile named (`--cpanfile FILE`, PERL_CARMEL_CPANFILE), absolute; None: the
+    /// the cpanfile named (`--cpanfile FILE`), absolute; None: the
     /// root's `cpanfile`
     pub(crate) cpanfile: Option<PathBuf>,
     /// the project's bead.toml, for a main CLI project command (empty when there's none): its
