@@ -6,6 +6,8 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 - Added `caravan help env` and `caravan help toml`. They show the environment variables and the `caravan.toml` keys, as `man caravan-env` and `man caravan-toml` do.
 - Added the list of build shortcuts that `CARAVAN_DISABLE` and `install.disable` take, each with what it does, to `caravan help env`, `caravan help toml`, the man pages and the website's command reference.
+- Improved build speed for distributions with a `Makefile.PL`. Caravan now tells ExtUtils::MakeMaker which perl is running it, so MakeMaker doesn't start that perl again to check it. On an Apple M5 Max, configure steps take about 15% less time, and Dist::Zilla installs about 5% faster. On machines where starting a process is slow, such as Macs with endpoint security software, the gain is larger.
+  - To turn it off, set `CARAVAN_DISABLE=mm-perl`.
 - Added a warning when `CARAVAN_DISABLE` or `install.disable` names a build shortcut that Caravan doesn't know, such as a typo. Caravan ignores the name and goes on with the others.
 
 ## 1.0.2 - 2026-12-29

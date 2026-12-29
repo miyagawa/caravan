@@ -139,6 +139,14 @@ impl Engine {
         let mut st = ConfigureState::default();
         let pid = std::process::id().to_string();
         let mut mm_opt = self.env_get("PERL_MM_OPT").unwrap_or_default();
+        // MakeMaker otherwise starts a shell and a second perl to check that $^X is a perl
+        // (find_perl); the path is $^X already. It goes first, so the user's PERL= wins.
+        // MakeMaker splits PERL_MM_OPT as a shell would, so a path with whitespace, a quote or
+        // a backslash (Windows) is left out: a stray quote would drop the whole variable
+        let perl_path = self.perl.path.to_string_lossy();
+        if !self.opts.settings.disabled("mm-perl") && !perl_path.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\')) {
+            mm_opt = format!("PERL={perl_path} {mm_opt}");
+        }
         let mut mb_opt = self.env_get("PERL_MB_OPT").unwrap_or_default();
         // no man pages: a build is for the artifact repository, and nothing installs them
         mm_opt.push_str(" INSTALLMAN1DIR=none INSTALLMAN3DIR=none");
