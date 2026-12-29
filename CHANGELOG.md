@@ -11,6 +11,7 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
   - To turn the check off, set `CARAVAN_NO_SIGNATURES=1`.
 - `caravan audit` checks the checksums you've already recorded in the same way, and exits 1 if one is wrong. `--json` lists the results under `archives`.
 - Caravan checks a build it made earlier before other builds can load it. If its archive has the wrong checksum, the build isn't used.
+- Installing a distribution that uses Module::Install's `auto_install` no longer runs CPAN.pm during the build. Before, CPAN.pm could install the distribution's dependencies a second time, into the perl's own library instead of the `-L` directory, and that made the install much slower (#1).
 
 ## 1.0.1 - 2026-12-28
 

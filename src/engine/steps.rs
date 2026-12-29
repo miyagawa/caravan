@@ -221,6 +221,8 @@ impl Engine {
         ];
         if test {
             env.push(("NONINTERACTIVE_TESTING".into(), "1".into()));
+        } else {
+            env.extend(installer_running_env());
         }
         env
     }
@@ -462,6 +464,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_install(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, extra_env: Vec<(String, String)>, env_remove: &[&str]) -> bool {
         let mut env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
+        env.extend(installer_running_env());
         env.extend(extra_env);
         if let Some(a) = &job.pref {
             env.extend(a.env_for("install"));
@@ -539,4 +542,14 @@ mod tests {
         assert_eq!(mm_escape_path("/x/my lib"), r#""/x/my\ lib""#);
         assert_eq!(mb_escape_path("/x/my lib"), r#""/x/my lib""#);
     }
+}
+
+/// The variables that tell Module::AutoInstall an installer is running, for make and `make
+/// install` (their `all` target reaches `config`). Its Makefile runs `Makefile.PL
+/// --installdeps` from `config`, and that installs missing prereqs with CPAN.pm unless
+/// PERL5_CPANPLUS_IS_RUNNING is set. With split-deps, make runs while the runtime prereqs
+/// are still installing, so they can be missing then.
+fn installer_running_env() -> [(String, String); 2] {
+    let pid = std::process::id().to_string();
+    [("PERL5_CPAN_IS_RUNNING".to_string(), pid.clone()), ("PERL5_CPANPLUS_IS_RUNNING".to_string(), pid)]
 }
