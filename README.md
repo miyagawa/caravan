@@ -60,7 +60,7 @@ Then install the man pages: `caravan generate man DIR` writes them into `DIR/man
 
 The main CLI's commands take `-h` (short help) and `--help` (full help). `caravan help COMMAND` opens the command's man page on a terminal once the man pages are installed, and prints the full help otherwise.
 
-The man pages start at `man caravan`. Each command has its own (`man caravan-install`, `man caravan-lib-install`), `man caravan-toml` covers `caravan.toml` keys, and `man caravan-env` covers environment variables.
+The man pages start at `man caravan`. Each command has its own (`man caravan-install`, `man caravan-lib-install`), `man caravan-toml` covers `caravan.toml` keys, and `man caravan-env` covers environment variables. The same reference is on the website, at [caravan.cpanmin.us/commands](https://caravan.cpanmin.us/commands/).
 
 How Caravan works inside, and how it differs from the Perl tools it follows, is in [docs/DESIGN.md](https://github.com/miyagawa/caravan/blob/master/docs/DESIGN.md).
 

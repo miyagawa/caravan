@@ -391,3 +391,39 @@ aside.warning { border-color: var(--primary) }
 @media (prefers-reduced-motion: reduce) {
   .cta svg, .more svg { transition: none }
 }
+
+/* Generated pages: the command reference and the README's guides, compatibility and FAQ */
+.guide.single { grid-template-columns: 1fr }
+.guide.single article { max-width: none }
+.cover h1 code { font: 500 .62em/1.15 var(--mono); letter-spacing: -.03em; overflow-wrap: anywhere }
+.cover .label a { color: inherit }
+.guide nav .label { margin: 20px 0 8px }
+.guide nav .label:first-child { margin-top: 0 }
+.guide h2 code { font-size: .8em; letter-spacing: -.02em }
+.guide section > .block, .guide section > .scroll, .guide section > table { margin-block: 18px }
+.guide section > .scroll { border: 1px solid var(--line); border-radius: 12px }
+.options { margin-top: 18px }
+.options dt { display: block; font-weight: 700; padding-top: 18px; border-top: 1px solid var(--line) }
+.options dt:first-child { border-top: 0; padding-top: 0 }
+.options dt a { color: var(--ink); text-decoration: none; font-weight: 700 }
+.options dt a:hover code { color: var(--accent) }
+.options dt code { overflow-wrap: anywhere }
+.options dd { display: block; white-space: normal; margin: 8px 0 18px }
+.options dd p + p, .options dd p + .block, .options dd .block + p { margin-top: 12px }
+.options dd .note { margin-top: 8px }
+table.commands th { width: 40%; white-space: nowrap }
+table.commands th a { text-decoration: none }
+table.commands th a code { color: var(--link) }
+table.commands th a:hover code { color: var(--accent) }
+.az { columns: 2; padding-left: 0; list-style: none }
+.guide .az li + li { margin-top: 6px }
+.az a { text-decoration: none }
+.guide article ul, .guide article ol { margin-block: 18px }
+@media (max-width: 760px) {
+  table.commands th { white-space: normal; width: auto }
+  .az { columns: 1 }
+}
+.columns-kept pre { white-space: pre }
+.split td a { text-decoration: none }
+.split td a:hover code { color: var(--accent) }
+table.commands th a { color: var(--link); font-weight: 700 }

@@ -1,10 +1,14 @@
 name: Site
 
-# Publishes site/ and dist/install.sh to GitHub Pages at https://caravan.cpanmin.us.
+# Publishes https://caravan.cpanmin.us to GitHub Pages: site/'s pages, dist/install.sh,
+# and the pages site/build.py generates. The docs at the root follow the latest release
+# (its README and its `caravan generate json`); /dev has the same pages for master.
 on:
   push:
     branches: [master]
-    paths: [site/**, dist/install.sh, .github/workflows/site.yml]
+    paths: [site/**, dist/install.sh, README.md, src/**, Cargo.toml, Cargo.lock, .github/workflows/site.yml]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -19,13 +23,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - name: The master branch's reference
+        run: |
+          cargo build --release --locked
+          target/release/caravan generate json > "$RUNNER_TEMP/dev.json"
+      - name: The latest release's reference and README
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName -q .tagName)
+          echo "Latest release: $tag"
+          mkdir "$RUNNER_TEMP/release"
+          gh release download "$tag" -p caravan-x86_64-unknown-linux-musl.tar.gz -D "$RUNNER_TEMP/release"
+          tar -xzf "$RUNNER_TEMP/release/caravan-x86_64-unknown-linux-musl.tar.gz" -C "$RUNNER_TEMP/release"
+          bin=$(find "$RUNNER_TEMP/release" -name caravan -type f | head -1)
+          # releases before `caravan generate json` take master's reference
+          if ! "$bin" generate json > "$RUNNER_TEMP/release.json"; then
+            echo "::warning::$tag has no 'caravan generate json': the reference at / is master's"
+            cp "$RUNNER_TEMP/dev.json" "$RUNNER_TEMP/release.json"
+          fi
+          git show "$tag:README.md" > "$RUNNER_TEMP/README.md"
       - name: Assemble the site
         run: |
           mkdir _site
           cp -R site/. _site/
-          rm _site/README.md
+          rm _site/README.md _site/_layout.html _site/build.py
           cp dist/install.sh _site/install.sh
           sh -n _site/install.sh
+          build="uv run --with markdown==3.11.5 python3 site/build.py"
+          $build --reference "$RUNNER_TEMP/release.json" --readme "$RUNNER_TEMP/README.md" --out _site
+          $build --reference "$RUNNER_TEMP/dev.json" --readme README.md --out _site --base /dev
+          python3 site/build.py --check _site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
