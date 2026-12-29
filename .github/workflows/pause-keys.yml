@@ -1,0 +1,22 @@
+name: PAUSE signing keys
+
+# Fails when PAUSE has a signing key that src/pause_keys.rs doesn't (ci/pause-keys): a Caravan
+# without it fails installs with verify-pause-signatures = true. GitHub mails a scheduled run's
+# failure to whoever last changed the schedule here.
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  pull_request:
+    paths: [ci/pause-keys, src/pause_keys.rs, .github/workflows/pause-keys.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: ci/pause-keys

@@ -1,0 +1,114 @@
+#!/usr/bin/env perl
+# Whether src/pause_keys.rs has every key PAUSE signs CHECKSUMS files with. Exits 1 and names
+# the missing ones. .github/workflows/pause-keys.yml runs it every day. Needs curl and gpg.
+#
+# PAUSE makes a signing subkey each summer and may use it within days. The keyserver has it
+# first (keys.openpgp.org too, but without the user ID gpg needs); PAUSE's own page and CPAN.pm's
+# repository get it weeks or months later, if at all.
+# The CHECKSUMS files of the latest uploads show the key in use now.
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+use File::Temp qw(tempdir);
+use JSON::PP qw(decode_json);
+
+my $PRIMARY = '2E66557AB97C19C791AF8E20328DA867450F89EC'; # PAUSE Batch Signing Key
+my $CPANPM  = 'https://api.github.com/repos/andk/cpanpm/contents/';
+
+my $rs = dirname(__FILE__) . '/../src/pause_keys.rs';
+open my $fh, '<', $rs or die "$rs: $!\n";
+my %known = map { $_ => 1 } do { local $/; <$fh> =~ /fingerprint: "([0-9A-F]{40})"/g };
+%known or die "$rs: no keys found\n";
+
+my $tmp = tempdir(CLEANUP => 1);
+my (%found, @failed);
+my $files = 0;
+
+sub get {
+    my $url = shift;
+    my $file = "$tmp/" . $files++;
+    my $ok = system('curl', '-sSfL', '--retry', 3, '--max-time', 60, '-A', 'caravan-ci', '-o', $file, $url) == 0;
+    push @failed, $url unless $ok;
+    return $ok ? $file : undef;
+}
+
+sub slurp { open my $f, '<', $_[0] or die "$_[0]: $!\n"; local $/; <$f> }
+
+# gpg's machine-readable output, with a keyring of its own
+sub gpg {
+    my ($home, @args) = @_;
+    mkdir $home, 0700;
+    open my $p, '-|', 'sh', '-c', 'exec "$@" 2>/dev/null', 'sh', 'gpg', '--homedir', $home, '--batch', '--no-auto-key-retrieve', @args or die "gpg: $!\n";
+    my @out = <$p>;
+    close $p;
+    return @out;
+}
+
+# The signing subkeys of PAUSE's key in a file. gpg imports only subkeys that the primary key
+# signed, so one that somebody else added doesn't count.
+sub subkeys {
+    my ($name, $file) = @_;
+    my $text = slurp($file);
+    s/&#39;|&apos;/'/g, s/&#43;/+/g, s/&#x2B;/+/gi, s/&#61;/=/g for $text;
+    my $n = 0;
+    for my $block ($text =~ /(-----BEGIN PGP PUBLIC KEY BLOCK-----.*?-----END PGP PUBLIC KEY BLOCK-----)/gs) {
+        my $asc = "$tmp/" . $files++;
+        open my $o, '>', $asc or die "$asc: $!\n";
+        print $o "$block\n";
+        close $o;
+        my $home = "$tmp/home" . $files++;
+        gpg($home, '--import', $asc);
+        my $signs;
+        for (gpg($home, '--with-colons', '--with-subkey-fingerprint', '--list-keys', $PRIMARY)) {
+            my @f = split /:/;
+            $signs = $f[0] eq 'sub' && $f[11] =~ /s/ if $f[0] =~ /^(?:pub|sub)$/;
+            next unless $f[0] eq 'fpr' && $signs;
+            $found{ $f[9] }{$name} = 1;
+            $n++;
+        }
+    }
+    print "$name: $n signing subkeys\n";
+    return $n;
+}
+
+my %read;
+for ([ 'keyserver.ubuntu.com' => "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$PRIMARY" ],
+     [ 'pause.perl.org' => 'https://pause.perl.org/pause/query?ACTION=pause_04about' ]) {
+    my ($name, $url) = @$_;
+    my $file = get($url) or next;
+    subkeys($name, $file) or push(@failed, "$url (no PAUSE key in it)"), next;
+    $read{$name} = 1;
+}
+
+# CPAN.pm's newest PAUSE<year>.pub
+if (my $list = get($CPANPM)) {
+    my ($new) = sort { $b->{name} cmp $a->{name} } grep { $_->{name} =~ /^PAUSE\d+\.pub$/ } @{ decode_json(slurp($list)) };
+    my $file = $new && get($new->{download_url});
+    subkeys("andk/cpanpm $new->{name}", $file) if $file;
+}
+
+# what the authors of the latest uploads have their CHECKSUMS signed with
+my $signed = 0;
+if (my $latest = get('https://fastapi.metacpan.org/v1/release/_search?sort=date:desc&size=20&_source=author')) {
+    my %seen;
+    my @authors = grep { /^[A-Z][A-Z0-9-]+$/ && !$seen{$_}++ } map { $_->{_source}{author} } @{ decode_json(slurp($latest))->{hits}{hits} };
+    for my $author (splice @authors, 0, 5) {
+        my $dir = join '/', substr($author, 0, 1), substr($author, 0, 2), $author;
+        my $file = get("https://www.cpan.org/authors/id/$dir/CHECKSUMS") or next;
+        # the empty keyring makes every signature one by an unknown key: ERRSIG names it
+        my ($by) = map { /^\[GNUPG:\] ERRSIG (?:\S+ ){6}([0-9A-F]{40})/ ? $1 : () } gpg("$tmp/none", '--status-fd', 1, '--verify', $file);
+        $by or push(@failed, "$author\'s CHECKSUMS (no signature read)"), next;
+        $found{$by}{"$author\'s CHECKSUMS"} = 1;
+        $signed++;
+    }
+    print "www.cpan.org: $signed CHECKSUMS files of the latest uploads\n";
+}
+
+print "::warning::couldn't be checked: $_\n" for @failed;
+# the other two are too late to go by
+die "::error::Neither the keyserver nor a CHECKSUMS file could be read, so a new key would go unseen\n" unless $read{'keyserver.ubuntu.com'} || $signed;
+
+my @missing = grep { !$known{$_} } sort keys %found;
+print "::error::src/pause_keys.rs doesn't have PAUSE's signing key $_ (from ", join(', ', sort keys %{ $found{$_} }), "). Without it, installs with verify-pause-signatures = true fail for what it signs: add it, and release\n" for @missing;
+exit 1 if @missing;
+print "src/pause_keys.rs has all ", scalar(keys %found), " keys found\n";

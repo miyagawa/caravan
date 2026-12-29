@@ -306,6 +306,7 @@ pub fn checksums(data: &[u8]) {
     if let Some(dates) = crate::cooldown::parse_checksums(&text) {
         let _ = dates.len();
     }
+    let _ = crate::pause::verify(data);
     let first = text.lines().next().unwrap_or("");
     let _ = crate::cooldown::parse_date(first).map(crate::cooldown::age);
     let _ = crate::cooldown::parse(first).map(crate::cooldown::human);

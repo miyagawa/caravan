@@ -103,7 +103,7 @@ subtest 'unknown and refused keys' => sub {
         like $app->stderr, $re, $name;
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$name: nothing installed";
     };
-    $fails->("[install]\npure-perl = false\njobs = 4\n", qr{^error: \S+/caravan\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps$}m, "an unknown key");
+    $fails->("[install]\npure-perl = false\njobs = 4\n", qr{^error: \S+/caravan\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps, verify-pause-signatures$}m, "an unknown key");
     $fails->("[install]\nno-integrity = true\n", qr{\S+/caravan\.toml:2: caravan\.toml can't turn off integrity checks}, "no-integrity");
     $fails->("[install]\npure-perl = false\nforce = true\n", qr{\S+/caravan\.toml:3: caravan\.toml can't make failed tests install$}m, "force");
     $fails->("[audit]\ndisable = true\n", qr{\S+/caravan\.toml:2: caravan\.toml can't turn off the audit}, "audit suppression");

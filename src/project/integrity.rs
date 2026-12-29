@@ -7,6 +7,12 @@ impl App {
         PathBuf::from(format!("{}.sha256", self.snapshot_path().display()))
     }
 
+    /// The hash of the archive `a` was built from. One built before caravan recorded hashes: of
+    /// the archive its own mirrors have in the download cache.
+    fn archive_hash(&self, a: &Artifact) -> Option<String> {
+        a.sha256().map(String::from).or_else(|| self.cached_archives(a.pathname()).first().and_then(|f| crate::perls::sha256_file(f).ok()))
+    }
+
     /// The hashes cpanfile.snapshot.sha256 locks for these artifacts, so that the same bytes
     /// get installed everywhere: the archive hash of each one with a pathname, as the
     /// artifact records it, else of the archive in the download cache, else the file's
@@ -25,9 +31,7 @@ impl App {
             if p.is_empty() {
                 continue;
             }
-            // an artifact built before caravan recorded hashes: the archive in the download cache
-            let got = a.sha256().map(String::from).or_else(|| self.cached_archives(p).first().and_then(|f| crate::perls::sha256_file(f).ok()));
-            match (got, old.get(&crate::dist::expand_pause_path(p)).cloned()) {
+            match (self.archive_hash(a), old.get(&crate::dist::expand_pause_path(p)).cloned()) {
                 (Some(got), Some(want)) if got != want => bail!(
                     "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; {}\n",
                     a.distname(),
@@ -41,6 +45,91 @@ impl App {
             }
         }
         Ok(new)
+    }
+
+    /// `verify-pause-signatures = true`: PAUSE's signature must say an archive is right before its hash is recorded
+    pub(super) fn requires_signatures(&self) -> bool {
+        integrity_enabled() && crate::pause::required(self.ctx.toml())
+    }
+
+    /// With the signatures required, the hashes about to be recorded for the first time. The
+    /// engine has checked what it downloaded; a build made before, by another project or
+    /// `caravan lib install`, is checked here.
+    pub(super) fn check_signatures(&self, artifacts: &[&Artifact]) -> Result<()> {
+        if self.frozen.get() || !self.requires_signatures() {
+            return Ok(());
+        }
+        let old = read_integrity(&self.integrity_path())?;
+        // the build's archive hash, where locked_hashes finds it
+        let new: Vec<(&&Artifact, Option<String>)> = artifacts
+            .iter()
+            .filter(|a| !a.pathname().is_empty() && !old.contains_key(&crate::dist::expand_pause_path(a.pathname())))
+            .map(|a| (a, self.archive_hash(a)))
+            .collect();
+        let (http, only_public) = (&self.http, self.only_public());
+        let answers = std::sync::Mutex::new(vec![]);
+        crate::sync::par_for(&new, |(a, h)| {
+            let bad = crate::pause::check_build(http, &cache_dir(), a, h.as_deref(), only_public).err();
+            answers.lock().unwrap().push(bad.map(|e| format!("{}\n  built before in {}\n", e.why, a.path.display())));
+        });
+        let answers = answers.into_inner().unwrap();
+        // a check that panicked gave no answer
+        if answers.len() != new.len() {
+            bail!("The archives' signatures couldn't be checked\n");
+        }
+        let mut bad: Vec<String> = answers.into_iter().flatten().collect();
+        bad.sort();
+        if !bad.is_empty() {
+            let bad = bad.concat();
+            bail!("{bad}Nothing is installed or recorded. Check where these archives came from. To build one again from a new download, remove its directory\n{}", crate::pause::install_note(&bad));
+        }
+        Ok(())
+    }
+
+    /// Whether everything the project installs comes from public CPAN: no private index, `mirror`
+    /// or `url` elsewhere. A cpanfile that can't be read names none, so `caravan audit` without
+    /// one fails a wrong hash.
+    pub(super) fn only_public(&self) -> bool {
+        let public = |u: &Option<String>| u.as_deref().is_none_or(crate::indexes::public_cpan);
+        !self.index_set().is_some_and(|s| s.has_private()) && self.cpanfile().ok().is_none_or(|cf| cf.options.values().all(|o| public(&o.mirror) && public(&o.url)))
+    }
+
+    /// `caravan audit` with the signatures required: the hashes in cpanfile.snapshot.sha256, against
+    /// PAUSE's signed CHECKSUMS. None when they aren't, there are none, or another index replaces
+    /// public CPAN. An archive CPAN doesn't list may be a private index's, if the project has one:
+    /// not checked, rather than failed.
+    pub(super) fn audit_archives(&self, offline: bool) -> Result<Option<crate::audit::Archives>> {
+        use crate::pause::Kind;
+        if !self.requires_signatures() {
+            return Ok(None);
+        }
+        let lock = read_integrity(&self.integrity_path())?;
+        // the default index is never the cpanfile's to set
+        if lock.is_empty() || crate::indexes::for_run(None, self.ctx.toml()).map_err(|e| anyhow!("{e}\n"))?.replaces_cpan() {
+            return Ok(None);
+        }
+        let mut paths: Vec<&String> = lock.keys().collect();
+        paths.sort();
+        let http = &self.http;
+        let answers = std::sync::Mutex::new(HashMap::new());
+        crate::sync::par_for(&paths, |p| {
+            let r = crate::pause::check(http, &cache_dir(), p, &lock[*p], true, offline);
+            answers.lock().unwrap().insert(p.to_string(), r);
+        });
+        let mut answers = answers.into_inner().unwrap();
+        // the cpanfile is read (perl runs it) only when an archive's index matters
+        let only_public = std::cell::OnceCell::new();
+        let mut out = crate::audit::Archives::default();
+        for p in paths {
+            match answers.remove(p) {
+                Some(Ok(())) => out.signed += 1,
+                Some(Err(e)) if e.kind == Kind::Unavailable => out.unchecked.push((p.clone(), e.why)),
+                Some(Err(e)) if !*only_public.get_or_init(|| self.only_public()) => out.unchecked.push((p.clone(), format!("it may come from another index: {}", e.why))),
+                Some(Err(e)) => out.failed.push((p.clone(), e.why)),
+                None => out.unchecked.push((p.clone(), "the check failed".into())),
+            }
+        }
+        Ok(Some(out))
     }
 
     /// --frozen: the artifacts must match the lock's hashes; nothing is written. `snapshot`

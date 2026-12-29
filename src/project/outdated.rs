@@ -240,7 +240,8 @@ impl App {
         let json = args.iter().any(|a| a == "--json");
         let offline = args.iter().any(|a| a == "--offline");
         let data = self.advisory_data(if offline { crate::audit::Fetch::CachedOnly } else { crate::audit::Fetch::Refresh })?;
-        if crate::audit::run(&snapshot, &data, json)? {
+        let archives = self.audit_archives(offline)?;
+        if crate::audit::run(&snapshot, &data, archives.as_ref(), json)? {
             std::io::Write::flush(&mut std::io::stdout())?;
             std::process::exit(1);
         }

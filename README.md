@@ -150,7 +150,7 @@ Plack 1.0057 on perl v5.44.0
 When you run `caravan init --perl 5.44`, Caravan pins the full version in `.perl-version` and downloads that perl if you don't have it. If you skip `caravan init` and run `caravan add`, Caravan starts the project itself with the perl on your `PATH`. Caravan only does this at a Git root or in an empty directory, and never in your home directory. When you run `caravan add Plack`, Caravan adds `requires 'Plack';` to the `cpanfile`, installs Plack and its dependencies, and writes two lock files:
 
 - **`cpanfile.snapshot`**: Caravan records the exact distribution versions here, including build tools.
-- **`cpanfile.snapshot.sha256`**: Caravan records each CPAN archive's SHA-256 checksum here, so it can check the archives on later installs.
+- **`cpanfile.snapshot.sha256`**: Caravan records each CPAN archive's SHA-256 checksum here, so it can check the archives on later installs. Before it records a new one, it compares the archive with the author's `CHECKSUMS` file on CPAN.
 
 To start a server, write a PSGI app and run it with `caravan exec`:
 

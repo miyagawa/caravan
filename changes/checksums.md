@@ -1,0 +1,3 @@
+- Added a check of each archive `caravan install` downloads from public CPAN against the author's `CHECKSUMS` file, as CPAN.pm does. Caravan does this once, before it records the archive's checksum in `cpanfile.snapshot.sha256` (#5).
+  - If the checksum is different, the install stops before running any of the archive's code.
+  - If `CHECKSUMS` doesn't list the archive, or can't be downloaded, the archive is installed.

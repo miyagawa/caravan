@@ -58,6 +58,8 @@ pub struct Artifact {
     /// a build from a directory: what was in it (`dir_fingerprint`)
     source_fingerprint: Option<String>,
     sha256: Option<String>,
+    /// its archive came from public CPAN (a build an older caravan made doesn't say)
+    cpan_archive: bool,
     /// the sha256 of a URL's archive it was built from, when that's another archive than
     /// the PAUSE release of its name was built from (`Engine::url_variant`)
     url_archive: Option<String>,
@@ -168,6 +170,7 @@ impl Artifact {
             source: s("source"),
             source_fingerprint: s("source_fingerprint"),
             sha256: s("sha256"),
+            cpan_archive: install["cpan_archive"].as_bool().unwrap_or(false),
             url_archive: s("url_archive"),
             provides,
             configure_requires: install["configure_requires"].as_object().into_iter().flatten().map(|(m, v)| (m.clone(), v.as_str().unwrap_or("0").to_string())).collect(),
@@ -189,6 +192,10 @@ impl Artifact {
     /// sha256 of the archive it was built from (artifacts from before caravan recorded it: None)
     pub fn sha256(&self) -> Option<&str> {
         self.sha256.as_deref()
+    }
+
+    pub fn cpan_archive(&self) -> bool {
+        self.cpan_archive
     }
 
     pub fn url_archive(&self) -> Option<&str> {

@@ -25,6 +25,8 @@ pub struct Dist {
     pub version: String,
     /// sha256 of the downloaded archive
     pub sha256: Option<String>,
+    /// the archive came from public CPAN (recorded in install.json)
+    pub cpan_archive: bool,
     /// a git checkout's repository and the ref asked for (recorded in install.json)
     pub git: Option<String>,
     pub git_ref: Option<String>,
@@ -62,6 +64,7 @@ impl Dist {
             dist: String::new(),
             version: String::new(),
             sha256: None,
+            cpan_archive: false,
             git: None,
             git_ref: None,
             git_rev: None,

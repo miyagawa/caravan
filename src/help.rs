@@ -898,6 +898,27 @@ downloads, and the builds it reuses, against cpanfile.snapshot.sha256. The
 checksums are in a file of their own so that Carton and Carmel can still read
 cpanfile.snapshot.
 
+Before Caravan first records a public CPAN archive's checksum, it compares the
+archive with the author's CHECKSUMS file on www.cpan.org, and stops if the
+checksum is different. This finds damaged downloads and bad mirrors. If
+www.cpan.org itself is compromised, both files could be changed. To protect
+against that too, set verify-pause-signatures = true in caravan.toml. Caravan
+then also verifies PAUSE's signature on CHECKSUMS (see caravan-toml(5)).
+
+If an error names a signing key this Caravan doesn't know, it may be PAUSE's new
+key, or www.cpan.org may be compromised. Update Caravan and try again. If that
+doesn't help, check the CHECKSUMS file of the archive's author with gpg:
+
+  gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 2E66557AB97C19C791AF8E20328DA867450F89EC
+  curl -O https://www.cpan.org/authors/id/M/MI/MIYAGAWA/CHECKSUMS
+  gpg --verify CHECKSUMS
+
+PAUSE signed the file if gpg says \"Good signature\" and shows the primary key's
+fingerprint, the long number in the first command. gpg also warns that the key
+isn't certified, which is normal. You can then set
+CARAVAN_VERIFY_PAUSE_SIGNATURES=0 for that install. If gpg says anything else,
+don't install the archive.
+
 One cpanfile.snapshot works on macOS and Linux. If the cpanfile has
 requirements for one OS only (if ($^O eq 'linux')), run caravan install on that
 OS too and commit the pins it adds. Installs and updates on other systems keep
@@ -1134,6 +1155,12 @@ pub(crate) const AUDIT_LONG: &str = "Check cpanfile.snapshot for known security 
 Caravan checks the CPAN Security Group's advisories, downloading them again when
 they've changed. It exits with status 1 if any issues remain. --fix ignores
 --json and --offline; the index and cooldown options apply to --fix.
+
+If caravan.toml has verify-pause-signatures = true, Caravan also checks the
+checksums in cpanfile.snapshot.sha256 against PAUSE's signed CHECKSUMS files. It
+exits with status 1 if one is wrong or isn't signed, or if the release was
+deleted from CPAN. It lists the ones it can't check, for example when
+www.cpan.org can't be reached. --fix leaves this check out.
 
 caravan update and caravan list --outdated check advisories too, and caravan
 diff reads the cached copy. Set CARAVAN_NO_AUDIT=1 to turn those checks off;

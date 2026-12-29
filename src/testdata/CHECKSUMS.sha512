@@ -1,0 +1,56 @@
+0&&<<''; # this PGP-signed message is also valid perl
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+# CHECKSUMS file written on Thu Oct 24 01:52:36 2024 GMT by CPAN::Checksums (v2.14)
+$cksum = {
+  'Class-Data-Inheritable-0.09.meta' => {
+    'cpan_path' => 'R/RS/RSHERER',
+    'md5' => 'b5faf407490c9411e38b172316f67c06',
+    'mtime' => '2021-07-30',
+    'sha256' => '4438edffe0624624d7ee02825f5c2f4b4ebeb8ce0a1e42a12109c7a92c73423a',
+    'size' => 881
+  },
+  'Class-Data-Inheritable-0.09.tar.gz' => {
+    'cpan_path' => 'R/RS/RSHERER',
+    'md5' => 'bd25ecd6e5d528fbc3783edf1b8facef',
+    'md5-ungz' => '8c057187b828201bc111134179e6bf66',
+    'mtime' => '2021-07-30',
+    'sha256' => '44088d6e90712e187b8a5b050ca5b1c70efe2baa32ae123e9bd8f59f29f06e4d',
+    'sha256-ungz' => 'eaec2be73f5a37dd0e25521e091578a86cfeeeb562e8fcd4e5f9c58c4578f178',
+    'size' => 6087
+  },
+  'Class-Data-Inheritable-0.10.meta' => {
+    'cpan_path' => 'R/RS/RSHERER',
+    'md5' => '4c0812a18eba2ac38ec7a4249a9bf398',
+    'mtime' => '2024-10-24',
+    'sha256' => 'a33deda993b87554e182eb786a2b6b4af11b1ac128328738a11fc58899ef0554',
+    'size' => 881
+  },
+  'Class-Data-Inheritable-0.10.tar.gz' => {
+    'cpan_path' => 'R/RS/RSHERER',
+    'md5' => '6bec8f4663a83972af60bd8e71a06f64',
+    'md5-ungz' => 'a3dba56e7b1a530ce6be92356b016fae',
+    'mtime' => '2024-10-24',
+    'sha256' => 'aa1ae68a611357b7bfd9a2f64907cc196ddd6d047cae64ef9d0ad099d98ae54a',
+    'sha256-ungz' => 'eba6cf84839aaee7459b900f7cc35f9511f7f48cee53caa901d948d62ef99db9',
+    'size' => 6462
+  }
+};
+__END__
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEFmDJ58SskZU/SYByfFMCKkCtaxsFAmcZqGQACgkQfFMCKkCt
+axsaUg//SY+k6w6M2gbadqgztJjceCBPnHaA+8nC4zo7mZEUjVd+0x5kp2aYAUbS
+Os0EpBGWZNn04wTycM9i8AAxfKI3fzU+Qc9uk1kM2q/lnqhX5qYZZEr3QVp9szy+
+JomyFPbUXiDudWuqkqvvvWweCND7QiGCSC0nHmRv0P/nnpJuWl2HjRX4Si92SCrR
+YcuZEqSdjZ+jBeS9SbYeCb1wEtpvz/OKcYCcw8wrQZZOedvf+n6LVlR0vAmXSI1S
+FNC92U6rKVD/l1CjrIsWBmNXOTxZjHPB3fGXAzEfemUWrPUqUEc31H6Khkxk94/k
+jNci1CnQDJv7NStr+oq42a7DfHvirZD3nEhqJY2ww45BIJDdUJSg6cL+d6TOA8n3
+7P/kgVz40Q0z0lqnvp1I/Q9ndnmS5EOpXHnYIUSiRvDV3dEsbzZk4yQwteFhbf0S
+owIZ+qYy5gCMdiEyO8L3W3/ABg5QR9yTm3AF1jx/zO3A+B6n7khAiFG3jURxKeLv
+KGZioNNOuxGcpwj+fCi7R3/OM/fO6/DE5ByLJ4k/8Tw9zKuYMrtqwHIFSDefxYI4
+EZwn8/bcj/6Uh7jtMd4kQi6z51WJx82V4ErkPEXQG9mz3LE/wWspP2fyZdQIO+Ln
+rz5RaspYd9nWW+AM+pgHKNGAV/w/S8djq7oOBHIKJKoxX2Drh9w=
+=5KTe
+-----END PGP SIGNATURE-----

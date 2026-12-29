@@ -114,6 +114,9 @@ No test installs into the perl running the tests or into your perl library paths
   cpanmetadb's package and history lookups in `src/index.rs` too). If `DIR/public/<host>/modules`
   has a 02packages (`$web->public_index`), Caravan reads it as that CPAN host's index, for a
   project with no mirror or index (`src/http.rs`).
+  `Caravan::Test::Web->new(signed => 1)` signs its `CHECKSUMS` with a key of its own, which
+  `CARAVAN_TEST_PAUSE_KEY` (`$web->pause_key`) puts in place of PAUSE's. `checksums.t` does, and is
+  skipped without `openssl`.
 - Carmel tests work in temp dirs. The Carmel repo, Caravan's cache and cpanm's home go in
   `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
 

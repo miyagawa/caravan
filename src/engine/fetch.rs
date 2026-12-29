@@ -253,11 +253,23 @@ impl Engine {
                             refused(&why);
                             return None;
                         }
+                        dist.cpan_archive = dist.pathname.is_some() && crate::pause::covers(&uri);
+                        if let Some(Err(e)) = self.check_archive(dist, &uri, &got) {
+                            if e.kind == crate::pause::Kind::Mismatch && !refetched && self.evict_cached(dist, &uri, &work) {
+                                job.fail(&format!("{}. Removed it from the download cache; downloading it again", e.why), false);
+                                (refetched, ahead) = (true, None);
+                                continue;
+                            }
+                            let why = if e.kind == crate::pause::Kind::Mismatch { format!("{}; refusing to install it", e.why) } else { e.why };
+                            job.fail(&why, true);
+                            refused(&why);
+                            return None;
+                        }
                         dist.sha256 = Some(got);
                     }
                     // a locked archive that can't be hashed can't be checked: not installed
-                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.require_hashes.load(std::sync::atomic::Ordering::Relaxed) || self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))) => {
-                        let why = format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it");
+                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.checks_archive(p, &uri) || self.require_hashes.load(std::sync::atomic::Ordering::Relaxed) || self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))) => {
+                        let why = format!("Can't hash {name} to check it: {e}; refusing to install it");
                         job.fail(&why, true);
                         refused(&why);
                         return None;
@@ -271,7 +283,8 @@ impl Engine {
                     Some(d) => Ok(d),
                     None => {
                         let _g = self.unpack_sem.acquire_at(level);
-                        crate::unpack::unpack(&file, &udir, &self.opts.settings)
+                        // what an archive that fails leaves doesn't mix with the next one's files
+                        crate::unpack::unpack(&file, &udir, &self.opts.settings).inspect_err(|_| _ = std::fs::remove_dir_all(&udir))
                     }
                 };
                 match unpacked {
@@ -306,6 +319,20 @@ impl Engine {
             return Some(dir);
         }
         None
+    }
+
+    /// Whether the archive of `pathname` from `uri` is one to check against CHECKSUMS: from public
+    /// CPAN, its hash not locked yet, in an install that records it
+    pub(super) fn checks_archive(&self, pathname: &str, uri: &str) -> bool {
+        self.check_sums.load(std::sync::atomic::Ordering::Relaxed) && crate::pause::covers(uri) && !self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(pathname)))
+    }
+
+    /// `pause::check` for the archive of `dist` from `uri`, whose hash is `sha256`; None when
+    /// it isn't one to check (`checks_archive`)
+    pub(super) fn check_archive(&self, dist: &Dist, uri: &str, sha256: &str) -> Option<Result<(), crate::pause::Refused>> {
+        let p = dist.pathname.as_ref().filter(|p| self.checks_archive(p, uri))?;
+        let offline = crate::sources::current().mode == crate::sources::Mode::Offline;
+        Some(crate::pause::check(&self.http, &self.cache_dir, p, sha256, self.require_signatures.load(std::sync::atomic::Ordering::Relaxed), offline))
     }
 
     /// Where the archive named `work` (work_name) goes in the work directory: an error for
