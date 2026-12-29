@@ -475,7 +475,7 @@ jobs:
       - run: caravan exec prove -lr t
 ```
 
-- **Download:** the action fetches the Caravan release for the runner and checks its SHA-256 against the release's `SHA256SUMS`. Pin a release with `version: 1.0.0`, and, for a job on one OS and architecture, the archive's digest with `checksum`.
+- **Download:** the action fetches the Caravan release for the runner and checks its SHA-256 against the release's `SHA256SUMS`.
 - **Perl:** `perl-version: system` makes Caravan use the perl on `PATH`, here the one actions-setup-perl installed, whatever `.perl-version` says. Give a version instead (`perl-version: "5.42"`) and the action downloads that perl with `caravan perl install` (then drop actions-setup-perl). Leave it out and Caravan picks the perl itself (see [Which perl runs a project](#manage-perls-perl)).
 - **Cache:** `~/.caravan/builds` and `~/.caravan/cache` are cached, keyed on `cpanfile.snapshot`, the perl and the OS. When the snapshot changes, `caravan install` reuses the builds that still match. Turn it off with `cache: false`.
 - **Windows** isn't supported yet: Caravan doesn't publish a Windows release.
