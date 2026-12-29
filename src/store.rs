@@ -331,9 +331,11 @@ impl Artifact {
         let declared = declared.as_ref().and_then(|m| m.prereqs.get("configure", "requires")).and_then(|r| r.get(module));
         match (declared, ran_with) {
             (Some(v), _) => v.clone(),
-            (None, Some(_)) => "0".to_string(),
+            // Module::Build adds itself by its major version alone (0.42 for 0.4234); a
+            // longer one is the Build.PL's own
+            (None, Some(_)) if written.split_once('.').is_none_or(|(_, d)| d.len() <= 2) => "0".to_string(),
             // only the Makefile.PL or Build.PL names it
-            (None, None) => written.to_string(),
+            (None, _) => written.to_string(),
         }
     }
 
@@ -1104,6 +1106,8 @@ mod configure_requirement_tests {
         // Module::Build's own version, for a Build.PL that declares none
         assert_eq!(asked("implicit", Some(json!({})), json!({"Module::Build": "0.42"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0"));
         assert_eq!(asked("no-meta", None, json!({"Module::Build": "0.42"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0"));
+        // the Build.PL's own
+        assert_eq!(asked("build-pl", None, json!({"Module::Build": "0.4232"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0.4232"));
         // only the Makefile.PL names it
         assert_eq!(asked("makefile", None, json!({"C": "0.5"}), json!({}), false), one("C", "0.5"));
     }
