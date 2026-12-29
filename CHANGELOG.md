@@ -7,9 +7,7 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 - Fixed a bug where installing a distribution that uses Module::Install's `auto_install` ran CPAN.pm during the build. CPAN.pm could then install the distribution's dependencies a second time, into the perl's own library instead of the `-L` directory, and the install got much slower (#1).
 - Fixed a bug where `caravan install --frozen` could refuse a snapshot that installs fine with an empty cache. It happened when the cache had a build made with a newer configure dependency than the snapshot pins, such as ExtUtils::MakeMaker::CPANfile. It now gives the same result whatever builds are in the cache (#2).
   - `cpanfile.snapshot` now records the version of a configure dependency that the distribution asks for, not the version that was installed when it was built.
-- Added a line to `caravan install` that names the modules it skips because the cpanfile only `recommends` or `suggests` them, and says how to install them: change the lines to `requires`, inside a `feature` if they're optional.
-  - If the cpanfile also requires a module, or it's already there as a dependency or in the perl's core, Caravan doesn't name it. It doesn't name what your dependencies recommend either.
-  - With `-q`, Caravan doesn't print the line.
+- Added a line to `caravan install` that names the modules it skips because the cpanfile only `recommends` or `suggests` them, and says how to install them. With `-q`, Caravan doesn't print it.
 - Improved the error for `caravan cpanm --installdeps . --with-recommends` (and `--with-suggests`): it now gives the same advice.
 
 ## 1.0.1 - 2026-12-28
