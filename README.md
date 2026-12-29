@@ -421,6 +421,15 @@ caravan perl uninstall 5.42         # Remove a perl caravan installed
 2. `.perl-version` at or above the project root. A version takes Caravan's, plenv's or perlbrew's perl of that version, else the perl on `PATH` if its version is exactly the pinned one (`5.42.3`, not `5.42`), such as the perl a CI setup or a Docker image provides. Otherwise `caravan install` downloads it; `caravan exec` and `caravan run` fail instead of downloading. If relocatable-perl has no build of that version, the error names the nearest build to pin, or set `CARAVAN_PERL=system` to use the `PATH` perl.
 3. The perl on `PATH`. If it doesn't satisfy `requires 'perl'` in `cpanfile` (write `'5.036'` or `'v5.36.0'`, not `'5.36'`), Caravan picks a matching installed perl or downloads one (unless downloads are off). A perl you chose with `CARAVAN_PERL` or `.perl-version` must meet `requires 'perl'` too: Caravan fails rather than pick another.
 
+**Turn perl downloads off** with `CARAVAN_NO_PERL_DOWNLOAD=1` for one machine or job, or for everyone on the project in `caravan.toml`:
+
+```toml
+[perl]
+download = false
+```
+
+Then a missing perl is an error instead of a download, and Caravan doesn't ask GitHub for the list of builds. `caravan perl install` still downloads when you run it. `CARAVAN_NO_PERL_DOWNLOAD=0` overrides `caravan.toml`.
+
 **Core modules and `requires 'perl'`.** The snapshot is for every perl from `requires 'perl'` up. A dual-life module that perl's core has too old for the cpanfile is pinned from CPAN (`requires 'Carp', '1.50'` with `requires 'perl', '5.024'` pins Carp-1.50, as 5.24's core Carp is 1.40). On a perl whose own core copy is newer, `caravan install` uses core's and says so (`Using core Carp 1.54 (perl 5.44.0) in place of the pinned Carp-1.50`); the snapshot keeps the pin.
 
 If `plenv` is on your `PATH` and lacks a caravan-installed version pinned in `.perl-version`, run scripts through `caravan run` or `caravan exec`. See `man caravan-perl`.
