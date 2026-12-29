@@ -471,6 +471,16 @@ COPY . .
 CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 ```
 
+When `cpanfile` or `cpanfile.snapshot` changes, Docker runs that step again in a fresh layer, without Caravan's build cache, so it builds every module again. To keep the cache between image builds, mount it with BuildKit, in place of the `RUN` line above:
+
+```dockerfile
+RUN --mount=type=cache,target=/root/.caravan/builds \
+    --mount=type=cache,target=/root/.caravan/cache \
+    caravan install --frozen --local
+```
+
+Then Caravan builds only the modules that changed and copies the rest into `local/` from the cache. `local/` holds copies, not links, so the image runs without the cache. Mount only `builds` and `cache`, not all of `~/.caravan`: if Caravan downloads a perl, it goes in `~/.caravan/perls`, which must stay in the image. If the image runs as another user, use that user's home directory in `target`.
+
 Add `local/` and `.caravan/` to `.dockerignore`. If you commit `.perl-version`, Caravan uses the image's perl when the versions match exactly; otherwise add `ENV CARAVAN_PERL=system` (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). `--frozen` fails if `cpanfile.snapshot` is missing or cannot satisfy `cpanfile`. `--local` copies the runtime dependencies into `local/` (add `--with-test` or `--with-develop` if needed). When the modules change, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost; files you add in `local/bin`, `local/man`, or next to them are kept. If the swap fails, Caravan puts the old copy back.
 
 One `cpanfile.snapshot` works across macOS and Linux. If your `cpanfile` has OS-specific conditions (`if ($^O eq 'linux')`), run `caravan install` on Linux too and commit the added pins; later updates on macOS keep them. Run it on Linux again when new Linux-only requirements appear. To run plain `perl` against Caravan's build cache without `local/`, use `perl -I.caravan -MCaravan::Setup app.pl` with the perl the project installed with. See `man caravan-install`.
