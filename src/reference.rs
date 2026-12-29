@@ -114,28 +114,46 @@ fn shown() -> impl Iterator<Item = &'static Setting> {
     SETTINGS.iter().filter(|s| s.kind == Kind::User)
 }
 
-fn page(title: &str, section: &str, name: &str, intro: &str, entries: Vec<(String, String)>, outro: &str) -> String {
-    use clap_mangen::roff::{bold, roman, Roff};
-    let mut r = Roff::new();
-    r.control("SH", ["NAME"]);
-    r.text([roman(name)]);
-    r.control("SH", ["DESCRIPTION"]);
-    crate::help::text_to_roff(&mut r, intro);
-    r.control("SH", [if section == "5" { "KEYS" } else { "VARIABLES" }]);
-    for (head, body) in entries {
-        r.control("TP", []);
-        r.text([bold(head)]);
-        r.text([roman(body)]);
+/// A settings page (caravan-env(7), caravan-toml(5)), for its man page and the website
+pub(crate) struct RefPage {
+    pub(crate) title: &'static str,
+    pub(crate) section: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) intro: &'static str,
+    /// (key or variable, its description)
+    pub(crate) entries: Vec<(String, String)>,
+    pub(crate) see_also: &'static str,
+}
+
+impl RefPage {
+    /// The page in roff
+    pub(crate) fn roff(&self) -> String {
+        use clap_mangen::roff::{bold, roman, Roff};
+        let mut r = Roff::new();
+        r.control("SH", ["NAME"]);
+        r.text([roman(self.name)]);
+        r.control("SH", ["DESCRIPTION"]);
+        crate::help::text_to_roff(&mut r, self.intro);
+        r.control("SH", [if self.section == "5" { "KEYS" } else { "VARIABLES" }]);
+        for (head, body) in &self.entries {
+            r.control("TP", []);
+            r.text([bold(head.as_str())]);
+            r.text([roman(body.as_str())]);
+        }
+        r.control("SH", ["SEE ALSO"]);
+        r.text([roman(self.see_also)]);
+        crate::help::copyright_sections(&mut r);
+        crate::help::title_line(self.title, self.section) + &r.to_roff()
     }
-    crate::help::text_to_roff(&mut r, outro);
-    r.control("SH", ["SEE ALSO"]);
-    r.text([roman(if section == "5" { "caravan(1), caravan-env(7), caravan-install(1)" } else { "caravan(1), caravan-toml(5)" })]);
-    crate::help::copyright_sections(&mut r);
-    crate::help::title_line(title, section) + &r.to_roff()
 }
 
 /// caravan-env(7)
 pub(crate) fn env_page() -> String {
+    env_doc().roff()
+}
+
+/// caravan-env(7)'s content
+pub(crate) fn env_doc() -> RefPage {
     let entries = shown()
         .filter_map(|s| {
             let env = s.env?;
@@ -152,11 +170,11 @@ pub(crate) fn env_page() -> String {
             Some((env.to_string(), body))
         })
         .collect();
-    page(
-        "CARAVAN-ENV",
-        "7",
-        "caravan-env - the environment variables Caravan reads",
-        "Each setting is taken on its own from the highest level that sets it: the
+    RefPage {
+        title: "CARAVAN-ENV",
+        section: "7",
+        name: "caravan-env - the environment variables Caravan reads",
+        intro: "Each setting is taken on its own from the highest level that sets it: the
 command line, then the environment, then the project's caravan.toml (see
 caravan-toml(5)), then the default. A list replaces a lower level's list. A switch
 set to 0 in the environment turns caravan.toml's off. Package indexes are the
@@ -168,12 +186,17 @@ To use a setting across several commands, export it:
   caravan install --frozen
   caravan tool install Perl::Critic",
         entries,
-        "",
-    )
+        see_also: "caravan(1), caravan-toml(5)",
+    }
 }
 
 /// caravan-toml(5)
 pub(crate) fn toml_page() -> String {
+    toml_doc().roff()
+}
+
+/// caravan-toml(5)'s content
+pub(crate) fn toml_doc() -> RefPage {
     let entries = shown()
         .filter_map(|s| {
             let key = s.toml?;
@@ -190,11 +213,11 @@ pub(crate) fn toml_page() -> String {
             Some((key.to_string(), body))
         })
         .collect();
-    page(
-        "CARAVAN-TOML",
-        "5",
-        "caravan-toml - a project's shared settings for the main CLI",
-        "A caravan.toml next to the cpanfile gives everyone working on the project, and
+    RefPage {
+        title: "CARAVAN-TOML",
+        section: "5",
+        name: "caravan-toml - a project's shared settings for the main CLI",
+        intro: "A caravan.toml next to the cpanfile gives everyone working on the project, and
 CI, the same defaults for the main CLI's settings. Commit it with the project.
 
   [install]
@@ -233,8 +256,8 @@ commands read it: the front ends (caravan cpanm, cpm, carton, carmel), scripts'
 environments, caravan lib and caravan tool ignore it. The environment (caravan-env(7))
 overrides it, and the command line overrides both.",
         entries,
-        "",
-    )
+        see_also: "caravan(1), caravan-env(7), caravan-install(1)",
+    }
 }
 
 #[cfg(test)]

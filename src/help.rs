@@ -452,7 +452,8 @@ fn man_installed(page: &str) -> bool {
     std::process::Command::new("man").args(["-w", "1", page]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
-/// `caravan generate man DIR`: the man pages, into DIR/man1, DIR/man5 and DIR/man7
+/// `caravan generate man DIR`: the man pages, into DIR/man1, DIR/man5 and DIR/man7.
+/// `caravan generate json`: the same reference as JSON on stdout, for the website
 pub(crate) fn generate_main(args: &[String]) -> ExitCode {
     match args {
         [what, dir] if what == "man" => match generate_man(Path::new(dir)) {
@@ -467,11 +468,84 @@ pub(crate) fn generate_main(args: &[String]) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        [what] if what == "json" => {
+            println!("{}", serde_json::to_string_pretty(&reference_json()).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
         _ => {
-            eprintln!("Usage: {} generate man DIR", crate::NAME);
+            eprintln!("Usage: {} generate man DIR\n       {} generate json", crate::NAME, crate::NAME);
             ExitCode::from(2)
         }
     }
+}
+
+/// The man pages' content as JSON, for the website's command reference: every command
+/// with a page, the aliases' help and the settings pages
+pub(crate) fn reference_json() -> serde_json::Value {
+    use serde_json::json;
+    let text = |s: Option<&clap::builder::StyledStr>| s.map(|s| s.to_string());
+    let mut root = command();
+    let mut commands = vec![];
+    for (path, name) in pages() {
+        let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+        let Some(c) = find(&mut root, &refs) else { continue };
+        let (mut arguments, mut options) = (vec![], vec![]);
+        for a in c.get_arguments().filter(|a| !a.is_hide_set()) {
+            let help = text(a.get_long_help().or(a.get_help())).unwrap_or_default();
+            let takes = a.get_action().takes_values();
+            let mut extra = vec![];
+            let defaults: Vec<String> = a.get_default_values().iter().map(|v| v.to_string_lossy().into_owned()).collect();
+            if takes && !a.is_hide_default_value_set() && !defaults.is_empty() {
+                extra.push(format!("[default: {}]", defaults.join(", ")));
+            }
+            let possible: Vec<String> = a.get_possible_values().iter().filter(|v| !v.is_hide_set()).map(|v| v.get_name().to_string()).collect();
+            if takes && !a.is_hide_possible_values_set() && !possible.is_empty() {
+                extra.push(format!("[possible values: {}]", possible.join(", ")));
+            }
+            let values: Vec<String> = a.get_value_names().map(|v| v.iter().map(|n| n.to_string()).collect()).unwrap_or_else(|| vec![a.get_id().to_string().to_uppercase()]);
+            let value = format!("<{}>", values.join("> <"));
+            if a.is_positional() {
+                let many = a.get_num_args().is_some_and(|r| r.max_values() > 1);
+                arguments.push(json!({"name": format!("{value}{}", if many { "..." } else { "" }), "required": a.is_required_set(), "help": help, "extra": extra}));
+                continue;
+            }
+            let mut flags: Vec<String> = a.get_short().into_iter().chain(a.get_visible_short_aliases().into_iter().flatten()).map(|s| format!("-{s}")).collect();
+            flags.extend(a.get_long().into_iter().chain(a.get_visible_aliases().into_iter().flatten()).map(|l| format!("--{l}")));
+            let id = a.get_long().map(String::from).unwrap_or_else(|| a.get_id().to_string());
+            options.push(json!({"flags": flags, "value": takes.then_some(value), "id": id, "help": help, "extra": extra}));
+        }
+        let mut subs: Vec<&clap::Command> = c.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help").collect();
+        subs.sort_by_key(|s| s.get_display_order());
+        let subcommands: Vec<serde_json::Value> = subs.iter().map(|s| json!({"name": s.get_name(), "about": text(s.get_about()), "page": has_page(s).then(|| format!("{name}-{}", s.get_name())), "aliases": s.get_visible_aliases().collect::<Vec<_>>()})).collect();
+        // as the man page splits it: an after-help that starts "Examples:" is the examples
+        let after = c.get_after_long_help().map(|a| a.to_string());
+        let examples = after.as_deref().and_then(|a| a.strip_prefix("Examples:\n"));
+        let notes = after.as_deref().filter(|a| !a.starts_with("Examples:\n"));
+        commands.push(json!({
+            "page": name,
+            "path": path,
+            "command": std::iter::once(crate::NAME.to_string()).chain(path.iter().cloned()).collect::<Vec<_>>().join(" "),
+            "about": text(c.get_about()),
+            "aliases": c.get_visible_aliases().collect::<Vec<_>>(),
+            "usage": c.render_usage().to_string().trim_start_matches("Usage: ").trim_end(),
+            "description": text(c.get_long_about().or(c.get_about())),
+            "arguments": arguments,
+            "options": options,
+            "subcommands": subcommands,
+            "examples": examples,
+            "notes": notes,
+            "parent": (!path.is_empty()).then(|| page_name(&path[..path.len() - 1])),
+        }));
+    }
+    let aliases: Vec<serde_json::Value> = FRONT_ENDS.iter().map(|t| json!({"name": t, "help": front_end_help(t)})).collect();
+    let settings: Vec<serde_json::Value> = [crate::reference::env_doc(), crate::reference::toml_doc()]
+        .iter()
+        .map(|p| {
+            let (page, about) = p.name.split_once(" - ").unwrap_or((p.name, ""));
+            json!({"page": page, "section": p.section, "about": about, "intro": p.intro, "entries": p.entries})
+        })
+        .collect();
+    json!({"version": env!("CARGO_PKG_VERSION"), "commands": commands, "aliases": aliases, "settings": settings})
 }
 
 /// Write every man page under `dir` (man1/, man5/, man7/), returning their paths
@@ -1332,6 +1406,26 @@ mod tests {
         // clap's own checks, which release builds skip
         super::command().debug_assert();
         crate::cli_command().debug_assert();
+    }
+
+    #[test]
+    fn reference_json_has_every_man_page() {
+        let json = super::reference_json();
+        let commands = json["commands"].as_array().unwrap();
+        let pages: Vec<&str> = commands.iter().map(|c| c["page"].as_str().unwrap()).collect();
+        let man: Vec<String> = super::pages().into_iter().map(|(_, n)| n).collect();
+        assert_eq!(pages, man);
+        let install = commands.iter().find(|c| c["page"] == "caravan-install").unwrap();
+        assert_eq!(install["usage"], "caravan install [OPTIONS]");
+        let frozen = install["options"].as_array().unwrap().iter().find(|o| o["id"] == "frozen").unwrap();
+        assert_eq!(frozen["flags"], serde_json::json!(["--frozen"]));
+        assert!(install["examples"].as_str().unwrap().contains("caravan install --frozen"));
+        let index = commands.iter().find(|c| c["page"] == "caravan-lib-install").unwrap()["options"].as_array().unwrap().iter().find(|o| o["id"] == "index").unwrap().clone();
+        assert_eq!((index["flags"].clone(), index["value"].clone()), (serde_json::json!(["-i", "--index"]), serde_json::json!("<URL>")));
+        assert_eq!(json["aliases"].as_array().unwrap().len(), super::FRONT_ENDS.len());
+        let settings: Vec<&str> = json["settings"].as_array().unwrap().iter().map(|s| s["page"].as_str().unwrap()).collect();
+        assert_eq!(settings, ["caravan-env", "caravan-toml"]);
+        assert!(json["settings"][0]["entries"].as_array().unwrap().iter().any(|e| e[0] == "CARAVAN_HOME"));
     }
 
     #[test]
