@@ -821,6 +821,22 @@ Name the modules with `--with`: `caravan run --with Text::Table::Tiny report.pl`
 
 Yes. Caravan reads and writes the same `cpanfile` and `cpanfile.snapshot`, and keeps its checksums in a separate file. `cpm install` reads both files too, and installs the versions the snapshot pins. See [Switching from Carton or Carmel](#switching-from-carton-or-carmel).
 
+#### Should I commit `cpanfile.snapshot` in my CPAN module's repository?
+
+You don't have to. The snapshot pins versions for development and CI, but people who install your module from CPAN never use it: their installer reads the requirements in the distribution's `META.json`.
+
+To leave the snapshot out, add `cpanfile.snapshot` and `cpanfile.snapshot.sha256` to `.gitignore`. Then `caravan install` takes the newest releases the cpanfile allows, so CI finds out when a new release of a dependency breaks your module. Builds still come from `~/.caravan/builds/`, so it stays fast. If you build releases with Minilla, which packs only the files git tracks, the ignored snapshot stays out of the tarball too. With [setup-caravan](#github-actions), set `cache-dependency-path: cpanfile`, because the cache key comes from `cpanfile.snapshot` by default.
+
+If you want development and CI to use fixed versions, commit the snapshot and run `caravan install --frozen` in CI. Then add a job that runs `caravan update` before the tests, so a breaking release still shows up.
+
+`caravan install` installs the cpanfile's runtime, test, and develop requirements, as Carmel does. Like Carmel and cpanm's defaults, it skips `configure` requirements and `recommends`. If a development command needs one of them, list it under `on 'develop'`: for example, `minil` needs Module::Build::Tiny:
+
+```perl
+on develop => sub {
+    requires 'Module::Build::Tiny';
+};
+```
+
 ## Acknowledgments
 
 Caravan follows the behavior of [cpanm](https://metacpan.org/pod/App::cpanminus), [Carton](https://metacpan.org/pod/Carton), [Carmel](https://metacpan.org/pod/Carmel), and [cpm](https://metacpan.org/pod/App::cpm), and its integration tests are adapted from their suites. It reads `cpanfile` as [Module::CPANfile](https://metacpan.org/pod/Module::CPANfile) does, and version ranges as [CPAN::Meta::Requirements](https://metacpan.org/pod/CPAN::Meta::Requirements) does.
