@@ -70,7 +70,7 @@
         <div class="block"><div class="scroll"><pre><code>caravan install</code></pre></div></div>
         <p>Keep your Carton or Carmel snapshot. Caravan uses the versions that still meet the cpanfile’s requirements. If you only have a cpanfile, Caravan creates the snapshot. It keeps checksums separately in <code>cpanfile.snapshot.sha256</code>.</p>
         <p>The first install may rebuild distributions you have in <code>~/.carmel</code>. Caravan keeps its own builds in <code>~/.caravan/builds/</code>. For a project with forks, local sources or custom build options, check that each installer supports those cpanfile settings.</p>
-        <p>Run a script with <code>caravan run app.pl</code> or your tests with <code>caravan exec -- prove -lr t</code>. Then skip to <a href="#share">sharing with your team</a>.</p>
+        <p>Run a script with <a href="/commands/run"><code>caravan run app.pl</code></a> or your tests with <a href="/commands/exec"><code>caravan exec -- prove -lr t</code></a>. Then skip to <a href="#share">sharing with your team</a>.</p>
       </section>
 
       <section id="project">
@@ -79,7 +79,7 @@
         <div class="block"><div class="scroll"><pre><code>git init myapp
 cd myapp
 caravan add Plack</code></pre></div></div>
-        <p>With no cpanfile here or above, <code>caravan add</code> starts the project: it creates the cpanfile and, at the Git root, adds <code>.caravan/</code> and <code>local/</code> to <code>.gitignore</code>. It does this only at a Git root or in an empty directory, never in your home directory. The project uses the perl on your <code>PATH</code>.</p>
+        <p>With no cpanfile here or above, <a href="/commands/add"><code>caravan add</code></a> starts the project: it creates the cpanfile and, at the Git root, adds <code>.caravan/</code> and <code>local/</code> to <code>.gitignore</code>. It does this only at a Git root or in an empty directory, never in your home directory. The project uses the perl on your <code>PATH</code>.</p>
         <p><code>caravan add Plack</code> then writes <code>requires 'Plack';</code> in the cpanfile and installs Plack and its dependencies. It also writes two files.</p>
         <ul>
           <li><code>cpanfile.snapshot</code> records exact distribution versions, including build tools.</li>
@@ -87,7 +87,7 @@ caravan add Plack</code></pre></div></div>
         </ul>
         <details>
           <summary>Want the whole team on the same perl?</summary>
-          <p>Run <code>caravan init --perl 5.44</code> instead, or <code>caravan perl pin 5.44</code> later. Caravan writes the full version to <code>.perl-version</code> and downloads that perl if needed. plenv reads the same file, so if plenv doesn't have that version, use <code>caravan run</code> or <code>caravan exec</code>, or <code>plenv install</code> it.</p>
+          <p>Run <a href="/commands/init"><code>caravan init --perl 5.44</code></a> instead, or <a href="/commands/perl-pin"><code>caravan perl pin 5.44</code></a> later. Caravan writes the full version to <code>.perl-version</code> and downloads that perl if needed. plenv reads the same file, so if plenv doesn't have that version, use <a href="/commands/run"><code>caravan run</code></a> or <a href="/commands/exec"><code>caravan exec</code></a>, or <code>plenv install</code> it.</p>
         </details>
       </section>
 
@@ -104,7 +104,7 @@ PERL
 
 caravan exec -- plackup app.psgi</code></pre></div></div>
         <p>Open the address that <code>plackup</code> prints. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop the server.</p>
-        <p>Use <code>caravan run</code> for a Perl script or one-liner and <code>caravan exec --</code> for any command. Both use the project’s perl and modules. You can leave <code>PERL5LIB</code> alone and skip activating a local::lib.</p>
+        <p>Use <a href="/commands/run"><code>caravan run</code></a> for a Perl script or one-liner and <a href="/commands/exec"><code>caravan exec --</code></a> for any command. Both use the project’s perl and modules. You can leave <code>PERL5LIB</code> alone and skip activating a local::lib.</p>
       </section>
 
       <section id="share">
@@ -117,22 +117,22 @@ git commit -m 'Start the Plack app'</code></pre></div></div>
         <p>A teammate with Caravan can now run the app in two commands.</p>
         <div class="block"><div class="scroll"><pre><code>caravan install
 caravan exec -- plackup app.psgi</code></pre></div></div>
-        <p>Run <code>caravan install</code> again after a pull, a cpanfile edit or a change of perl. If someone updates the snapshot with Carton or Carmel, run <code>caravan install</code> and commit any changes to the checksums.</p>
+        <p>Run <a href="/commands/install"><code>caravan install</code></a> again after a pull, a cpanfile edit or a change of perl. If someone updates the snapshot with Carton or Carmel, run <code>caravan install</code> and commit any changes to the checksums.</p>
         <h3>In CI</h3>
         <p>Use <code>--frozen</code> to leave the snapshot unchanged. Installation fails if the snapshot is missing or can’t satisfy the cpanfile. A missing checksum file gives a warning and the frozen install continues without those checks.</p>
         <div class="block"><div class="scroll"><pre><code>caravan install --frozen
 caravan exec -- prove -lr t</code></pre></div></div>
-        <p>The second command runs your project’s tests. <code>caravan install</code> doesn’t run dependencies’ tests. Run <code>caravan test-deps</code> to test them. With <code>lock-test-deps = true</code> in <code>caravan.toml</code>, the snapshot also pins what those tests need.</p>
+        <p>The second command runs your project’s tests. <code>caravan install</code> doesn’t run dependencies’ tests. Run <a href="/commands/test-deps"><code>caravan test-deps</code></a> to test them. With <code>lock-test-deps = true</code> in <code>caravan.toml</code>, the snapshot also pins what those tests need.</p>
         <p>If you commit <code>.perl-version</code>, Caravan uses the CI perl, such as one from actions-setup-perl, when its version matches the pin exactly. If it doesn’t, set <code>CARAVAN_PERL=system</code> on the CI job to use the perl on PATH anyway. The same goes for a Docker image’s perl.</p>
       </section>
 
       <section id="deploy">
         <h2>Deploy</h2>
         <h3>Run without Caravan</h3>
-        <p>On a machine with the same perl and platform as the host, put the recorded versions into a local::lib copy. <code>caravan install --frozen --local</code> never changes the snapshot: it fails if the cpanfile no longer matches it. It builds whatever is missing first, so it needs no earlier install.</p>
+        <p>On a machine with the same perl and platform as the host, put the recorded versions into a local::lib copy. <a href="/commands/install"><code>caravan install --frozen --local</code></a> never changes the snapshot: it fails if the cpanfile no longer matches it. It builds whatever is missing first, so it needs no earlier install.</p>
         <aside class="warning">
           <h3>local/ is Caravan’s</h3>
-          <p>Caravan replaces the whole <code>local/</code> directory when the set of modules changes. Later installs keep it in sync. A project’s modules go only into its <code>local/</code>; to install into another directory, use <code>caravan lib install -L DIR</code>.</p>
+          <p>Caravan replaces the whole <code>local/</code> directory when the set of modules changes. Later installs keep it in sync. A project’s modules go only into its <code>local/</code>; to install into another directory, use <a href="/commands/lib-install"><code>caravan lib install -L DIR</code></a>.</p>
         </aside>
         <div class="block"><div class="scroll"><pre><code>caravan install --frozen --local</code></pre></div></div>
         <p>Ship <code>local/</code> with the app. On the host, start the server with perl.</p>

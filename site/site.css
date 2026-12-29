@@ -468,3 +468,4 @@ table.readme code { overflow-wrap: normal; white-space: nowrap }
   .az { columns: 1 }
   .az a { min-height: 44px }
 }
+p a code, li a code { color: inherit }
