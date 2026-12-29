@@ -31,7 +31,22 @@ The archive names carry no version, so `releases/latest/download/caravan-TARGET.
    The Release workflow (`.github/workflows/release.yml`) checks that the tag matches `Cargo.toml` and that `CHANGELOG.md` has the release's section, with its date. It builds the four archives and creates a **draft** release, with the section as its notes. The draft has the archives, their `.sha256` files, `SHA256SUMS` and `caravan.rb`.
 3. Look over the draft and publish it.
 4. Copy `caravan.rb` from the release to `Formula/caravan.rb` in `miyagawa/homebrew-tap`, then commit and push it.
-5. Publish the crate with `cargo publish`. The crate is `caravan-perl`, because the name `caravan` belongs to another project. Its binary is still `caravan`.
+5. Publish the crate from a fresh clone of the tag, so that it holds exactly the tagged commit and none of a working tree's local changes. The crate is `caravan-perl`, because the name `caravan` belongs to another project. Its binary is still `caravan`.
+
+   ```sh
+   git clone --branch v1.0.0 --depth 1 https://github.com/miyagawa/caravan.git caravan-v1.0.0
+   cd caravan-v1.0.0
+   cargo publish --dry-run --locked
+   cargo publish --locked
+   ```
+
+After each step, check that the new version is what people get:
+
+- The release: `https://github.com/miyagawa/caravan/releases/latest/download/caravan-x86_64-unknown-linux-musl.tar.gz` redirects to the new tag, and `curl -fsSL https://caravan.cpanmin.us/install.sh | sh -s -- --dir /tmp/caravan-check` installs the new version.
+- The tap: its Test workflow, which runs on each push, passes `brew install` and `brew test` on macOS and Linux.
+- The crate: `cargo install caravan-perl --root /tmp/caravan-check` builds the new version.
+
+The [setup-caravan](https://github.com/miyagawa/setup-caravan) action needs no change: its `version` input defaults to `latest`.
 
 ## Building locally
 
