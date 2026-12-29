@@ -212,7 +212,7 @@ See [Aliases](#aliases-for-cpanm-cpm-carton-and-carmel) and [Switching from Cart
 
 ## Everyday tasks
 
-Project commands search for `cpanfile` in the current directory and its parents, stopping at the Git root. The commands that install (`install`, `add`, `remove`, `update`, `test-deps`, `run`, and `lib install`) take `-q` (errors only), `-v` (per-distribution steps), and `-vv` (full build output), before or after the command name (`caravan -q install`). Each run's build logs are in `~/.caravan/work/<run>/`: `build.log` for the run, and one log for each distribution it builds, such as `DBD-SQLite-1.76.log`. A failure names its distribution's log. Set `CARAVAN_LOG_DIR` to put the logs somewhere else, for CI to upload.
+Project commands search for `cpanfile` in the current directory and its parents, stopping at the Git root. The commands that install (`install`, `add`, `remove`, `update`, `test-deps`, `run`, and `lib install`) take `-q` (errors only), `-v` (per-distribution steps), and `-vv` (full build output), before or after the command name (`caravan -q install`). Each run's build logs are in `~/.caravan/work/<run>/`: `build.log` for the run, and one log for each distribution it builds, such as `DBD-SQLite-1.76.log`. If a build fails, the error names that distribution's log. Set `CARAVAN_LOG_DIR` to put the logs somewhere else, for CI to upload.
 
 Run `caravan help COMMAND` or `man caravan-COMMAND` for the complete option list of any command below.
 
@@ -249,7 +249,7 @@ caravan remove DBD::SQLite          # Remove from all sections and reinstall (or
 
 - **`init`**: Creates an empty `cpanfile` and updates `.gitignore` at a Git root. It never overwrites an existing `cpanfile` or `.perl-version`. Inside another project it refuses unless you pass `-f` / `--force`. See `man caravan-init`.
 - **`add`**: Adds requirements, installs them, and updates `cpanfile.snapshot`. Adding an existing module replaces its requirement in that section. `add` and `remove` edit plain one-line requirements; for anything else they name the line for you to change by hand. Use `--test`, `--develop`, `--build`, `--configure`, or `--phase NAME` to choose a section (project installs use `runtime`, `test`, and `develop`). Restores `cpanfile` if the install fails. See `man caravan-add`.
-- **`remove`**: Removes `requires`, `recommends`, and `suggests` lines for each module across all sections, then reinstalls. A module stays in the snapshot if another dependency needs it. See `man caravan-remove`.
+- **`remove`**: Removes `requires`, `recommends`, and `suggests` lines for each module across all sections, then reinstalls. If another dependency still needs a module, it stays in the snapshot. See `man caravan-remove`.
 
 ### Install, list, update, and diff (`install`, `list`, `update`, `diff`)
 
@@ -286,7 +286,7 @@ caravan diff --code=Plack,URI       # Show source diffs for specific modules
 ```
 
 - **`list`**: Prints every distribution in the project. `--outdated` checks for newer releases, explains what holds any back, and reports security advisories. `--dev` also shows TRIAL releases newer than the pinned and newest stable versions, without changing the exit status. See `man caravan-list`.
-- **`update`**: Installs newer versions allowed by `cpanfile`, updates `cpanfile.snapshot`, and checks security advisories. With module names, updates only those modules and what they need. A module satisfied by core perl stays on core unless you name it. See `man caravan-update`.
+- **`update`**: Installs newer versions allowed by `cpanfile`, updates `cpanfile.snapshot`, and checks security advisories. With module names, updates only those modules and what they need. If core perl satisfies a module, it stays on core unless you name it. See `man caravan-update`.
 - **`diff`**: Lists added, removed, and changed distributions, security advisory changes, and changelog entries. Pass `--no-changes` to skip changelogs, or `--code[=MODULE,...]` to view source diffs instead. See `man caravan-diff`.
 
 ### Run scripts and commands (`run`, `exec`)
@@ -351,7 +351,7 @@ caravan test-deps --frozen           # CI, with lock-test-deps: only what the sn
 
   To pin them, set `lock-test-deps = true` under `[install]` in `caravan.toml` (or `export CARAVAN_LOCK_TEST_DEPS=1`):
 
-  - `caravan install` and `caravan update` also resolve what each dependency's tests require and pin it in `cpanfile.snapshot`, at one version of each module. A test requirement can raise a pin, and one that conflicts with another requirement fails the install.
+  - `caravan install` and `caravan update` also resolve what each dependency's tests require and pin it in `cpanfile.snapshot`, at one version of each module. If a test requirement needs a newer version, it raises the pin. If it conflicts with another requirement, the install fails.
   - Those modules stay off `@INC` for `caravan exec` and `caravan run`, and out of `local/`.
   - `caravan test-deps` runs the suites with the pinned set. It installs first when the project is out of date, as `caravan run` does.
   - `caravan install --frozen` skips the test-only modules, so deploys don't build them. `caravan test-deps --frozen` builds them, and fails if a test requirement isn't pinned.
@@ -420,8 +420,8 @@ caravan perl uninstall 5.42         # Remove a perl caravan installed
 
 **Which perl runs a project?** Caravan checks in order:
 1. `CARAVAN_PERL` (version, `system`, installed name, or path).
-2. `.perl-version` at or above the project root. A version takes Caravan's, plenv's or perlbrew's perl of that version, else the perl on `PATH` if its version is exactly the pinned one (`5.42.3`, not `5.42`), such as the perl a CI setup or a Docker image provides. Otherwise `caravan install` downloads it; `caravan exec` and `caravan run` fail instead of downloading. If relocatable-perl has no build of that version, the error names the nearest build to pin, or set `CARAVAN_PERL=system` to use the `PATH` perl.
-3. The perl on `PATH`. If it doesn't satisfy `requires 'perl'` in `cpanfile` (write `'5.036'` or `'v5.36.0'`, not `'5.36'`), Caravan picks a matching installed perl or downloads one (unless downloads are off). A perl you chose with `CARAVAN_PERL` or `.perl-version` must meet `requires 'perl'` too: Caravan fails rather than pick another.
+2. `.perl-version` at or above the project root. If it names a version, Caravan uses its own, plenv's or perlbrew's perl of that version. If none of them has it, Caravan uses the perl on `PATH` when its version is exactly the pinned one (`5.42.3`, not `5.42`), such as the perl a CI setup or a Docker image provides. Otherwise `caravan install` downloads it; `caravan exec` and `caravan run` fail instead of downloading. If relocatable-perl has no build of that version, the error names the nearest build to pin, or set `CARAVAN_PERL=system` to use the `PATH` perl.
+3. The perl on `PATH`. If it doesn't satisfy `requires 'perl'` in `cpanfile` (write `'5.036'` or `'v5.36.0'`, not `'5.36'`), Caravan picks a matching installed perl or downloads one (unless downloads are off). If you chose a perl with `CARAVAN_PERL` or `.perl-version`, it must meet `requires 'perl'` too: Caravan fails rather than pick another.
 
 **Turn perl downloads off** with `CARAVAN_NO_PERL_DOWNLOAD=1` for one machine or job, or for everyone on the project in `caravan.toml`:
 
@@ -432,7 +432,7 @@ download = false
 
 Then a missing perl is an error instead of a download, and Caravan doesn't ask GitHub for the list of builds. `caravan perl install` still downloads when you run it. `CARAVAN_NO_PERL_DOWNLOAD=0` overrides `caravan.toml`.
 
-**Core modules and `requires 'perl'`.** The snapshot is for every perl from `requires 'perl'` up. A dual-life module that perl's core has too old for the cpanfile is pinned from CPAN (`requires 'Carp', '1.50'` with `requires 'perl', '5.024'` pins Carp-1.50, as 5.24's core Carp is 1.40). On a perl whose own core copy is newer, `caravan install` uses core's and says so (`Using core Carp 1.54 (perl 5.44.0) in place of the pinned Carp-1.50`); the snapshot keeps the pin.
+**Core modules and `requires 'perl'`.** The snapshot is for every perl from `requires 'perl'` up. If perl's core copy of a dual-life module is too old for the cpanfile, Caravan pins it from CPAN (`requires 'Carp', '1.50'` with `requires 'perl', '5.024'` pins Carp-1.50, as 5.24's core Carp is 1.40). On a perl whose own core copy is newer, `caravan install` uses core's and says so (`Using core Carp 1.54 (perl 5.44.0) in place of the pinned Carp-1.50`); the snapshot keeps the pin.
 
 If `plenv` is on your `PATH` and lacks a caravan-installed version pinned in `.perl-version`, run scripts through `caravan run` or `caravan exec`. See `man caravan-perl`.
 
@@ -449,7 +449,7 @@ COPY . .
 CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 ```
 
-Add `local/` and `.caravan/` to `.dockerignore`. A committed `.perl-version` uses the image's perl when the versions match exactly; otherwise add `ENV CARAVAN_PERL=system` (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). `--frozen` fails if `cpanfile.snapshot` is missing or cannot satisfy `cpanfile`. `--local` copies the runtime dependencies into `local/` (add `--with-test` or `--with-develop` if needed). When the modules change, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost; files you add in `local/bin`, `local/man`, or next to them are kept. If the swap fails, Caravan puts the old copy back.
+Add `local/` and `.caravan/` to `.dockerignore`. If you commit `.perl-version`, Caravan uses the image's perl when the versions match exactly; otherwise add `ENV CARAVAN_PERL=system` (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). `--frozen` fails if `cpanfile.snapshot` is missing or cannot satisfy `cpanfile`. `--local` copies the runtime dependencies into `local/` (add `--with-test` or `--with-develop` if needed). When the modules change, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost; files you add in `local/bin`, `local/man`, or next to them are kept. If the swap fails, Caravan puts the old copy back.
 
 One `cpanfile.snapshot` works across macOS and Linux. If your `cpanfile` has OS-specific conditions (`if ($^O eq 'linux')`), run `caravan install` on Linux too and commit the added pins; later updates on macOS keep them. Run it on Linux again when new Linux-only requirements appear. To run plain `perl` against Caravan's build cache without `local/`, use `perl -I.caravan -MCaravan::Setup app.pl` with the perl the project installed with. See `man caravan-install`.
 

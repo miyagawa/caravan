@@ -121,7 +121,7 @@ caravan exec -- plackup app.psgi</code></pre></div></div>
         <div class="block"><div class="scroll"><pre><code>caravan install --frozen
 caravan exec -- prove -lr t</code></pre></div></div>
         <p>The second command runs your project’s tests. <code>caravan install</code> doesn’t run dependencies’ tests. Run <code>caravan test-deps</code> to test them. With <code>lock-test-deps = true</code> in <code>caravan.toml</code>, the snapshot also pins what those tests need.</p>
-        <p>A committed <code>.perl-version</code> uses the CI perl, such as one from actions-setup-perl, when its version matches the pin exactly. If it doesn’t, set <code>CARAVAN_PERL=system</code> on the CI job to use the perl on PATH anyway. The same goes for a Docker image’s perl.</p>
+        <p>If you commit <code>.perl-version</code>, Caravan uses the CI perl, such as one from actions-setup-perl, when its version matches the pin exactly. If it doesn’t, set <code>CARAVAN_PERL=system</code> on the CI job to use the perl on PATH anyway. The same goes for a Docker image’s perl.</p>
       </section>
 
       <section id="deploy">

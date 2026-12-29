@@ -26,7 +26,7 @@ pub(crate) const FRONT_ENDS: &[&str] = &["cpanm", "cpm", "carmel", "carton"];
 #[derive(Args, Default)]
 pub(crate) struct IndexOpts {
     /// Ask this package index before the default (repeatable)
-    #[arg(short = 'i', long = "index", value_name = "URL", long_help = "Ask this package index before the default. Repeat it for more. A URL or a directory; a directory whose name starts with - goes as -i=DIR. CARAVAN_INDEX and caravan.toml's [[index]] entries add more. A module the index doesn't list is looked up on public CPAN services, so its name leaves the machine: to keep names private, use --default-index.")]
+    #[arg(short = 'i', long = "index", value_name = "URL", long_help = "Ask this package index before the default. Repeat it for more. A URL or a directory; a directory whose name starts with - goes as -i=DIR. CARAVAN_INDEX and caravan.toml's [[index]] entries add more. If the index doesn't list a module, Caravan looks it up on public CPAN services, so its name leaves the machine: to keep names private, use --default-index.")]
     index: Vec<String>,
     /// Use this package index in place of public CPAN
     #[arg(long, value_name = "URL", hide_short_help = true, long_help = "Use this package index in place of public CPAN. With it, no module or release name goes to cpanmetadb or MetaCPAN.")]
@@ -811,8 +811,8 @@ branch moves on; caravan update MODULE takes the branch's new commit.
 The snapshot covers all features. Only the ones you select go on @INC.
 
 --pure-perl builds every distribution without a C compiler, for a host with no
-compiler or a fatpacked script. A distribution that compiles XS anyway (it has
-no pure-Perl fallback) installs as it is, with a warning. caravan add, update,
+compiler or a fatpacked script. If a distribution compiles XS anyway (it has
+no pure-Perl fallback), it installs as it is, with a warning. caravan add, update,
 remove and run keep the choice; a plain caravan install goes back to
 caravan.toml's pure-perl (or CARAVAN_PURE_PERL).
 
@@ -865,14 +865,14 @@ pub(crate) const ADD_EXAMPLES: &str = "Examples:
 pub(crate) const REMOVE_LONG: &str = "Remove requirements from the cpanfile, reinstall the project and update cpanfile.snapshot.
 
 Caravan removes the modules' requires, recommends and suggests lines from every
-section of the cpanfile. A module stays in the snapshot if another dependency
-needs it. If the install fails, Caravan puts the cpanfile back as it was.";
+section of the cpanfile. If another dependency still needs a module, it stays
+in the snapshot. If the install fails, Caravan puts the cpanfile back as it was.";
 
 pub(crate) const UPDATE_LONG: &str = "Install the newest versions the cpanfile allows and record them in cpanfile.snapshot.
 
 With module names, Caravan updates those modules and the dependencies that need
-to change. A module your perl's own copy satisfies stays with it; name the
-module to take the CPAN release. Foo@VERSION takes that exact version, a
+to change. If your perl's own copy satisfies a module, it stays with that copy;
+name the module to take the CPAN release. Foo@VERSION takes that exact version, a
 developer (TRIAL) release too. A Git source takes its branch's new commit. To
 change a requirement, use caravan add 'Foo>=2'.
 
@@ -903,8 +903,8 @@ requirements (the selected features') and what they depend on. Each suite runs
 with the project's versions of its dependencies.
 
 The modules only the tests need are resolved for the run, against the project's
-versions, and cpanfile.snapshot isn't written. A test requirement that needs
-another release of a module the project pins is an error.
+versions, and cpanfile.snapshot isn't written. If a test requirement needs
+another release of a module the project pins, that's an error.
 
 With lock-test-deps = true under [install] in caravan.toml, caravan install and
 Caravan update pin those modules in cpanfile.snapshot, and the suites run with
@@ -960,12 +960,12 @@ caravan info names the distribution that provides the module and where its pin
 came from (an index, or the cpanfile's dist, url or git source), then the
 release's abstract, license and links, its runtime requirements with the version
 the project uses for each (the pin, core, or not pinned), what in the project
-requires it, and where it's built. A module the snapshot leaves to perl's core
-is described as such.
+requires it, and where it's built. If the snapshot leaves a module to perl's
+core, it says so.
 
 It reads local files only: the cpanfile, cpanfile.snapshot and the builds in
-~/.caravan/builds. A latest line comes from the copy of the index Caravan
-already has, when that lists a newer release; --outdated asks the index instead,
+~/.caravan/builds. When the copy of the index Caravan already has lists a newer
+release, it shows a latest line; --outdated asks the index instead,
 and says whether caravan update takes the newer release or what holds it back.
 Before caravan install has built the snapshot here (a fresh checkout), it shows
 what the snapshot records.
@@ -1132,9 +1132,10 @@ With no command, caravan perl lists the perls. Downloads are ready-to-use perls
 (relocatable-perl) for macOS and Linux on x86_64 and arm64.
 
 With no version, install and find use CARAVAN_PERL, then the nearest
-.perl-version. A version pin takes Caravan's, plenv's or perlbrew's perl of that
-version, else the perl on PATH when its version is exactly the pin's (5.42.3,
-not 5.42), as a CI setup or a Docker image provides. Project installs, caravan cpm, caravan carmel and caravan carton
+.perl-version. If the pin is a version, Caravan uses its own, plenv's or
+perlbrew's perl of that version. If none of them has it, Caravan uses the perl
+on PATH when its version is exactly the pin's (5.42.3, not 5.42), as a CI setup
+or a Docker image provides. Project installs, caravan cpm, caravan carmel and caravan carton
 use the same perl, and download a missing one; it must meet the cpanfile's
 requires 'perl'. caravan exec and caravan run don't download: a pinned perl that
 isn't installed is an error. caravan cpanm uses the perl on PATH unless --perl
@@ -1214,7 +1215,7 @@ module: lib is the lib pragma even with a lib/ directory here (./lib is the
 directory).
 
 --pure-perl builds without compiled XS, for a lib you copy to a host with no
-compiler. A distribution that compiles XS anyway installs as it is, with a
+compiler. If a distribution compiles XS anyway, it installs as it is, with a
 warning.
 
 --dev also takes developer releases (TRIAL, or a version with an underscore)
@@ -1228,9 +1229,9 @@ nothing and says so.
 distributions to build, one a line with where it comes from, each under the one
 that first needs it. Modules the destination already counts as installed aren't
 listed. With -v each distribution's requirements follow it, with their phases;
--t adds the test requirements. A distribution whose Makefile.PL or Build.PL
-decides its requirements is configured to read them: one that fails to
-configure is marked, and the plan is only what its META says (a target that
+-t adds the test requirements. If a distribution's Makefile.PL or Build.PL
+decides its requirements, Caravan configures it to read them. If it fails to
+configure, it's marked, and the plan is only what its META says (a target that
 fails fails the run).";
 
 pub(crate) const LIB_INSTALL_EXAMPLES: &str = "Examples:
