@@ -34,7 +34,9 @@ sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 # lists it in the author's CHECKSUMS on www.cpan.org with that mtime; packages => { Pkg => V }
 # adds more packages to it (lib/Pkg.pm), files => { 'lib/X.pm' => TEXT } files of its own
 # (in place of the module's, or more, none of them indexed), requires => { Module => V }
-# runtime requirements, test_requires => { Module => V } what its tests require; abstract => TEXT,
+# runtime requirements, test_requires => { Module => V } what its tests require,
+# configure_requires => { Module => V } what its META needs to configure, makefile => TEXT its
+# Makefile.PL; abstract => TEXT,
 # resources => { homepage => URL, ... } and optional_features => { NAME => {...} } go into its META;
 # pod => 1 gives the module POD, so a build with man pages makes one; static => 1 opts in to
 # static install (x_static_install); hosts => [...] the CPAN hosts whose authors/id has the
@@ -52,12 +54,12 @@ sub release {
         $opt{optional_features} ? (optional_features => $opt{optional_features}) : (),
         dynamic_config => 0, release_status => 'stable',
         'meta-spec' => { version => 2 },
-        prereqs => { runtime => { requires => $requires }, $opt{test_requires} ? (test => { requires => $opt{test_requires} }) : () },
+        prereqs => { runtime => { requires => $requires }, $opt{configure_requires} ? (configure => { requires => $opt{configure_requires} }) : (), $opt{test_requires} ? (test => { requires => $opt{test_requires} }) : () },
         $opt{static} ? (x_static_install => 1) : (),
     };
     my $tar = Archive::Tar->new;
     $tar->add_data("$name-$version/META.json", JSON::PP->new->canonical->encode($meta));
-    $tar->add_data("$name-$version/Makefile.PL", qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "$pkg", VERSION => "$version");\n});
+    $tar->add_data("$name-$version/Makefile.PL", $opt{makefile} || qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "$pkg", VERSION => "$version");\n});
     my $pod = $opt{pod} ? qq{\n__END__\n\n=head1 NAME\n\n$pkg - test\n\n=cut\n} : "";
     my %files = ($pm => qq{package $pkg;\nour \$VERSION = "$version";\n1;\n$pod});
     my %more = %{ $opt{packages} || {} };

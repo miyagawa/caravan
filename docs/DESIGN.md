@@ -267,7 +267,7 @@ Where Caravan does in Rust what a Perl library does for cpanm, Carton, Carmel or
 ### Artifact repository
 
 Each built distribution lives at `<builds_dir>/<CPANID>[@<key>]/<Dist-Version>/`. The artifact is the whole build tree, with Caravan's records in `blib/meta/`:
-- `install.json`: provides with versions, configure requirements (implicit ones too, so the snapshot can pin them), source pathname, `sha256`, and where they apply `source` key, `source_fingerprint` (directories), `git_rev` (git), `build_key`, build options, and a `distroprefs` record (`{file, fingerprint}`). Other prerequisites are read from MYMETA.
+- `install.json`: provides with versions, configure requirements (implicit ones too, so the snapshot can pin them), source pathname, `sha256`, and where they apply `source` key, `source_fingerprint` (directories), `git_rev` (git), `build_key`, build options, and a `distroprefs` record (`{file, fingerprint}`). Other prerequisites are read from MYMETA. So are the configure requirements a snapshot is checked against, except their versions: a configure can write the version it ran with (ExtUtils::MakeMaker::CPANfile does, and Module::Build when the dist declares none), so those come from the archive's `META` (`Artifact::asked_to_configure`). If `META` doesn't name an implicit requirement, any version will do. If a distroprefs `depends` sets the version, it stays.
 - `MYMETA.json`: copied from `MYMETA.json` or converted from `MYMETA.yml`. An artifact without the copy is read from the build root's MYMETA files.
 - `caravan-files.json`: the manifest of what the build installs. The import writes it last, so its presence marks a whole import, and its mtime is the artifact's import stamp.
 
