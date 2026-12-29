@@ -7,7 +7,7 @@ source as the man pages. README.md gives the guides, compatibility and FAQ pages
 With --base, the pages go under that path (the docs for the master branch, in
 /dev). --check DIR checks every internal link and anchor in DIR's pages.
 
-Needs the `markdown` package: `uv run --with markdown python3 site/build.py ...`.
+Needs markdown-it-py: `uv run --with markdown-it-py python3 site/build.py ...`.
 """
 
 import argparse
@@ -62,9 +62,39 @@ def page_url(page, base):
     return f"{base}/commands/{name}" if name else f"{base}/commands/"
 
 
-def code_block(text):
-    # help text lines up in columns, so it scrolls rather than wraps
-    return f'<div class="block columns-kept"><div class="scroll"><pre><code>{esc(text)}</code></pre></div></div>'
+def code_block(text, copy=True):
+    """A dark code block; with copy, site.js gives it a Copy button. Help text lines up
+    in columns, so it scrolls rather than wraps."""
+    extra = "" if copy else " no-copy"
+    return f'<div class="block columns-kept{extra}"><div class="scroll"><pre><code>{esc(text)}</code></pre></div></div>'
+
+
+def pairs(block):
+    """The rows of a two-column block (an example and what it does, a familiar command and
+    Caravan's), or None. A row's columns are two or more spaces apart; an indented line
+    goes on with the row above, and a line of one column is a row of its own."""
+    rows = []
+    for line in block:
+        if not line.strip():
+            continue
+        if line.startswith(" ") and rows:
+            rows[-1][1 if rows[-1][1] is not None else 0] += " " + line.strip()
+            continue
+        m = re.match(r"(\S.*?\S)\s{2,}(\S.*)$", line)
+        rows.append([m.group(1), m.group(2)] if m else [line.strip(), None])
+    two = [r for r in rows if r[1] is not None]
+    return rows if len(two) >= 2 and len(two) * 2 >= len(rows) and rows[0][1] is not None else None
+
+
+def pairs_table(rows, linker, options, head=None):
+    out = []
+    for left, right in rows:
+        if right is None:
+            out.append(f'<tr><td colspan="2">{linker.prose(esc(left), options)}</td></tr>')
+        else:
+            out.append(f"<tr><th><code>{esc(left)}</code></th><td>{linker.prose(esc(right), options)}</td></tr>")
+    thead = f"<thead><tr><th>{esc(head[0])}</th><th>{esc(head[1])}</th></tr></thead>" if head else ""
+    return f'<div class="scroll"><table class="pairs">{thead}<tbody>\n' + "\n".join(out) + "\n</tbody></table></div>"
 
 
 class Linker:
@@ -73,6 +103,8 @@ class Linker:
     def __init__(self, pages, base):
         self.pages = set(pages)
         self.base = base
+        # the page being written: a mention of it isn't linked
+        self.current = None
 
     def man_refs(self, s):
         def ref(m):
@@ -83,7 +115,12 @@ class Linker:
 
     def prose(self, s, options=()):
         """Help prose (escaped): man page names and `caravan COMMAND` link to their pages,
-        and options are code, linked to their entry when this page lists them"""
+        options are code, linked to their entry when this page lists them, and `quoted`
+        text is code"""
+        parts = re.split(r"`([^`]+)`", s)
+        return "".join(f"<code>{p}</code>" if i % 2 else self._prose(p, options) for i, p in enumerate(parts))
+
+    def _prose(self, s, options):
         s = self.man_refs(s)
 
         def command(m):
@@ -92,7 +129,8 @@ class Linker:
                 name = "caravan-" + "-".join(words[:n])
                 if name in self.pages:
                     rest = m.group(1)[1 + len(" ".join(words[:n])) :]
-                    return f'<a href="{page_url(name, self.base)}"><code>caravan {" ".join(words[:n])}</code></a>{rest}'
+                    code = f'<code>caravan {" ".join(words[:n])}</code>'
+                    return (code if name == self.current else f'<a href="{page_url(name, self.base)}">{code}</a>') + rest
             return m.group(0)
 
         s = re.sub(r"(?<![\w/-])caravan((?: [a-z][a-z-]*[a-z]){1,2})(?![\w(-])", command, s)
@@ -112,32 +150,37 @@ class Linker:
 
 
 def text_html(text, linker, options=()):
-    """Help text as HTML: paragraphs reflow, and indented lines (examples, lists) stay as
-    written, as the man pages show them"""
+    """Help text as HTML: paragraphs reflow; indented lines (examples, lists) stay as
+    written, as the man pages show them, and two-column ones become tables"""
     out, para, block = [], [], []
 
-    def flush():
+    def end_para():
         if para:
             out.append("<p>" + linker.prose(esc(" ".join(para)), options) + "</p>")
             para.clear()
+
+    def end_block():
+        while block and not block[-1].strip():
+            block.pop()
         if block:
-            out.append(code_block("\n".join(block)))
+            rows = pairs(block)
+            out.append(pairs_table(rows, linker, options) if rows else code_block("\n".join(block)))
             block.clear()
 
     for line in (text or "").splitlines():
         if line.startswith("  "):
-            if para:
-                out.append("<p>" + linker.prose(esc(" ".join(para)), options) + "</p>")
-                para.clear()
+            end_para()
             block.append(line[2:])
         elif not line.strip():
-            flush()
-        else:
+            end_para()
+            # a blank line between indented lines keeps them one block
             if block:
-                out.append(code_block("\n".join(block)))
-                block.clear()
+                block.append("")
+        else:
+            end_block()
             para.append(line.strip())
-    flush()
+    end_para()
+    end_block()
     return "\n".join(out)
 
 
@@ -155,7 +198,8 @@ def layout(title, description, current, lead, body, toc, base, heading=None):
             else:
                 # plain text: the sidebar's links are flex boxes, which split code spans apart
                 links.append(f'      <a href="#{item[0]}">{re.sub(r"<[^>]+>", "", item[1])}</a>')
-        toc_html = '    <nav aria-label="On this page">\n      <p class="label">On this page</p>\n' + "\n".join(links) + "\n    </nav>"
+        # site.js closes a long one on phones
+        toc_html = '    <nav aria-label="On this page" class="toc">\n    <details open>\n      <summary class="label">On this page</summary>\n      <div class="links">\n' + "\n".join(links) + "\n      </div>\n    </details>\n    </nav>"
     banner = ""
     if base:
         banner = '<p class="label">Docs for the master branch. For the latest release, see <a href="/">caravan.cpanmin.us</a>.</p>\n        '
@@ -194,7 +238,7 @@ def command_page(c, linker, base):
     usage = c["usage"]
     if c["aliases"]:
         usage += "\n\nAlias: " + ", ".join(f"{' '.join(c['command'].split()[:-1])} {a}" for a in c["aliases"])
-    section("usage", "Usage", code_block(usage))
+    section("usage", "Usage", code_block(usage, copy=False))
     opts = {o["id"] for o in c["options"]}
     desc = c["description"] or ""
     first, _, rest = desc.partition("\n\n")
@@ -219,7 +263,8 @@ def command_page(c, linker, base):
     if c["subcommands"]:
         section("commands", "Commands", command_list(c["subcommands"], c["command"], base))
     if c["examples"]:
-        section("examples", "Examples", code_block(dedent(c["examples"])))
+        rows = pairs(dedent(c["examples"]).splitlines())
+        section("examples", "Examples", pairs_table(rows, linker, opts) if rows else code_block(dedent(c["examples"])))
     if c["notes"]:
         section("notes", "Notes", text_html(c["notes"], linker, opts))
     see = []
@@ -311,14 +356,23 @@ def settings_page(s, linker, base):
 # The README pages
 
 
-def readme_pages(readme, linker, base):
-    import markdown
+def markdown():
+    """The README's Markdown as GitHub reads it: CommonMark, with tables"""
+    from markdown_it import MarkdownIt
 
+    return MarkdownIt("commonmark", {"html": True}).enable("table")
+
+
+def inline(md):
+    return markdown().renderInline(md)
+
+
+def readme_pages(readme, linker, base):
     text = Path(readme).read_text()
     # every heading's anchor, in order, numbered as GitHub numbers repeats
     seen, anchors = {}, []
     for m in re.finditer(r"^(#{1,6}) (.+)$", text, re.M):
-        s = slug(markdown.markdown(m.group(2)))
+        s = slug(inline(m.group(2)))
         n = seen.get(s, 0)
         seen[s] = n + 1
         anchors.append((len(m.group(1)), m.group(2), s if n == 0 else f"{s}-{n}"))
@@ -350,7 +404,6 @@ def readme_pages(readme, linker, base):
 
         return re.sub(r'href="([^"]*)"', href, h)
 
-    i = 0
     out = {}
     for page, title, lead, h2s in README_PAGES:
         sections, toc = [], []
@@ -365,32 +418,28 @@ def readme_pages(readme, linker, base):
             intro = chunks[0].strip()
             if len(h2s) > 1:
                 toc.append(("label", h2))
-            if intro:
-                h = render(intro, linker, fix_links)
-                if len(h2s) > 1:
-                    a = slug(markdown.markdown(h2))
-                    sections.append(f'      <section id="{a}">\n        <h2>{esc(h2)}</h2>\n{h}\n      </section>')
-                else:
-                    sections.append(f"      <section>\n{h}\n      </section>")
+            # a page of several README sections heads each one, with its intro if it has one
+            h = render(intro, linker, fix_links) if intro else ""
+            if len(h2s) > 1:
+                sections.append(f'      <section id="{slug(inline(h2))}" class="part">\n        <h2>{esc(h2)}</h2>\n{h}\n      </section>')
+            elif h:
+                sections.append(f"      <section>\n{h}\n      </section>")
             for chunk in chunks[1:]:
                 head, _, rest = chunk.partition("\n")
-                head_html = markdown.markdown(head[len(level) + 1 :]).removeprefix("<p>").removesuffix("</p>")
+                head_html = inline(head[len(level) + 1 :])
                 a = next(x for lv, t, x in anchors if t == head[len(level) + 1 :] and where.get(x) == page)
                 toc.append((a, head_html))
                 sections.append(f'      <section id="{a}">\n        <h2>{head_html}</h2>\n{render(rest, linker, fix_links)}\n      </section>')
         out[page] = layout(f"{title} — Caravan", lead, f"/{page}", f'<p class="lead">{esc(lead)}</p>', "\n\n".join(sections), toc, base)
-        i += 1
     return out
 
 
 def render(md, linker, fix_links):
-    import markdown
-
-    h = markdown.markdown(md, extensions=["tables", "fenced_code"])
+    h = markdown().render(md)
     # sub-headings inside a section go down a level, with GitHub's anchors
     h = re.sub(r"<h([3-6])>(.*?)</h\1>", lambda m: f'<h3 id="{slug(m.group(2))}">{m.group(2)}</h3>', h)
-    h = re.sub(r"<pre><code[^>]*>(.*?)</code></pre>", lambda m: f'<div class="block"><div class="scroll"><pre><code>{m.group(1)}</code></pre></div></div>', h, flags=re.S)
-    h = re.sub(r"(<table>.*?</table>)", r'<div class="scroll">\1</div>', h, flags=re.S)
+    h = re.sub(r"<pre><code[^>]*>(.*?)</code></pre>", lambda m: f'<div class="block columns-kept"><div class="scroll"><pre><code>{m.group(1)}</code></pre></div></div>', h, flags=re.S)
+    h = re.sub(r"<table>(.*?</table>)", r'<div class="scroll"><table class="readme">\1</div>', h, flags=re.S)
     h = linker.man_code(h)
     return fix_links(h)
 
@@ -442,11 +491,15 @@ def main():
     linker = Linker(pages, args.base)
     write(out, "commands/index.html", commands_index(ref, linker, args.base))
     for c in ref["commands"][1:]:
+        linker.current = c["page"]
         write(out, f"commands/{c['page'].removeprefix('caravan-')}.html", command_page(c, linker, args.base))
     for a in ref["aliases"]:
+        linker.current = f"caravan-{a['name']}"
         write(out, f"commands/{a['name']}.html", alias_page(a, linker, args.base))
     for s in ref["settings"]:
+        linker.current = s["page"]
         write(out, f"commands/{s['page'].removeprefix('caravan-')}.html", settings_page(s, linker, args.base))
+    linker.current = None
     for page, text in readme_pages(args.readme, linker, args.base).items():
         write(out, f"{page}.html", text)
     if args.base:

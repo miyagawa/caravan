@@ -86,6 +86,13 @@ document.querySelectorAll('[data-switch]').forEach(group => {
   activate(0);
 });
 
-document.querySelectorAll('.block').forEach(block => {
+document.querySelectorAll('.block:not(.no-copy)').forEach(block => {
   addCopyButton(block, () => block.querySelector('code'));
 });
+
+// A long "On this page" starts closed on phones, so the page's text comes first.
+if (matchMedia('(max-width: 960px)').matches) {
+  document.querySelectorAll('.toc details').forEach(details => {
+    if (details.querySelectorAll('a').length > 8) details.open = false;
+  });
+}

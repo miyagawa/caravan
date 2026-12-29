@@ -21,7 +21,7 @@ cargo build --release
 out=$(mktemp -d)
 cp -R site/. "$out"
 target/release/caravan generate json > "$out/ref.json"
-uv run --with markdown python3 site/build.py --reference "$out/ref.json" --readme README.md --out "$out"
+uv run --with markdown-it-py python3 site/build.py --reference "$out/ref.json" --readme README.md --out "$out"
 python3 site/build.py --check "$out"
 python3 -m http.server -d "$out"
 ```

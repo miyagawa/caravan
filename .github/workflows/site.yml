@@ -56,7 +56,7 @@ jobs:
           rm _site/README.md _site/_layout.html _site/build.py
           cp dist/install.sh _site/install.sh
           sh -n _site/install.sh
-          build="uv run --with markdown==3.11.5 python3 site/build.py"
+          build="uv run --with markdown-it-py==4.0.0 python3 site/build.py"
           $build --reference "$RUNNER_TEMP/release.json" --readme "$RUNNER_TEMP/README.md" --out _site
           $build --reference "$RUNNER_TEMP/dev.json" --readme README.md --out _site --base /dev
           python3 site/build.py --check _site

@@ -112,12 +112,12 @@ footer .brand { margin-right: auto }
 .chart button[aria-pressed=true] { background: var(--ink); color: var(--paper) }
 figure { margin: 23px 0 }
 figcaption { color: var(--ink); font-weight: 700; margin-bottom: 18px; font-size: 19px; letter-spacing: -.025em }
-.chart dl div, dd { display: flex; align-items: center }
+.chart dl div, .chart dd { display: flex; align-items: center }
 .chart dl div { margin-top: 14px; font: 500 15px/1.45 var(--mono); color: var(--accent) }
 .chart .other { color: var(--text) }
-dt { flex: 0 0 10ch }
-dt code { font: inherit; color: inherit }
-dd { flex: 1; justify-content: space-between; white-space: nowrap }
+.chart dt { flex: 0 0 10ch }
+.chart dt code { font: inherit; color: inherit }
+.chart dd { flex: 1; justify-content: space-between; white-space: nowrap }
 .chart span { width: calc(100% - 8ch); height: 14px; background: var(--panel); border-radius: 4px }
 #reused span { width: calc(100% - 13ch) }
 .chart span::after { display: block; content: ""; width: var(--width); height: 100%; border-radius: inherit; background: var(--primary) }
@@ -145,7 +145,7 @@ dd { flex: 1; justify-content: space-between; white-space: nowrap }
 .bar button:not(.copy) { position: relative; min-height: 64px; font-size: 16px }
 .bar button:hover, .bar [aria-pressed=true] { color: var(--ink) }
 .bar [aria-pressed=true]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 3px; background: var(--accent) }
-.copy { font-size: 14px; font-weight: 500; margin-left: auto; border-radius: 7px; border: 1px solid #626A6B; padding: 0 12px; min-height: 36px; flex: none }
+.copy { font-size: 14px; font-weight: 500; margin-left: auto; border-radius: 7px; border: 1px solid #626A6B; padding: 0 12px; min-height: 36px; flex: none; min-width: 104px; justify-content: center }
 .copy svg { width: 17px }
 .copy:hover { background: var(--line) }
 .step { display: grid; grid-template-columns: 56% 44%; padding: 32px 0; min-height: 246px }
@@ -395,35 +395,76 @@ aside.warning { border-color: var(--primary) }
 /* Generated pages: the command reference and the README's guides, compatibility and FAQ */
 .guide.single { grid-template-columns: 1fr }
 .guide.single article { max-width: none }
+.guide.single article p { max-width: 72ch }
 .cover h1 code { font: 500 .62em/1.15 var(--mono); letter-spacing: -.03em; overflow-wrap: anywhere }
 .cover .label a { color: inherit }
-.guide nav .label { margin: 20px 0 8px }
-.guide nav .label:first-child { margin-top: 0 }
-.guide h2 code { font-size: .8em; letter-spacing: -.02em }
-.guide section > .block, .guide section > .scroll, .guide section > table { margin-block: 18px }
-.guide section > .scroll { border: 1px solid var(--line); border-radius: 12px }
+.guide h2 code { font-size: .8em; letter-spacing: -.02em; overflow-wrap: normal; white-space: nowrap }
+.guide section > .block, .guide section > .scroll, .guide dd > .scroll { margin-block: 18px }
+.guide section > .scroll, .guide dd > .scroll { border: 1px solid var(--line); border-radius: 12px }
+.columns-kept pre { white-space: pre }
+
+/* "On this page": a disclosure, open on wide screens, where it sticks and scrolls on its own */
+.toc details > summary { list-style: none; margin-bottom: 12px }
+.toc details > summary::-webkit-details-marker { display: none }
+.toc .links { display: grid }
+.toc .links .label { margin: 20px 0 8px }
+.toc .links .label:first-child { margin-top: 0 }
+.guide nav.toc a { padding-block: 10px; line-height: 1.35 }
+@media (min-width: 961px) {
+  .guide nav.toc { display: block; max-height: calc(100dvh - 64px); overflow-y: auto; padding: 6px; margin: -6px }
+  .toc details > summary { pointer-events: none }
+}
+@media (max-width: 960px) {
+  .guide nav.toc { display: block }
+  .toc details > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 }
+  .toc details > summary::after { content: ""; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) translateY(-2px) }
+  .toc details[open] > summary::after { transform: rotate(-135deg) translateY(-2px) }
+  .toc .links { grid-template-columns: repeat(2, 1fr); gap: 0 16px }
+  .toc .links .label { grid-column: 1 / -1 }
+}
+@media (max-width: 560px) {
+  .toc .links { grid-template-columns: 1fr }
+}
+
+/* Options, variables and keys */
 .options { margin-top: 18px }
-.options dt { display: block; font-weight: 700; padding-top: 18px; border-top: 1px solid var(--line) }
+.options dt { padding-top: 18px; border-top: 1px solid var(--line); scroll-margin-top: 24px }
 .options dt:first-child { border-top: 0; padding-top: 0 }
-.options dt a { color: var(--ink); text-decoration: none; font-weight: 700 }
+.options dt:target { background: var(--panel); box-shadow: 0 0 0 10px var(--panel); border-radius: 2px }
+.options dt a { color: var(--ink); text-decoration: none }
+.options dt a:hover, .options dt a:focus-visible { text-decoration: underline }
 .options dt a:hover code { color: var(--accent) }
-.options dt code { overflow-wrap: anywhere }
-.options dd { display: block; white-space: normal; margin: 8px 0 18px }
+.options dt code { font: 500 16px/1.5 var(--mono); color: inherit; overflow-wrap: anywhere }
+.options dd { margin: 8px 0 18px }
 .options dd p + p, .options dd p + .block, .options dd .block + p { margin-top: 12px }
 .options dd .note { margin-top: 8px }
+
+/* Command lists, examples and README tables */
 table.commands th { width: 40%; white-space: nowrap }
-table.commands th a { text-decoration: none }
-table.commands th a code { color: var(--link) }
-table.commands th a:hover code { color: var(--accent) }
+table.commands th a { color: var(--link); font-weight: 700; text-decoration: none }
+table.commands th a code { color: inherit }
+table.commands th a:hover { color: var(--accent); text-decoration: underline }
+table.pairs th { width: 46%; font-weight: 400 }
+table.pairs th code { color: var(--ink); white-space: pre-wrap }
+table.pairs td[colspan] { color: var(--muted) }
+table.readme { min-width: 560px }
+table.readme code { overflow-wrap: normal; white-space: nowrap }
 .az { columns: 2; padding-left: 0; list-style: none }
-.guide .az li + li { margin-top: 6px }
-.az a { text-decoration: none }
+.guide .az li + li { margin-top: 0 }
+.az a { display: inline-flex; align-items: center; min-height: 36px; color: var(--link); text-decoration: none }
+.az a code { color: inherit }
+.az a:hover { color: var(--accent); text-decoration: underline }
 .guide article ul, .guide article ol { margin-block: 18px }
-@media (max-width: 760px) {
-  table.commands th { white-space: normal; width: auto }
-  .az { columns: 1 }
-}
-.columns-kept pre { white-space: pre }
+.guide li > ul, .guide li > ol { margin-block: 12px 0 }
 .split td a { text-decoration: none }
 .split td a:hover code { color: var(--accent) }
-table.commands th a { color: var(--link); font-weight: 700 }
+@media (max-width: 760px) {
+  table.commands { table-layout: fixed }
+  table.commands th { width: 42%; white-space: normal }
+  table.commands th, table.commands th code, table.pairs th code { overflow-wrap: normal; word-break: normal }
+  table.pairs, table.pairs tbody, table.pairs tr, table.pairs th, table.pairs td { display: block; width: auto }
+  table.pairs th { padding-bottom: 2px }
+  table.pairs td { padding-top: 2px; color: var(--muted) }
+  .az { columns: 1 }
+  .az a { min-height: 44px }
+}
