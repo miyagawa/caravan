@@ -4,14 +4,14 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 ## Unreleased
 
-- Installing a distribution that uses Module::Install's `auto_install` no longer runs CPAN.pm during the build. Before, CPAN.pm could install the distribution's dependencies a second time, into the perl's own library instead of the `-L` directory, and that made the install much slower (#1).
+- Fixed a bug where installing a distribution that uses Module::Install's `auto_install` ran CPAN.pm during the build. CPAN.pm could then install the distribution's dependencies a second time, into the perl's own library instead of the `-L` directory, and the install got much slower (#1).
 
 ## 1.0.1 - 2026-12-28
 
-- When `.perl-version` (or `CARAVAN_PERL`) matches the version of the perl on `PATH` exactly, such as `5.42.3`, Caravan uses that perl, even when Caravan, plenv and perlbrew don't have the matching version. Before, it tried to download one, which failed when relocatable-perl had no build of that version (as with actions-setup-perl's perls in CI and Docker images' perls).
-- When relocatable-perl has no build of a pinned version, the error names the nearest build and suggests `caravan perl pin` with it or `CARAVAN_PERL=system`.
-- Windows: a build's manifest names its files with `/` (`Foo/Util.pm`, as in `%INC`), so lookups of a built module's files match. Before, it used `\`.
-- Windows: `caravan cpanm file:///srv/x.tar.gz` passes the rooted path on as it is, not as `.//srv/x.tar.gz`.
+- Fixed a bug where Caravan tried to download a perl even when the perl on `PATH` matched `.perl-version` (or `CARAVAN_PERL`) exactly, such as `5.42.3`. The download failed when relocatable-perl had no build of that version, as with actions-setup-perl's perls in CI and Docker images' perls. Caravan now uses the perl on `PATH`.
+- Improved the error when relocatable-perl has no build of a pinned version: it now names the nearest build and suggests `caravan perl pin` with it or `CARAVAN_PERL=system`.
+- Fixed a bug on Windows where lookups of a built module's files didn't match, because the build's manifest named files with `\`. It now uses `/` (`Foo/Util.pm`, as in `%INC`).
+- Fixed a bug on Windows where `caravan cpanm file:///srv/x.tar.gz` passed the path on as `.//srv/x.tar.gz`. It now passes the rooted path as it is.
 
 ## 1.0.0 - 2026-12-28
 
