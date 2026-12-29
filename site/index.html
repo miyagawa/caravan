@@ -15,12 +15,12 @@
 <a class="skip" href="#main">Skip to content</a>
 <header>
   <div class="wrap head">
-    <a class="brand" href="index.html" aria-label="caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
+    <a class="brand" href="/" aria-label="caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
     <button class="menu" aria-controls="navigation" aria-expanded="false" hidden>Menu <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18M3 17h18"/></svg></button>
     <nav aria-label="Main" id="navigation">
       <a href="#how">How it works</a>
       <a href="#compatibility">Compatibility</a>
-      <a href="start.html">Getting started</a>
+      <a href="/start">Getting started</a>
       <a class="github" href="https://github.com/miyagawa/caravan"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M12 .8a11.5 11.5 0 0 0-3.64 22.41c.57.11.78-.25.78-.55v-2.14c-3.2.7-3.87-1.35-3.87-1.35-.52-1.33-1.28-1.68-1.28-1.68-1.04-.72.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.02 1.76 2.69 1.25 3.35.95.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.27-5.23-5.68 0-1.26.45-2.29 1.18-3.09-.12-.3-.51-1.47.12-3.05 0 0 .96-.31 3.16 1.18A11 11 0 0 1 12 6.36c.98 0 1.96.13 2.88.39 2.19-1.49 3.15-1.18 3.15-1.18.63 1.58.24 2.75.12 3.05.74.8 1.18 1.83 1.18 3.09 0 4.42-2.69 5.38-5.25 5.67.42.36.78 1.06.78 2.14v3.14c0 .31.2.67.79.55A11.5 11.5 0 0 0 12 .8Z"/></svg> GitHub <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M7 5h12v12"/></svg></a>
     </nav>
   </div>
@@ -34,7 +34,7 @@
           <p class="claim">An extremely fast Perl dependency manager.</p>
           <p>caravan installs CPAN modules and manages Perl projects, in one Rust binary. From the author of cpanm, Carton and Carmel.</p>
           <div class="actions">
-            <a class="cta" href="start.html">Get started <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <a class="cta" href="/start">Get started <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
             <span>macOS &amp; Linux</span>
           </div>
         </div>
@@ -87,7 +87,7 @@
           <div>
             <h2>One command on macOS or Linux</h2>
             <p>The script downloads a prebuilt caravan, checks its checksum and puts it in <code>~/.local/bin</code>. You can also use Homebrew, <code>brew install miyagawa/tap/caravan</code>, or Cargo, <code>cargo install caravan-perl</code>.</p>
-            <a class="more" href="start.html#install">Installation guide <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <a class="more" href="/start#install">Installation guide <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
         </div>
         <div class="step" id="existing" data-panel>
@@ -99,7 +99,7 @@
             <h2>Already have a cpanfile?</h2>
             <p>Run <code>caravan install</code> in your checkout. caravan keeps versions from <code>cpanfile.snapshot</code> that still meet your requirements. Run it again after a pull or a change of perl.</p>
             <p>Then run your tests, update modules to the newest versions your cpanfile allows, and check the snapshot for known security issues.</p>
-            <a class="more" href="start.html#existing">Use an existing project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <a class="more" href="/start#existing">Use an existing project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
         </div>
         <div class="step" id="new" data-panel>
@@ -111,7 +111,7 @@ Created .gitignore with local/ and .caravan/</samp></code></pre></div>
           <div>
             <h2>Start a Plack app</h2>
             <p>With no cpanfile yet, <code>caravan add</code> creates one, using the perl on your <code>PATH</code>. It then adds Plack, installs its dependencies and records their versions and checksums.</p>
-            <a class="more" href="start.html#project">Create your project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <a class="more" href="/start#project">Create your project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
         </div>
         <div class="step" id="run" data-panel>
@@ -121,7 +121,7 @@ Created .gitignore with local/ and .caravan/</samp></code></pre></div>
           <div>
             <h2>Run your scripts</h2>
             <p><code>caravan run</code> uses the project’s perl and modules. Check your versions with a one-liner, or run a script you already have, like an <code>app.pl</code> that starts a web server. For other commands, use <code>caravan exec</code>, as in <code>caravan exec -- plackup app.psgi</code>.</p>
-            <a class="more" href="start.html#run">Write the app <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <a class="more" href="/start#run">Write the app <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
         </div>
         <div class="step" id="share" data-panel>
@@ -130,7 +130,7 @@ Created .gitignore with local/ and .caravan/</samp></code></pre></div>
           <div>
             <h2>Test the shared snapshot</h2>
             <p>Commit the cpanfile, snapshot and checksums. Teammates run <code>caravan install</code> after checkout. In CI, <code>--frozen</code> stops if the snapshot is missing or can’t satisfy the cpanfile.</p>
-            <a class="more" href="start.html#share">Share with your team <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <a class="more" href="/start#share">Share with your team <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
         </div>
         <div class="step" id="deploy" data-panel>
@@ -138,7 +138,7 @@ Created .gitignore with local/ and .caravan/</samp></code></pre></div>
           <div>
             <h2>Run without caravan</h2>
             <p><code>caravan install --frozen --local</code> puts exactly the snapshot’s versions into <code>local/</code>, and fails if the cpanfile changed. Build with the host’s perl version and platform, and ship <code>local/</code> with the app.</p>
-            <a class="more" href="start.html#deploy">Deployment options <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <a class="more" href="/start#deploy">Deployment options <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
         </div>
       </section>
@@ -209,7 +209,7 @@ Created .gitignore with local/ and .caravan/</samp></code></pre></div>
         <h2>Keep your cpanfile.</h2>
         <p>caravan reads and writes the same <code>cpanfile</code> and <code>cpanfile.snapshot</code> as Carton and Carmel. Your teammates can keep using either tool.</p>
         <p>Use <code>--local</code> for a local::lib copy in <code>local/</code>, so production servers and Docker images can run your app without caravan installed. A project has one <code>local/</code>. To add modules to any other local::lib, use <code>caravan lib install -L</code>.</p>
-        <a class="more" href="start.html#existing">Switch an existing project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+        <a class="more" href="/start#existing">Switch an existing project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
       </div>
       <div>
         <div class="scroll">
@@ -280,15 +280,15 @@ Created .gitignore with local/ and .caravan/</samp></code></pre></div>
   <section class="band">
     <div class="wrap ending">
       <h2>Try caravan.</h2>
-      <a class="cta" href="start.html#project">Start a project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
-      <a class="more" href="start.html#deploy">Deploy an app <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+      <a class="cta" href="/start#project">Start a project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+      <a class="more" href="/start#deploy">Deploy an app <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
     </div>
   </section>
 </main>
 <footer>
   <div class="wrap">
-    <a class="brand" href="index.html" aria-label="caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
-    <a href="start.html">Getting started</a>
+    <a class="brand" href="/" aria-label="caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
+    <a href="/start">Getting started</a>
     <a href="https://github.com/miyagawa/caravan#readme">README <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M7 5h12v12"/></svg></a>
     <a href="#top">Back to top <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></a>
   </div>
