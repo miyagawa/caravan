@@ -4,6 +4,8 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 ## Unreleased
 
+## 1.0.1 - 2026-12-28
+
 - When `.perl-version` (or `CARAVAN_PERL`) matches the version of the perl on `PATH` exactly, such as `5.42.3`, Caravan uses that perl, even when Caravan, plenv and perlbrew don't have the matching version. Before, it tried to download one, which failed when relocatable-perl had no build of that version (as with actions-setup-perl's perls in CI and Docker images' perls).
 - When relocatable-perl has no build of a pinned version, the error names the nearest build and suggests `caravan perl pin` with it or `CARAVAN_PERL=system`.
 - Windows: a build's manifest names its files with `/` (`Foo/Util.pm`, as in `%INC`), so lookups of a built module's files match. Before, it used `\`.
