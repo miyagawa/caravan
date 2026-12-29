@@ -20,6 +20,7 @@ Build into a scratch directory, then serve it:
 cargo build --release
 out=$(mktemp -d)
 cp -R site/. "$out"
+rm "$out/README.md" "$out/_layout.html" "$out/build.py"
 target/release/caravan generate json > "$out/ref.json"
 uv run --with markdown-it-py python3 site/build.py --reference "$out/ref.json" --readme README.md --out "$out"
 python3 site/build.py --check "$out"
