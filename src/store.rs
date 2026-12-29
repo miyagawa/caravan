@@ -64,7 +64,11 @@ pub struct Artifact {
     /// package -> version (None: undef), without stale `Foo.pm` keys or invalid names
     provides: BTreeMap<String, Option<String>>,
     configure_requires: Vec<(String, String)>,
+    /// built with a distroprefs document, whose `depends` are in its MYMETA
+    distroprefs: bool,
     meta: OnceLock<Option<Meta>>,
+    /// the archive's own META (`asked_to_configure`)
+    archive_meta: OnceLock<Option<Meta>>,
     files: OnceLock<Manifest>,
 }
 
@@ -167,7 +171,9 @@ impl Artifact {
             url_archive: s("url_archive"),
             provides,
             configure_requires: install["configure_requires"].as_object().into_iter().flatten().map(|(m, v)| (m.clone(), v.as_str().unwrap_or("0").to_string())).collect(),
+            distroprefs: install["distroprefs"].is_object(),
             meta: OnceLock::new(),
+            archive_meta: OnceLock::new(),
             files: OnceLock::new(),
         })
     }
@@ -307,6 +313,32 @@ impl Artifact {
         reqs
     }
 
+    /// The version of `module` the dist asks for to configure, where its MYMETA says
+    /// `written`. A configure can write the version it ran with there, not the one the dist
+    /// asks for (ExtUtils::MakeMaker::CPANfile does, and Module::Build when the dist declares
+    /// none). That depends on what was installed when the build was made, so the archive's
+    /// META decides, and an implicit requirement is any version.
+    fn asked_to_configure(&self, module: &str, written: &str) -> String {
+        if written.is_empty() || written == "0" {
+            return written.to_string();
+        }
+        let ran_with = self.configure_requires.iter().find(|(m, _)| m == module).map(|(_, v)| v.as_str());
+        // a recipe's `depends` replaces META's version
+        if self.distroprefs && ran_with == Some(written) {
+            return written.to_string();
+        }
+        let declared = self.archive_meta.get_or_init(|| Meta::load_first(&self.path, &["META.json", "META.yml"]).map(|(_, m)| m));
+        let declared = declared.as_ref().and_then(|m| m.prereqs.get("configure", "requires")).and_then(|r| r.get(module));
+        match (declared, ran_with) {
+            (Some(v), _) => v.clone(),
+            // Module::Build adds itself by its major version alone (0.42 for 0.4234); a
+            // longer one is the Build.PL's own
+            (None, Some(_)) if written.split_once('.').is_none_or(|(_, d)| d.len() <= 2) => "0".to_string(),
+            // only the Makefile.PL or Build.PL names it
+            (None, _) => written.to_string(),
+        }
+    }
+
     /// `requirements`, and for each module the phases that require it (`phase::*` bits)
     pub fn phased_requirements(&self) -> (Requirements, BTreeMap<String, u8>) {
         let mut reqs = Requirements::default();
@@ -319,6 +351,8 @@ impl Artifact {
                     for (module, req) in m {
                         if module == "perl" {
                             reqs.add(module, &decimal_perl_version(req));
+                        } else if phase == "configure" {
+                            reqs.add(module, &self.asked_to_configure(module, req));
                         } else {
                             reqs.add(module, req);
                         }
@@ -1034,6 +1068,57 @@ pub fn decimal_perl_version(req: &str) -> String {
         out.push_str(&format!("{:03}", parts.get(i).and_then(|p| p.parse::<u32>().ok()).unwrap_or(0)));
     }
     out
+}
+
+#[cfg(test)]
+mod configure_requirement_tests {
+    use super::Artifact;
+    use serde_json::json;
+
+    /// What a build asks for to configure: its META, MYMETA and install.json's
+    /// configure requirements, and whether a distroprefs document applied
+    fn asked(name: &str, meta: Option<serde_json::Value>, mymeta: serde_json::Value, ran_with: serde_json::Value, prefs: bool) -> Vec<(String, String)> {
+        let d = std::env::temp_dir().join(format!("caravan-configure-reqs-{}-{name}", std::process::id())).join("Foo-1");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("blib/meta")).unwrap();
+        let file = |reqs| json!({"name": "Foo", "version": "1", "meta-spec": {"version": 2}, "prereqs": {"configure": {"requires": reqs}}}).to_string();
+        if let Some(m) = meta {
+            std::fs::write(d.join("META.json"), file(m)).unwrap();
+        }
+        std::fs::write(d.join("blib/meta/MYMETA.json"), file(mymeta)).unwrap();
+        let mut install = json!({"name": "Foo", "configure_requires": ran_with, "provides": {}});
+        if prefs {
+            install["distroprefs"] = json!({"file": "x.yml", "fingerprint": "1"});
+        }
+        std::fs::write(d.join("blib/meta/install.json"), install.to_string()).unwrap();
+        let reqs = Artifact::load(&d).unwrap().requirements().map.into_iter().collect();
+        std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+        reqs
+    }
+
+    fn one(m: &str, v: &str) -> Vec<(String, String)> {
+        vec![(m.into(), v.into())]
+    }
+
+    #[test]
+    fn meta_decides_not_what_configure_wrote() {
+        assert_eq!(asked("raised", Some(json!({"C": "0.08"})), json!({"C": "0.12"}), json!({"C": "0.08"}), false), one("C", "0.08"));
+        // Module::Build's own version, for a Build.PL that declares none
+        assert_eq!(asked("implicit", Some(json!({})), json!({"Module::Build": "0.42"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0"));
+        assert_eq!(asked("no-meta", None, json!({"Module::Build": "0.42"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0"));
+        // the Build.PL's own
+        assert_eq!(asked("build-pl", None, json!({"Module::Build": "0.4232"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0.4232"));
+        // only the Makefile.PL names it
+        assert_eq!(asked("makefile", None, json!({"C": "0.5"}), json!({}), false), one("C", "0.5"));
+    }
+
+    #[test]
+    fn distroprefs_depends_stay() {
+        assert_eq!(asked("prefs", Some(json!({"C": "0.08"})), json!({"C": "0.10"}), json!({"C": "0.10"}), true), one("C", "0.10"));
+        assert_eq!(asked("prefs-new", Some(json!({})), json!({"C": "0.10"}), json!({"C": "0.10"}), true), one("C", "0.10"));
+        // a version the configure wrote, in a build with some other recipe
+        assert_eq!(asked("prefs-raised", Some(json!({"C": "0.08"})), json!({"C": "0.12"}), json!({"C": "0.08"}), true), one("C", "0.08"));
+    }
 }
 
 #[cfg(test)]
