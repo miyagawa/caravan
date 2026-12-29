@@ -131,9 +131,14 @@ pub fn find_pinned(spec: &str) -> Option<PathBuf> {
 
 /// The perl on PATH (a plenv shim resolved) when its version is exactly `spec`, a full
 /// release version (5.42.3): the perl a CI setup or a Docker image provides for a project
-/// pinned to that version. Never for a short version (5.42) or a release candidate.
+/// pinned to that version. Never for a short version (5.42) or a name with a suffix
+/// (5.36.0-RC2, a plenv build named 5.42.3-thr).
 fn path_perl_exact(spec: &str) -> Option<PathBuf> {
-    let want = parse_version(spec).filter(|v| v.len() == 3 && !is_prerelease(spec))?;
+    let bare = spec.trim_start_matches("perl-").trim_start_matches('v');
+    if !bare.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let want = parse_version(bare).filter(|v| v.len() == 3)?;
     let found = crate::perl::which("perl")?;
     let perl = match crate::perl::resolve_plenv_shim(&found) {
         Some(p) => p,
@@ -468,8 +473,9 @@ pub fn pinned_bin_given(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) -> Op
     let perl = match pinned(ctx) {
         Some((v, _)) if v == "system" => return None,
         Some((v, _)) if v.contains('/') => PathBuf::from(&v),
-        // a plenv perl by its own name runs through plenv's shim, which sets PLENV_VERSION
-        Some((v, _)) => find_installed(&v).map(|f| f.perl).or_else(|| path_perl_exact(&v))?,
+        // a plenv perl by its own name runs through plenv's shim, which sets PLENV_VERSION; the
+        // PATH perl a pin matches (path_perl_exact) is first on PATH already
+        Some((v, _)) => find_installed(&v)?.perl,
         // no pin: the perl a cpanfile `requires 'perl'` selects, if it isn't the PATH one
         None => {
             let current = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))?;

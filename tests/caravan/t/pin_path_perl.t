@@ -53,6 +53,27 @@ subtest "a short pin isn't the PATH perl" => sub {
     like $app->stderr, qr/perl \Q$minor\E isn't installed/ or diag $app->stderr;
 };
 
+subtest "a pin with a suffix isn't the PATH perl" => sub {
+    my $app = cli(clean => 1);
+    $app->write_file(".perl-version", "$version-thr\n");
+    $app->run("perl", "find");
+    isnt $app->exit_code, 0, "caravan perl find $version-thr fails";
+};
+
+subtest "caravan exec doesn't put the PATH perl's directory first" => sub {
+    my $app = cli(clean => 1);
+    $app->write_file(".perl-version", "$version\n");
+    $app->write_cpanfile("requires q{strict};\n");
+    $app->run("install");
+    is $app->exit_code, 0 or diag $app->stderr;
+    local $ENV{PATH} = "/caravan-test-first:$ENV{PATH}";
+    $app->run("exec", "--", "sh", "-c", 'echo "$PATH"');
+    my @path = split /:/, $app->stdout =~ s/\n\z//r;
+    my ($first) = grep { $path[$_] eq "/caravan-test-first" } 0..$#path;
+    my ($perl_dir) = grep { $path[$_] eq "$bin" } 0..$#path;
+    ok defined $first && defined $perl_dir && $first < $perl_dir, "the shell's PATH order is kept" or diag $app->stdout;
+};
+
 subtest "no build of the pinned version" => sub {
     my $app = cli(clean => 1);
     my $list = $app->dir->child(".state/cache/perls-releases.json");
