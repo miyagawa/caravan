@@ -4,8 +4,13 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 ## Unreleased
 
-- Before Caravan first records a public CPAN archive's checksum in `cpanfile.snapshot.sha256`, it checks the archive against the author's `CHECKSUMS` file and PAUSE's signature on it, with PAUSE's keys built in. A forged archive is refused before any of its code runs. If a release was deleted from CPAN, it isn't in `CHECKSUMS`; Caravan compares it with MetaCPAN's checksum and warns. `CARAVAN_NO_SIGNATURES=1` turns the check off.
-- `caravan audit` checks the checksums in `cpanfile.snapshot.sha256` against PAUSE's signed `CHECKSUMS` too. It lists the archives PAUSE no longer signs for, and exits 1 if a checksum is wrong. `--json` has them under `archives`.
+- `caravan install` now checks archives from public CPAN against PAUSE's signed `CHECKSUMS` files, so a forged archive can't slip in, even if `www.cpan.org` itself is compromised. The check runs the first time an archive's checksum is recorded in `cpanfile.snapshot.sha256`.
+  - If an archive doesn't match, the install stops before running any of its code.
+  - If a release was deleted from CPAN, PAUSE no longer lists it. Caravan compares it with MetaCPAN's checksum instead, and warns.
+  - With `--cached`, Caravan makes no requests, so it may record a checksum without checking it.
+  - To turn the check off, set `CARAVAN_NO_SIGNATURES=1`.
+- `caravan audit` checks the checksums you've already recorded in the same way, and exits 1 if one is wrong. `--json` lists the results under `archives`.
+- Caravan checks a build it made earlier before other builds can load it. If its archive has the wrong checksum, the build isn't used.
 
 ## 1.0.1 - 2026-12-28
 
