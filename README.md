@@ -46,6 +46,8 @@ The install script downloads the prebuilt binary for your machine, checks its SH
 
 You can also download the binary yourself from the [GitHub releases page](https://github.com/miyagawa/caravan/releases). Releases have archives for macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64). The Linux binaries are statically linked, so they run on any distribution. Each archive has a `.sha256` file next to it. Unpack the archive and put `caravan` on your `PATH`.
 
+In GitHub Actions, use the [setup-caravan](#github-actions) action.
+
 Then install the man pages: `caravan generate man DIR` writes them into `DIR/man1`, `DIR/man5`, and `DIR/man7` (for example `caravan generate man ~/.local/share/man`). Run it again after upgrading Caravan.
 
 ### Requirements
@@ -451,6 +453,35 @@ Add `local/` and `.caravan/` to `.dockerignore`. A committed `.perl-version` use
 
 One `cpanfile.snapshot` works across macOS and Linux. If your `cpanfile` has OS-specific conditions (`if ($^O eq 'linux')`), run `caravan install` on Linux too and commit the added pins; later updates on macOS keep them. Run it on Linux again when new Linux-only requirements appear. To run plain `perl` against Caravan's build cache without `local/`, use `perl -I.caravan -MCaravan::Setup app.pl` with the perl the project installed with. See `man caravan-install`.
 
+### GitHub Actions
+
+The [setup-caravan](https://github.com/marketplace/actions/setup-caravan) action installs Caravan on a Linux or macOS runner and caches its builds between runs:
+
+```yaml
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: "5.42.3"
+      - uses: miyagawa/setup-caravan@v1
+        with:
+          perl-version: system
+      - run: caravan install --frozen
+      - run: caravan exec prove -lr t
+```
+
+- **Download:** the action fetches the Caravan release for the runner and checks its SHA-256 against the release's `SHA256SUMS`. Pin a release with `version: 1.0.0`, and, for a job on one OS and architecture, the archive's digest with `checksum`.
+- **Perl:** `perl-version: system` makes Caravan use the perl on `PATH`, here the one actions-setup-perl installed, whatever `.perl-version` says. Give a version instead (`perl-version: "5.42"`) and the action downloads that perl with `caravan perl install` (then drop actions-setup-perl). Leave it out and Caravan picks the perl itself (see [Which perl runs a project](#manage-perls-perl)).
+- **Cache:** `~/.caravan/builds` and `~/.caravan/cache` are cached, keyed on `cpanfile.snapshot`, the perl and the OS. When the snapshot changes, `caravan install` reuses the builds that still match. Turn it off with `cache: false`.
+- **Windows** isn't supported yet: Caravan doesn't publish a Windows release.
+
+See the [action's README](https://github.com/miyagawa/setup-caravan#readme) for every input and output.
+
 ### Private indexes and mirrors
 
 A package index is any CPAN-style mirror or local directory with `modules/02packages.details.txt.gz`. Add private indexes ahead of public CPAN with `-i` / `--index` (repeatable), or replace public CPAN entirely with `--default-index`. With `-i`, a module your index doesn't list is looked up on public CPAN services, so its name leaves the machine; `--default-index` keeps names private.
@@ -754,7 +785,7 @@ caravan install --frozen
 caravan exec -- prove -lr t
 ```
 
-The perl still has to meet the cpanfile's `requires 'perl'`.
+The perl still has to meet the cpanfile's `requires 'perl'`. For a complete CI workflow, see [GitHub Actions](#github-actions).
 
 #### How does Caravan relate to cpanm, Carton, Carmel, and cpm?
 
