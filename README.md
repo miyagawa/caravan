@@ -245,7 +245,7 @@ Already have a `cpanfile`? Run `caravan install` in your checkout.
 Outside a project, `caravan add` creates a `cpanfile` at a Git root or in an empty directory (never in `$HOME`). At a Git root it also adds `.caravan/` and `local/` to `.gitignore`. It writes the `requires` line, builds the module and its dependencies, and writes two lock files:
 
 - **`cpanfile.snapshot`** — exact distribution versions (including build dependencies) shared by your team.
-- **`cpanfile.snapshot.sha256`** — SHA-256 checksums for each CPAN archive. Caravan checks downloaded archives, and the builds it reuses, against it. Keeping checksums in a separate file lets Carton and Carmel read `cpanfile.snapshot`.
+- **`cpanfile.snapshot.sha256`** — SHA-256 checksums for each CPAN archive. Caravan checks downloaded archives, and the builds it reuses, against it. Before it records a public CPAN archive's checksum for the first time, Caravan checks it against the author's `CHECKSUMS` file, which PAUSE signs, so a hijacked mirror can't get a forged archive into the file. If a release was deleted from CPAN, it's no longer listed there: Caravan compares it with MetaCPAN's checksum, which isn't signed, and warns. `CARAVAN_NO_SIGNATURES=1` turns the signature check off. Keeping checksums in a separate file lets Carton and Carmel read `cpanfile.snapshot`.
 
 Commit `cpanfile`, `cpanfile.snapshot`, and `cpanfile.snapshot.sha256` (plus `.perl-version` if you pinned a perl). Ignore `.caravan/` and `local/`. After checkout, a teammate runs:
 
@@ -368,7 +368,7 @@ caravan test-deps -j 2 --timeout 300 Plack URI
 caravan test-deps --frozen           # CI, with lock-test-deps: only what the snapshot pins
 ```
 
-- **`audit`**: Checks `cpanfile.snapshot` against the CPAN Security Group's advisories and exits 1 if any remain open. Use `--json` for machine output or `--offline` to read the local cache (`--fix` ignores both). `caravan update` and `caravan list --outdated` run this check too (set `CARAVAN_NO_AUDIT=1` to skip those; `caravan audit` always runs). Acknowledge false positives with `[[audit.ignore]]` in `caravan.toml`. See `man caravan-audit`.
+- **`audit`**: Checks `cpanfile.snapshot` against the CPAN Security Group's advisories and exits 1 if any remain open. It also checks `cpanfile.snapshot.sha256` against PAUSE's signed `CHECKSUMS`, lists the archives PAUSE no longer signs for (deleted from CPAN), and exits 1 if a checksum is wrong (`--fix` leaves this check out). Use `--json` for machine output or `--offline` to read the local cache (`--fix` ignores both). `caravan update` and `caravan list --outdated` run this check too (set `CARAVAN_NO_AUDIT=1` to skip those; `caravan audit` always runs). Acknowledge false positives with `[[audit.ignore]]` in `caravan.toml`. See `man caravan-audit`.
 - **`test-deps`**: Runs dependency test suites against the project's pinned versions, including reused builds. `caravan install` doesn't run them. Options: `-j N` / `--jobs N`, `--timeout SECONDS` (default: 1800, or `test-timeout` in `caravan.toml`), and `-q` to print only the failures. The modules only the tests need are resolved for that run, against the project's versions, and `cpanfile.snapshot` isn't written. See `man caravan-test-deps`.
 
   To pin them, set `lock-test-deps = true` under `[install]` in `caravan.toml` (or `export CARAVAN_LOCK_TEST_DEPS=1`):

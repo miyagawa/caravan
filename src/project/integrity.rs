@@ -7,6 +7,12 @@ impl App {
         PathBuf::from(format!("{}.sha256", self.snapshot_path().display()))
     }
 
+    /// The hash of the archive `a` was built from. One built before caravan recorded hashes: of
+    /// the archive its own mirrors have in the download cache.
+    fn archive_hash(&self, a: &Artifact) -> Option<String> {
+        a.sha256().map(String::from).or_else(|| self.cached_archives(a.pathname()).first().and_then(|f| crate::perls::sha256_file(f).ok()))
+    }
+
     /// The hashes cpanfile.snapshot.sha256 locks for these artifacts, so that the same bytes
     /// get installed everywhere: the archive hash of each one with a pathname, as the
     /// artifact records it, else of the archive in the download cache, else the file's
@@ -25,9 +31,7 @@ impl App {
             if p.is_empty() {
                 continue;
             }
-            // an artifact built before caravan recorded hashes: the archive in the download cache
-            let got = a.sha256().map(String::from).or_else(|| self.cached_archives(p).first().and_then(|f| crate::perls::sha256_file(f).ok()));
-            match (got, old.get(&crate::dist::expand_pause_path(p)).cloned()) {
+            match (self.archive_hash(a), old.get(&crate::dist::expand_pause_path(p)).cloned()) {
                 (Some(got), Some(want)) if got != want => bail!(
                     "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; {}\n",
                     a.distname(),
@@ -41,6 +45,97 @@ impl App {
             }
         }
         Ok(new)
+    }
+
+    /// Whether this install records archives' hashes, and checks PAUSE's signature first
+    pub(super) fn records_hashes(&self) -> bool {
+        integrity_enabled() && crate::pause::enabled() && !self.frozen.get()
+    }
+
+    /// The hashes about to be recorded for the first time, of archives from public CPAN, against
+    /// PAUSE's signed CHECKSUMS (`pause`). The engine has checked what it downloaded; a
+    /// build made before, by another project or `caravan lib install`, is checked here.
+    pub(super) fn check_signatures(&self, artifacts: &[&Artifact]) -> Result<()> {
+        if !self.records_hashes() {
+            return Ok(());
+        }
+        let old = read_integrity(&self.integrity_path())?;
+        // the build's archive hash, where locked_hashes finds it
+        let new: Vec<(&&Artifact, String)> = artifacts
+            .iter()
+            .filter(|a| !a.pathname().is_empty() && !old.contains_key(&crate::dist::expand_pause_path(a.pathname())))
+            .filter_map(|a| self.archive_hash(a).map(|h| (a, h)))
+            .collect();
+        let answers = std::sync::Mutex::new(vec![]);
+        let (http, only_public) = (&self.http, self.only_public());
+        crate::sync::par_for(&new, |(a, h)| {
+            let r = crate::pause::check_build(http, &cache_dir(), a, h, only_public);
+            answers.lock().unwrap().push((a.distname(), a.path.to_path_buf(), r));
+        });
+        let mut answers = answers.into_inner().unwrap();
+        // a check that panicked gave no answer
+        if answers.len() != new.len() {
+            bail!("The archives' signatures couldn't be checked\n");
+        }
+        answers.sort_by(|a, b| a.0.cmp(&b.0));
+        let bad: Vec<String> = answers.iter().filter_map(|(_, dir, r)| Some(format!("{}\n  built before in {}\n", r.as_ref()?.as_ref().err()?.why, dir.display()))).collect();
+        if !bad.is_empty() {
+            bail!("{}Nothing is installed or recorded. Check where these archives came from. To build one again from a new download, remove its directory\n", bad.concat());
+        }
+        let unsigned: Vec<&str> = answers.iter().filter(|(_, _, r)| matches!(r, Some(Ok(crate::pause::Checked::MetaCpan)))).map(|(d, _, _)| d.as_str()).collect();
+        // once a run: an update resolves, then installs
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !unsigned.is_empty() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let shown = if unsigned.len() > 5 { format!("{} and {} more", unsigned[..5].join(", "), unsigned.len() - 5) } else { unsigned.join(", ") };
+            eprintln!("! Not in PAUSE's signed CHECKSUMS (deleted from CPAN), so checked against MetaCPAN's sha256, which isn't signed: {shown}. `caravan audit` lists them.");
+        }
+        Ok(())
+    }
+
+    /// Whether everything the project installs comes from public CPAN: no private index, `mirror`
+    /// or `url` elsewhere
+    pub(super) fn only_public(&self) -> bool {
+        let public = |u: &Option<String>| u.as_deref().is_none_or(crate::indexes::public_cpan);
+        !self.index_set().is_some_and(|s| s.has_private()) && self.cpanfile().is_ok_and(|cf| cf.options.values().all(|o| public(&o.mirror) && public(&o.url)))
+    }
+
+    /// `caravan audit`: the hashes in cpanfile.snapshot.sha256, against PAUSE's signed CHECKSUMS.
+    /// None when the checks are off, there are none, or another index replaces public CPAN.
+    /// An archive that isn't PAUSE's may be a private index's, if the project has one: not
+    /// checked, rather than failed, unless the download cache has it from public CPAN.
+    pub(super) fn audit_archives(&self, offline: bool) -> Result<Option<crate::audit::Archives>> {
+        use crate::pause::{Checked, Kind};
+        let lock = read_integrity(&self.integrity_path())?;
+        // the default index is never the cpanfile's to set
+        if lock.is_empty() || !integrity_enabled() || !crate::pause::enabled() || crate::indexes::for_run(None, self.ctx.toml()).map_err(|e| anyhow!("{e}\n"))?.replaces_cpan() {
+            return Ok(None);
+        }
+        let mut paths: Vec<&String> = lock.keys().collect();
+        paths.sort();
+        let http = &self.http;
+        let answers = std::sync::Mutex::new(HashMap::new());
+        crate::sync::par_for(&paths, |p| {
+            let r = crate::pause::check_now(http, &cache_dir(), p, &lock[*p], offline);
+            answers.lock().unwrap().insert(p.to_string(), r);
+        });
+        let mut answers = answers.into_inner().unwrap();
+        // the cpanfile is read (perl runs it) only when an archive's index matters
+        let only_public = std::cell::OnceCell::new();
+        let maybe_private = |p: &str| !*only_public.get_or_init(|| self.only_public()) && !crate::pause::kept_archive(&cache_dir(), p, &lock[p]);
+        let mut out = crate::audit::Archives::default();
+        for p in paths {
+            let p = p.to_string();
+            match answers.remove(&p) {
+                Some(Ok(Checked::Signed)) => out.signed += 1,
+                Some(Ok(Checked::MetaCpan)) => out.unsigned.push(p),
+                Some(Ok(Checked::Not)) => out.unchecked.push((p, "no kept CHECKSUMS lists it, and --offline asks for none".into())),
+                Some(Err(e)) if e.kind == Kind::Unavailable => out.unchecked.push((p, e.why)),
+                Some(Err(e)) if matches!(e.kind, Kind::Mismatch | Kind::Unknown) && maybe_private(&p) => out.unchecked.push((p, format!("it may come from another index: {}", e.why))),
+                Some(Err(e)) => out.failed.push((p, e.why)),
+                None => out.unchecked.push((p, "the check failed".into())),
+            }
+        }
+        Ok(Some(out))
     }
 
     /// --frozen: the artifacts must match the lock's hashes; nothing is written. `snapshot`

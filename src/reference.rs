@@ -71,6 +71,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     user(Some("CARAVAN_INDEX_MAX_AGE"), Some("install.index-max-age"), "", "0", "How long Caravan uses its copy of a package index (a mirror's 02packages) without asking the server whether it has changed: a time such as 30m or 1h, or a number of seconds. 0 asks on every run that looks modules up, with a conditional request that downloads the index only when it changed. When the server can't be reached, Caravan uses the copy it has and says so."),
     // checks
     user(Some("CARAVAN_NO_INTEGRITY"), None, "", "checks on", "1 skips the archive checksum checks and updates. caravan.toml can't turn them off."),
+    user(Some("CARAVAN_NO_SIGNATURES"), None, "", "checks on", "1 records a public CPAN archive's checksum in cpanfile.snapshot.sha256 without checking it against PAUSE's signed CHECKSUMS first, and leaves that check out of caravan audit. caravan.toml can't turn it off."),
     user(Some("CARAVAN_NO_AUDIT"), None, "", "checks on", "1 skips the security advisory checks of caravan update, caravan list --outdated and caravan diff. caravan audit still runs. caravan.toml can't turn them off."),
     user(None, Some("audit.ignore.id"), "", "", "An [[audit.ignore]] entry acknowledges one security advisory: its id."),
     user(None, Some("audit.ignore.reason"), "", "", "Why the advisory doesn't apply (required)."),
@@ -99,6 +100,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     internal("CARAVAN_COOLDOWN_NOW", "Test hook: the time the cooldown counts from."),
     internal("CARAVAN_AUDIT_FEED_URL", "Test hook: where the advisory feed comes from."),
     internal("CARAVAN_AUDIT_RELEASE_URL", "Test hook: where the advisory release comes from."),
+    internal("CARAVAN_TEST_PAUSE_KEY", "Test hook: the key (fingerprint and RSA modulus, in hex) that stands in for PAUSE's; with it, CARAVAN_TEST_WEB's CPAN is checked against its CHECKSUMS."),
     internal("CARAVAN_TEST_WEB", "Test hook: a directory of files standing in for MetaCPAN, cpanmetadb and CPAN."),
     internal("CARAVAN_TEST_SITE_DIR", "Test hook: an install base standing in for every perl's site library."),
     internal("CARAVAN_TEST_CC_PROBE_DIR", "Test hook: where the compiler probe's answer is kept, shared by tests with caches of their own."),

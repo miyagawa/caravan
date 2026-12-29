@@ -143,6 +143,7 @@ dependencies = [
  "junction",
  "libc",
  "regex",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "serde_json",

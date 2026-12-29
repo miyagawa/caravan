@@ -4,6 +4,9 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 ## Unreleased
 
+- Before Caravan first records a public CPAN archive's checksum in `cpanfile.snapshot.sha256`, it checks the archive against the author's `CHECKSUMS` file and PAUSE's signature on it, with PAUSE's keys built in. A forged archive is refused before any of its code runs. If a release was deleted from CPAN, it isn't in `CHECKSUMS`; Caravan compares it with MetaCPAN's checksum and warns. `CARAVAN_NO_SIGNATURES=1` turns the check off.
+- `caravan audit` checks the checksums in `cpanfile.snapshot.sha256` against PAUSE's signed `CHECKSUMS` too. It lists the archives PAUSE no longer signs for, and exits 1 if a checksum is wrong. `--json` has them under `archives`.
+
 ## 1.0.1 - 2026-12-28
 
 - When `.perl-version` (or `CARAVAN_PERL`) matches the version of the perl on `PATH` exactly, such as `5.42.3`, Caravan uses that perl, even when Caravan, plenv and perlbrew don't have the matching version. Before, it tried to download one, which failed when relocatable-perl had no build of that version (as with actions-setup-perl's perls in CI and Docker images' perls).

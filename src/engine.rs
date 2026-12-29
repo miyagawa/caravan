@@ -378,6 +378,11 @@ pub struct Engine {
     /// every CPAN archive must have its hash in `integrity`: one without is refused before
     /// anything in it runs (`caravan install --frozen` from more than one index)
     require_hashes: std::sync::atomic::AtomicBool,
+    /// an archive from public CPAN that `integrity` has no hash for is checked against PAUSE's
+    /// signed CHECKSUMS before anything in it runs (`pause`)
+    check_signatures: std::sync::atomic::AtomicBool,
+    /// the project's archives come from public CPAN alone (`pause::check_build`)
+    only_public: std::sync::atomic::AtomicBool,
     /// check a build in the artifact repository against the lock before using it (`passes_lock`)
     check_cached: std::sync::atomic::AtomicBool,
     /// the builds `passes_lock` turned down, by directory, with their stamp then
@@ -582,6 +587,8 @@ impl Engine {
             scan_unconfigured: Mutex::new(HashSet::new()),
             integrity: OnceLock::new(),
             require_hashes: Default::default(),
+            check_signatures: Default::default(),
+            only_public: Default::default(),
             check_cached: Default::default(),
             rejected: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
@@ -1509,10 +1516,11 @@ impl Engine {
     /// after the install has it), or, with the hashes required (--frozen, more than one
     /// index), from one it has a hash for. One that doesn't pass is built again from a
     /// download, which is checked, and that build replaces it (`import`). A build from no
-    /// PAUSE release (git, a directory) isn't locked by hash. Without indexes, nothing is
-    /// checked here: the project's check after the install does it.
+    /// PAUSE release (git, a directory) isn't locked by hash. Without indexes, the lock isn't
+    /// looked at here: the project's check after the install does it. With `check_signatures`,
+    /// a build whose archive the lock doesn't have must be of one PAUSE signed.
     fn passes_lock(&self, dir: &Path, dist: &Dist) -> bool {
-        if !self.check_cached.load(std::sync::atomic::Ordering::Relaxed) {
+        if !self.vets_builds() {
             return true;
         }
         // turned down once: still, until another build replaces it (a new stamp). The
@@ -1528,7 +1536,36 @@ impl Engine {
         ok
     }
 
+    fn vets_builds(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.check_cached.load(Relaxed) || self.check_signatures.load(Relaxed)
+    }
+
+    fn passes_signature(&self, dir: &Path, dist: &Dist) -> bool {
+        let Ok(a) = crate::store::Artifact::load(dir) else { return false };
+        if a.pathname().is_empty() || self.integrity.get().is_some_and(|l| l.contains_key(&crate::dist::expand_pause_path(a.pathname()))) {
+            return true;
+        }
+        let hash = a.sha256().map(String::from).or_else(|| dist.uris.iter().filter_map(|u| self.cache_entry(dist, u)).find(|f| f.is_file()).and_then(|f| archive_sha256(&f)));
+        // no hash known, so none to record
+        let Some(hash) = hash else { return true };
+        match crate::pause::check_build(&self.http, &self.cache_dir, &a, &hash, self.only_public.load(std::sync::atomic::Ordering::Relaxed)) {
+            Some(Err(e)) => {
+                self.log.log(&format!("-> not using the build of {}: {}\n", a.distname(), e.why));
+                false
+            }
+            _ => true,
+        }
+    }
+
     fn passes_lock_now(&self, dir: &Path, dist: &Dist) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.check_signatures.load(Relaxed) && !self.passes_signature(dir, dist) {
+            return false;
+        }
+        if !self.check_cached.load(Relaxed) {
+            return true;
+        }
         let Some(lock) = self.integrity.get() else { return true };
         let required = self.require_hashes.load(std::sync::atomic::Ordering::Relaxed);
         let Ok(a) = crate::store::Artifact::load(dir) else { return false };
@@ -1640,6 +1677,14 @@ impl Engine {
     /// Refuse a CPAN archive `set_integrity`'s hashes don't list
     pub fn require_hashes(&self) {
         self.require_hashes.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Check the archives `set_integrity`'s hashes don't list against PAUSE's signed CHECKSUMS:
+    /// for an install that records their hashes. Builds in the artifact repository are checked too,
+    /// before they're used (`passes_lock`); `only_public`: the project has no private index
+    pub fn check_signatures(&self, only_public: bool) {
+        self.only_public.store(only_public, std::sync::atomic::Ordering::Relaxed);
+        self.check_signatures.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// the dists that stopped because their dependencies failed, not their own build
@@ -2562,6 +2607,10 @@ impl Engine {
             "provides": prov,
         });
         let mut json = json;
+        // from public CPAN: its CHECKSUMS has the archive's hash (`pause`)
+        if dist.cpan_archive {
+            json["cpan_archive"] = true.into();
+        }
         // what a build that's no PAUSE release was made from (its owner directory is named
         // by it), and for a directory what was in it (`dir_fingerprint`): the build is
         // made again once that changes
@@ -2608,7 +2657,7 @@ impl Engine {
         let changed = dist.pathname.is_none() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| crate::store::import_replaces(&d, dist.sha256.as_deref()));
         // a build there that the lock turned down (`passes_lock`): this one, from a checked
         // download, takes its place
-        let rejected = dist.pathname.is_some() && self.check_cached.load(std::sync::atomic::Ordering::Relaxed) && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
+        let rejected = dist.pathname.is_some() && self.vets_builds() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
         let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || rejected || !self.reuses_artifact(dist))?;
         if !ours {
             self.log.log(&format!("-> using the artifact {} another process imported first\n", artifact.display()));

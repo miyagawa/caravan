@@ -1,0 +1,122 @@
+//! The keys PAUSE signs its CHECKSUMS files with: the RSA signing subkeys of the "PAUSE Batch
+//! Signing Key" (primary 2E66557AB97C19C791AF8E20328DA867450F89EC). PAUSE makes a new one
+//! each summer. A directory's CHECKSUMS keeps the signature of the year it last changed in,
+//! so the old ones stay in the list. A new subkey goes in before PAUSE starts to use it.
+
+pub struct Key {
+    /// the v4 fingerprint, which its last 8 bytes (the key ID) are part of
+    pub fingerprint: &'static str,
+    /// when it was made (seconds since the epoch): part of the fingerprint, and no signature by
+    /// it is older
+    pub created: u32,
+    /// PAUSE signed with SHA-1 while it used this key
+    pub sha1: bool,
+    /// the RSA modulus, in hex; the exponent is 65537
+    pub modulus: &'static str,
+}
+
+pub const KEYS: &[Key] = &[
+    // 2021-11-21
+    Key {
+        fingerprint: "33EAEF6DBA3865943BEE9D5BB6A1739063760CCA",
+        created: 1637491734,
+        sha1: true,
+        modulus: "\
+            be6b0512e57d908faba853cca31cd6eae324ee116f30fa7381f7fc3673d85233d4edb88e941b2f569bf9e22cc6b5f82b3015\
+            269887ebcd018425c3e10a70813df40d57aa497103f07403852587ae3bc974ee343a92d16ff1bd52cdd9ab158b961f9376ce\
+            2cb96fd16c6c61b89e4068957ad79d81ce62417f9cd48b6f1aae47d2009af5356f58ebd4344887b931b7953fc68d3be9165d\
+            1724b5226eee6f4844355d3d8ee80d2009cd4c1f5c18ff60abe3e6dabbd5d6e64ea0df3565ccc754737d84f6ff2fa41c847a\
+            715f4cdb05eb23938f098a8a2e085b1d34c8eb50da5246620462d18b1f01f4c5e62fee65bb74c651593bed5bfacfd69d15a2\
+            93a01f4070a1",
+    },
+    // 2022-07-02
+    Key {
+        fingerprint: "BE6B8EC0EBBB730A255369F4E247329948EA8380",
+        created: 1656749912,
+        sha1: true,
+        modulus: "\
+            c5e1ea6a6e3521fa38cdcaed8ad11900ee2cbcdd5d91aca005a3cdfde46494a645d2d3cc1cdc5163d8fb497fb84fef4a6da4\
+            4d82e7294dc1aef60965fcbf4cdc2f159e738eb4389643a5e165aef6145642bfaa313b493fc7a7a06598646c2b8125f6d2f2\
+            1549966990646dc94c2879d844d63b8382e145b3f724d007b6d723331d1f59013db66bbb1dcd0922659fc128fb6e14827fae\
+            51de48f9cffcd34bf109ffe54b924cc30c5ccecf40804e8de3e281736febc5b06ade7858ba50a9af2d59854edb9f0d3e3d1c\
+            ca3ba34f4975cbad550494e1ae2be40b6a96fe3b11cd5d2e879137792d616befa0239280dbbbb3cd646b48ed866254426654\
+            69ae8b2ad3659ef0eeb6ff3ff81be41a3fb95780872ef64d92f0fcb8759c2e5c2ff89ec2827da108acce5c92b627dfeb1865\
+            af19c7ae83175544f61235bd2e3824f872fb432d44a48effd59bbbbf188f95a311fc1b5a6a7cb61ceb7adcccca6dffa7dc2c\
+            2a5bab055e2bf09848cf4a1ef4289212e15e849dd2fe7570f4ef22e31f26cd111dcd536defcbf916416330e3425142f96962\
+            ce95699f5ae8475597daa1facbbb3ecad885917d3fe44afa3025437b41aa44cb1983d4b595c95871c7eb465d609a0fbbc07b\
+            cf926701484effb4bf2366985176e02e9ea2f38aa712c2e73889bdb96f7590d72e7f06ff860dd5e144e6943a3d37be92f0d7\
+            009154a47cf090a9c0fe336f",
+    },
+    // 2023-07-01
+    Key {
+        fingerprint: "D7857544389C919D8E6DABBA77576125A905F1BA",
+        created: 1688211710,
+        sha1: true,
+        modulus: "\
+            9e877caa4ee2e8a84cf72ae240b50d70f93e8b28216ab6e67925f4010487338c3e3888a6bd139c585405aa9460b16d04355d\
+            65f1e5130e519215958164f191a2acf74f0ec04b3cf190278e5a89796f760a6f7e7b59648358ef026c8c04c359380c031a96\
+            2261d8b7dcc3c8e6be18cfdf5729385e9e159fb8652ea712ec533bd42b4a11d38302a0b696f6360c569c4bb93c8b4d5cf2d8\
+            36c8bdd00fe9dc9647df520efc01ae2508dad94a83e6c3d748608b2a9062438422b1f022f8732120a8212ead43a81c1553f8\
+            afaf864d6d5b009b69214db1befdcad49f60cd23e21e22814ff32a0a44dd11915d8507c38f96b568172a3f5118a8701a946a\
+            8de93394486dc52c6845131545592a05ffd872d669138b6fbfbeae55597abaf2803766a4eb7a808caea7b19ce83ce9317479\
+            bdf80ca4ff1c77e32394b1cec07534d45c7065ddadee33b6b89adbd028a2ecd40d8a8b6e69d66b8f45a2f196cc920960bdc2\
+            adc4c7b07a3b06c7c6392506d5f379987c4cdb74a1360f7706cceb7fdaea5d229e0864359d0e0d106b9431ea99d1fd725a2c\
+            5382b424e6ffd631ee51e01a73337b38c89721ba20aa98f085a081f6d250012c2d1bfea233a4b9b883da5ee596c838edcfd7\
+            1665d7b178db2e59a3800b17408eda745266a01270bd27c58104131e9e3e6ead9ab0749ba3714dd4013962602d99778d7fcd\
+            286fcc504aa14926dd19acfd",
+    },
+    // 2024-06-30
+    Key {
+        fingerprint: "1660C9E7C4AC91953F4980727C53022A40AD6B1B",
+        created: 1719761099,
+        sha1: false,
+        modulus: "\
+            c7ea005496c5b69b306f326d56039eb413cf4d106005d768a820ee7499fbb8cc9ba2b1582b0af99c39a2ac1e22648e634759\
+            e0e6438dd22999fe6fb5a1ab5941c777f31683b540fca94e345154572af25400ededf163a3993b90aee3e73efd77b0370d50\
+            16634019ff5112620b1b189248c37ea165274ba59d12508dd92cfdcd5bde7490c0227c9eefbfec9f706924e63e39d64441d9\
+            46b6da1f81467428379f0064e74fa978b29e332f7742b99c13db81b9f0323cd98e1773fb298ccab039579a497c8ebf346008\
+            bebf1529509e9ddfd4abbc6d0f9574038c3aafa2bb7415ed50c1414a35a8b625383a059f05f3c0f7aaaeecc0db73ffe7f631\
+            c4acb335b6ebbbe1ab223c4c06902ba8154b17d5678b11f11dbad9771f373fca140f1584bc7463e1847bc5da4ed978bb5054\
+            58d689d12bf40fd93e94359be31ffd42bba3b9ff46fdb9952ebe5dd2b94900c426ff307521640605764ec81d99bec5fcc562\
+            40d4e6d4db2f89d5657851b05b3513532bc35e4846f9306366bad6baeeb18e2cb3f96fac40d1e0b0138f890ccecce59a3b40\
+            44da4c7fc6636a207d564e1c326201ac75a42afe6ccd389120aa79c319a88150c88cb876d53ff2b05fb505392f40a98b3b85\
+            d8ec36179e0577a3e094a62ffaee407ac1a10fa3b4b8b972bb3cfbaee95532cb11b8924731209cc5c9bff347f313e6207a35\
+            1a918120dc8e65f80b11b4ff",
+    },
+    // 2025-06-30
+    Key {
+        fingerprint: "071B468507812067912B951258FDA3CBB759E5C4",
+        created: 1751300903,
+        sha1: false,
+        modulus: "\
+            ecaea1cc21910fd198e9465856c45fb822580ae66f5706495d158f986a0fcc9367a8c262187c54f9841e3d2aa93629e70dd7\
+            78ac0f8d1cc8f2ba0c6c37154a216beb03efb00b7e7072b18317e5bb108952f125a9444ea328ba6aae0353952897d35f4dde\
+            05b5881e606b049bb491e35e0306df42c54777ea769067c49442d5504a511dfec87ca7046332c6254d30ff4d2bc6d7316648\
+            fcd7019a0dc136f7f1e97ecf2e339e35356bc2bc6df778a536fa184f04039995dc6e11c1a5fac1e8f2171e67c57249be8d08\
+            cb7082d67ce9bda9bc2956fcdd46a789557d76f556cf12fe71151fd5fbeb1304448ad284c2bccbe424937407d977d110977f\
+            f7a154b2738d4631d1bbb427e60dc27a95899f530497b58bd4485e989316dbd7ee50128529bfdb4ac8ffafda933fb4b60b1b\
+            aeb2016ce0df988fe99bbf875d988089ab175679b3e1a5d7e19c43d14c48af8b9eb53d19198c73f59764d29df9b773c4f1c9\
+            9e23f0812fe5c31a212c62a36df580b1b28b9d9b5502149853ae2bac25e4c2c22be51a8d193da682799ad6b339ed787a1d5e\
+            f69f5755f835e931e6f078ba90046269a9fb122a057f445a29ec3873a0eb2b36a416e610f43a755d4f1a51a4c462848e8a73\
+            eeaa95fccf4b5378868fc4b48ad1b46ab8440d7fe6e25c0f223406ab61d1f3415eb023a035d79c7d9bd42432c194f7cecdf2\
+            5eab3c2cb7dadefcbb28bc03",
+    },
+    // 2026-06-23
+    Key {
+        fingerprint: "4584D789E682F9F53B392F1837D079412CC9032E",
+        created: 1782212332,
+        sha1: false,
+        modulus: "\
+            ad93f7174c631dfaa8fef0c29f6746d230fee6acafb35b9b4ba94ee4dc31be8dff171482133870be494dc94194877233d344\
+            119f16514b9cbe9df91a2c8eff685f30a741116d7088a861010474e3ebb9249f5e907876e046a3674385fed3746d2cdbf4b1\
+            19b68e5c26ca5b848ef8b0ad1c8178e29afe1d7d4b684de7e48a3d8df3823b22dc1cc72c48db8ec51cfb67072e33921de851\
+            383e8113d9bc4f9a73dde4ccf8785e3cc3414dc67d5b1552b1c41141c55eee997c108fc88e00f78151fbbfeb46457f834e34\
+            5259b446f9216aa9bfb6a9e685723b45cb982834bf972ca1683358418196a074a712cdac17d6d87e0a4ce172aa2be5c93574\
+            5cd1d55971a340e09cafce03d33b3809ab0ca2da79af5ff10c8dfd8aa837e8030cd6454989c3ae41638e70de895895e304ed\
+            2ed94e95daaca36ba28f095c93a61e49f38901b4053306e6bc19a4ac4e1413d94440b4a75e1337924e5c77315871b2090332\
+            3d44f3a407cad3fa3019edccb7c38d55b2e4dac023b9fcb747de674c83311cdcdeba676bbfd4bd6a373b8df93a628805bfe4\
+            720fa70b2af1508e78a9f0ac4c93bda13f9f12913b395c2065a64149a6da8f900c97a8029c1b2e6c4c89f8c6db0a105b6065\
+            28c967c5b01fbf800378bcc99e6daa0033e9e2db5cd54e7cbe7e1006a09828de3d6a2cb3843a2e6e7164b3132cce58df8157\
+            6f28a985a1e1af76ec296041",
+    },
+];

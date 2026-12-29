@@ -201,7 +201,7 @@ fn not_taken(table: Option<&str>, key: &str) -> String {
     };
     let hint = takes(table);
     match (table, key) {
-        (_, "no-integrity" | "integrity" | "no-verify") => "caravan.toml can't turn off integrity checks".to_string(),
+        (_, "no-integrity" | "integrity" | "no-verify" | "no-signatures" | "signatures") => "caravan.toml can't turn off integrity checks".to_string(),
         (_, "force") => "caravan.toml can't make failed tests install".to_string(),
         (Some("install"), "test") => "install.test is gone: caravan install doesn't test dependencies; caravan test-deps does, and lock-test-deps = true pins what their tests need".to_string(),
         (Some("audit"), "disable" | "off" | "skip" | "enable" | "enabled" | "fail-on") | (None, "no-audit") => {
