@@ -274,9 +274,13 @@ impl Extra {
         let (kept, other) = if project { (self.project, self.lib) } else { (self.lib, self.project) };
         if let Some((name, _)) = other.first() {
             let why = match (project, name.as_str()) {
-                (true, "--perl") => "; a project's perl is its .perl-version: `caravan perl pin VERSION`",
-                (true, _) => ", which is for installing modules: caravan install installs what the cpanfile requires",
-                (false, _) => ", which is for an install from a cpanfile (caravan install)",
+                (true, "--perl") => "; a project's perl is its .perl-version: `caravan perl pin VERSION`".to_string(),
+                (true, "--with-recommends" | "--with-suggests") => {
+                    let rel = name.trim_start_matches("--with-");
+                    format!(", which is for installing modules: caravan install installs what the cpanfile requires, not what it {rel}. {}", crate::project::optional_advice(&format!("`{rel}`")))
+                }
+                (true, _) => ", which is for installing modules: caravan install installs what the cpanfile requires".to_string(),
+                (false, _) => ", which is for an install from a cpanfile (caravan install)".to_string(),
             };
             return Err(usage(tool, &format!("{name} isn't supported here{why}")));
         }
@@ -638,6 +642,12 @@ mod tests {
         assert!(msg(cpanm_("-n")).contains("no modules"));
         assert_eq!(cpanm(&v("-n"), || Some(vec![])), Err(Stop::Nothing));
         assert_eq!(ok(cpanm(&v("-n"), || Some(v("Foo Bar")))), "lib install Foo Bar");
+        for (opt, rel) in [("--with-recommends", "recommends"), ("--with-suggests", "suggests")] {
+            let mut extra = Extra::default();
+            extra.lib(opt, &[opt]);
+            let want = format!("caravan cpanm: {opt} isn't supported here, which is for installing modules: caravan install installs what the cpanfile requires, not what it {rel}. To install them, change the `{rel}` lines to `requires`, inside a cpanfile `feature` if they're optional");
+            assert_eq!(msg(extra.finish("cpanm", true, &mut vec![]).map(|()| vec![])), want);
+        }
     }
 
     #[test]

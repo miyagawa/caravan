@@ -701,7 +701,7 @@ For per-distribution build flags, add `configure_args` and `env` to the `require
 | `--mirror URL`; `--mirror-only` or `--from URL` | `-i URL`; `--default-index URL` |
 | `-v`, `-q` | `-vv`, `-q` |
 | `cpanm --installdeps .` | `caravan install`, with `-L local`: `--local` (it needs a `cpanfile`). Dependency tests don't run: use `caravan test-deps` |
-| `--perl`, `-j`, `--cooldown`, `--dev`, `--pp`, `--with-feature`, `--with-recommends` | the same `caravan lib install` options (`--pp` is `--pure-perl`) |
+| `--perl`, `-j`, `--cooldown`, `--dev`, `--pp`, `--with-feature`, `--with-recommends`, `--with-suggests` | the same `caravan lib install` options (`--pp` is `--pure-perl`). The last two are refused with `--installdeps .` |
 
 Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and `URL.git@ref`. A bare word is a module name even when a file has its name. `PERL_CPANM_OPT` is read, and with no targets on the command line they're read from stdin (`cpan-outdated -p | caravan cpanm`). The tests of a build Caravan reuses from `~/.caravan/builds/` aren't run again.
 
@@ -829,7 +829,7 @@ To leave the snapshot out, add `cpanfile.snapshot` and `cpanfile.snapshot.sha256
 
 If you want development and CI to use fixed versions, commit the snapshot and run `caravan install --frozen` in CI. Then add a job that runs `caravan update` before the tests, so a breaking release still shows up.
 
-`caravan install` installs the cpanfile's runtime, test, and develop requirements, as Carmel does. Like Carmel and cpanm's defaults, it skips `configure` requirements and `recommends`. If a development command needs one of them, list it under `on 'develop'`: for example, `minil` needs Module::Build::Tiny:
+`caravan install` installs the cpanfile's runtime, test, and develop requirements, as Carmel does. Like Carmel and cpanm's defaults, it skips `configure` requirements, `recommends`, and `suggests`. After an install, Caravan names the recommended and suggested modules it skipped. To install them for everyone, change the lines to `requires`. If they're optional, put the `requires` lines in a `feature` and select it with `--feature NAME`. If a development command needs one of them, list it under `on 'develop'`: for example, `minil` needs Module::Build::Tiny:
 
 ```perl
 on develop => sub {

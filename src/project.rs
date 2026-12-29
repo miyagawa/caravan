@@ -408,7 +408,7 @@ fn take_options(args: &mut Vec<String>, levels: bool) -> (bool, Option<&'static 
 /// command
 fn command(app: &App, cmd: &str, args: &[String]) -> Option<Result<()>> {
     Some(match cmd {
-        "install" => app.cmd_install(args),
+        "install" => app.cmd_install(args).and_then(|()| app.note_optional()),
         "update" => app.cmd_update(args),
         "list" => app.cmd_list(),
         "look" => app.cmd_look(args.first().map(|s| s.as_str())),
@@ -521,6 +521,8 @@ struct App {
     running_core: OnceLock<HashMap<String, String>>,
     /// the snapshot's dists the last walk left to this perl's core (`Resolver::on_core`)
     on_core: std::cell::RefCell<BTreeSet<String>>,
+    /// the builds the last install put on @INC (`runtime_set`), for `note_optional`
+    on_inc: std::cell::RefCell<Vec<PathBuf>>,
     /// caravan update NAME...: the modules it re-picks, whose pins aren't left to core while it
     /// resolves, so it takes the release the floor perl would; the install then leaves the
     /// new pin to core if core is newer (`core_regraph`). Only the ones whose lookup asks for
@@ -576,7 +578,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its caravan.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1276,6 +1278,38 @@ impl App {
         }
     }
 
+    /// `caravan install`'s note after its summary: the modules the cpanfile's `recommends` and
+    /// `suggests` lines name, which an install skips, for its phases and the features
+    /// selected. Not one the cpanfile requires too, or that a dependency brought in or this
+    /// perl's core has at the version asked. What the dependencies recommend isn't said.
+    fn note_optional(&self) -> Result<()> {
+        if crate::event::errors_only() {
+            return Ok(());
+        }
+        let prereqs = self.cpanfile()?.prereqs_with(&self.selected_features()?)?;
+        const PHASES: [&str; 3] = ["runtime", "test", "develop"];
+        let required = |m: &str| PHASES.iter().any(|p| prereqs.get(p, "requires").is_some_and(|r| r.contains_key(m)));
+        let repo = self.repo();
+        let on_inc = self.on_inc.borrow();
+        let installed: Vec<&Artifact> = on_inc.iter().filter_map(|p| repo.by_path(p)).collect();
+        let there = |m: &str, want: &str| {
+            let fits = |v: &str| Requirement::parse(want).is_ok_and(|r| r.accepts_str(if v.is_empty() { "0" } else { v }));
+            // a dist on @INC hides core's
+            match installed.iter().find(|a| a.provides_pkg(m)) {
+                Some(a) => fits(&a.version_str_for(m)),
+                None => self.running_core().get(m).is_some_and(|v| fits(v)),
+            }
+        };
+        let skipped = |rel: &str| -> BTreeSet<&str> {
+            let named = PHASES.iter().filter_map(|p| prereqs.get(p, rel)).flatten();
+            named.filter(|(m, want)| *m != "perl" && !required(m) && !there(m, want)).map(|(m, _)| m.as_str()).collect()
+        };
+        if let Some(note) = optional_note(&skipped("recommends"), &skipped("suggests")) {
+            crate::event::say(&note);
+        }
+        Ok(())
+    }
+
     /// `add [--phase P | --test | --develop] SPEC...`: write requires lines into the cpanfile
     /// (made if there's none), then install; the cpanfile is restored if that fails.
     fn cmd_add(&self, args: &[String]) -> Result<()> {
@@ -1867,7 +1901,8 @@ impl App {
             }
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
-        let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
+        let on_inc = self.runtime_set(&graph)?;
+        let runtime: Vec<&Artifact> = on_inc.iter().filter_map(|p| repo.by_path(p)).collect();
         if !self.frozen.get() {
             // what this run adds to the snapshot, or moves to another release: a pin from
             // before stays quiet, so a no-op install doesn't repeat it
@@ -1900,6 +1935,7 @@ impl App {
             let built = self.built.get();
             Some((arts.len(), runtime.len(), built, changes))
         };
+        *self.on_inc.borrow_mut() = on_inc;
         drop(repo);
         // the main CLI copies the runtime phase only, unless --with-test / --with-develop
         let runtime = self.deploy_set(&graph)?;
@@ -2566,6 +2602,22 @@ fn note_dev_releases(graph: &ResolvedGraph, new: impl Fn(&str) -> bool) {
     }
 }
 
+/// The line naming the modules of the cpanfile's `recommends` and `suggests` an install skipped
+fn optional_note(recommends: &BTreeSet<&str>, suggests: &BTreeSet<&str>) -> Option<String> {
+    let rels: Vec<(&str, &BTreeSet<&str>)> = [("recommends", recommends), ("suggests", suggests)].into_iter().filter(|(_, m)| !m.is_empty()).collect();
+    if rels.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = rels.iter().map(|(rel, m)| format!("{rel} {}", m.iter().copied().collect::<Vec<_>>().join(", "))).collect();
+    let lines: Vec<String> = rels.iter().map(|(rel, _)| format!("`{rel}`")).collect();
+    Some(format!("Skipped the cpanfile's {}. {}", named.join("; "), optional_advice(&lines.join(" and "))))
+}
+
+/// How to have caravan install take what a cpanfile's `recommends` or `suggests` lines name
+pub(crate) fn optional_advice(lines: &str) -> String {
+    format!("To install them, change the {lines} lines to `requires`, inside a cpanfile `feature` if they're optional")
+}
+
 /// `== V` alone, not part of a range
 fn is_exact(req: &str) -> bool {
     req.trim().strip_prefix("==").is_some_and(|v| !v.contains(','))
@@ -2654,6 +2706,20 @@ mod tests {
         assert_eq!(requirement_shown("v1.2.3"), ">= v1.2.3");
         assert_eq!(requirement_shown(">= 1.0, < 2"), ">= 1.0, < 2");
         assert_eq!(requirement_shown("== 0.30"), "== 0.30");
+    }
+
+    #[test]
+    fn optional_notes() {
+        let set = |m: &[&'static str]| m.iter().copied().collect::<BTreeSet<&str>>();
+        assert_eq!(super::optional_note(&set(&[]), &set(&[])), None);
+        assert_eq!(
+            super::optional_note(&set(&["B", "A"]), &set(&[])).unwrap(),
+            "Skipped the cpanfile's recommends A, B. To install them, change the `recommends` lines to `requires`, inside a cpanfile `feature` if they're optional"
+        );
+        assert_eq!(
+            super::optional_note(&set(&["A"]), &set(&["C"])).unwrap(),
+            "Skipped the cpanfile's recommends A; suggests C. To install them, change the `recommends` and `suggests` lines to `requires`, inside a cpanfile `feature` if they're optional"
+        );
     }
 
     #[test]

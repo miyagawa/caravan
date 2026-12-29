@@ -720,6 +720,7 @@ exit status are Caravan's.
                                with or without -n: caravan test-deps runs them
   --perl, -j, --cooldown, --cooldown-exempt, --dev, --pp, --with-feature,
   --with-all-features, --with-recommends, --with-suggests: caravan lib install's
+  (--with-recommends and --with-suggests don't go with --installdeps)
 
 Targets: modules, PAUSE paths (dist:), paths, archive URLs and git URLs
 (URL.git@REF is git+URL#REF). PERL_CPANM_OPT is read, and with no targets
@@ -883,6 +884,10 @@ Git source is built at the commit cpanfile.snapshot records, even after its
 branch moves on; caravan update MODULE takes the branch's new commit.
 
 The snapshot covers all features. Only the ones you select go on @INC.
+
+Caravan skips the cpanfile's recommends and suggests, and names them after the
+install. To install those modules, change the lines to requires. If they're
+optional, put the requires lines in a feature.
 
 --pure-perl builds every distribution without a C compiler, for a host with no
 compiler or a fatpacked script. If a distribution compiles XS anyway (it has
