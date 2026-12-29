@@ -837,6 +837,18 @@ on develop => sub {
 };
 ```
 
+#### Is this project vibe-coded?
+
+AI agents wrote all of the code, but it took a lot of engineering experience to get it right. I'm the author of cpanm, Carton and Carmel. I know how these tools work inside, so I can tell when an agent gets something wrong and how it should be fixed.
+
+I also made tons of decisions about how Caravan should work, and they often went against what the agents first proposed.
+
+And I don't take the agents' word that it works:
+
+- **Tests:** the integration tests include ones adapted from the cpanm, Carton, Carmel and cpm suites. CI runs them on every push to `master`.
+- **Real CPAN distributions:** I installed the top 2,000 CPAN distributions with both cpanm and Caravan, and compared the results.
+- **Daily use:** I've used Caravan in my own projects throughout its development.
+
 ## Acknowledgments
 
 Caravan follows the behavior of [cpanm](https://metacpan.org/pod/App::cpanminus), [Carton](https://metacpan.org/pod/Carton), [Carmel](https://metacpan.org/pod/Carmel), and [cpm](https://metacpan.org/pod/App::cpm), and its integration tests are adapted from their suites. It reads `cpanfile` as [Module::CPANfile](https://metacpan.org/pod/Module::CPANfile) does, and version ranges as [CPAN::Meta::Requirements](https://metacpan.org/pod/CPAN::Meta::Requirements) does.
