@@ -438,7 +438,7 @@ COPY . .
 CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 ```
 
-Add `local/` and `.caravan/` to `.dockerignore`. `--frozen` fails if `cpanfile.snapshot` is missing or cannot satisfy `cpanfile`. `--local` copies the runtime dependencies into `local/` (add `--with-test` or `--with-develop` if needed). When the modules change, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost; files you add in `local/bin`, `local/man`, or next to them are kept. If the swap fails, Caravan puts the old copy back.
+Add `local/` and `.caravan/` to `.dockerignore`. A committed `.perl-version` uses the image's perl when the versions match exactly; otherwise add `ENV CARAVAN_PERL=system` (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). `--frozen` fails if `cpanfile.snapshot` is missing or cannot satisfy `cpanfile`. `--local` copies the runtime dependencies into `local/` (add `--with-test` or `--with-develop` if needed). When the modules change, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost; files you add in `local/bin`, `local/man`, or next to them are kept. If the swap fails, Caravan puts the old copy back.
 
 One `cpanfile.snapshot` works across macOS and Linux. If your `cpanfile` has OS-specific conditions (`if ($^O eq 'linux')`), run `caravan install` on Linux too and commit the added pins; later updates on macOS keep them. Run it on Linux again when new Linux-only requirements appear. To run plain `perl` against Caravan's build cache without `local/`, use `perl -I.caravan -MCaravan::Setup app.pl` with the perl the project installed with. See `man caravan-install`.
 
@@ -732,6 +732,20 @@ macOS and Linux, on x86_64 and arm64. Caravan compiles for Windows, but that por
 #### Which perls does Caravan work with?
 
 Perl 5.24 or newer is supported. Perl 5.12–5.22 is expected to work but is not tested in CI. See [Requirements](#requirements).
+
+#### My project pins `.perl-version` for plenv. Which perl runs in CI and Docker?
+
+The perl on `PATH`, when its version is exactly the pinned one. Commit `.perl-version` so plenv picks that perl on your machine. In CI with [actions-setup-perl](https://github.com/shogo82148/actions-setup-perl), or in a Docker image built on that perl version, Caravan uses the perl that's already there instead of downloading one.
+
+If the versions differ, such as an image with 5.42.2 for a 5.42.3 pin, set `CARAVAN_PERL=system` on those machines to use the `PATH` perl anyway (`ENV CARAVAN_PERL=system` in a Dockerfile):
+
+```sh
+export CARAVAN_PERL=system
+caravan install --frozen
+caravan exec -- prove -lr t
+```
+
+The perl still has to meet the cpanfile's `requires 'perl'`.
 
 #### How does Caravan relate to cpanm, Carton, Carmel, and cpm?
 
