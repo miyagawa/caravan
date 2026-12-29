@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Getting started with caravan — From install to a Plack app</title>
-  <meta name="description" content="Install caravan on macOS or Linux, start a Plack project, share exact versions and deploy with or without caravan.">
+  <title>Getting started with Caravan — From install to a Plack app</title>
+  <meta name="description" content="Install Caravan on macOS or Linux, start a Plack project, share exact versions and deploy with or without Caravan.">
   <link rel="icon" href="mark.svg">
   <link rel="stylesheet" href="site.css">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800;900&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
@@ -15,7 +15,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header>
   <div class="wrap head">
-    <a class="brand" href="/" aria-label="caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
+    <a class="brand" href="/" aria-label="Caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
     <button class="menu" aria-controls="navigation" aria-expanded="false" hidden>Menu <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18M3 17h18"/></svg></button>
     <nav aria-label="Main" id="navigation">
       <a href="/#how">How it works</a>
@@ -30,7 +30,7 @@
     <div class="wrap">
       <div>
         <h1>Getting started</h1>
-        <p class="lead">Install caravan, create a small Plack app and share it with your team. Already have a cpanfile? After installation, go straight to <a href="#existing">your existing project</a>.</p>
+        <p class="lead">Install Caravan, create a small Plack app and share it with your team. Already have a cpanfile? After installation, go straight to <a href="#existing">your existing project</a>.</p>
       </div>
     </div>
   </div>
@@ -38,7 +38,7 @@
   <div class="wrap guide">
     <nav aria-label="On this page">
       <p class="label">On this page</p>
-      <a href="#install">Install caravan</a>
+      <a href="#install">Install Caravan</a>
       <a href="#existing">Existing project</a>
       <a href="#project">First project</a>
       <a href="#run">Run the app</a>
@@ -47,8 +47,8 @@
     </nav>
     <article>
       <section id="install">
-        <h2>Install caravan</h2>
-        <p>On macOS or Linux, run the install script. It downloads a prebuilt caravan for your system, checks its checksum and puts it in <code>~/.local/bin</code>. caravan is one executable and needs no CPAN modules.</p>
+        <h2>Install Caravan</h2>
+        <p>On macOS or Linux, run the install script. It downloads a prebuilt Caravan for your system, checks its checksum and puts it in <code>~/.local/bin</code>. Caravan is one executable and needs no CPAN modules.</p>
         <div class="block"><div class="scroll"><pre><code>curl -fsSL https://caravan.cpanmin.us/install.sh | sh</code></pre></div></div>
         <p>With Homebrew, on macOS or Linux:</p>
         <div class="block"><div class="scroll"><pre><code>brew install miyagawa/tap/caravan</code></pre></div></div>
@@ -58,7 +58,7 @@
         <p>Check it with <code>caravan --version</code>. If your shell can’t find it, add <code>~/.local/bin</code> to your <code>PATH</code> (Cargo uses <code>~/.cargo/bin</code>).</p>
         <aside>
           <h3>Before installing modules</h3>
-          <p>You’ll need perl and <code>make</code>, plus a C compiler for XS modules. caravan can download a prebuilt perl on x86_64 and arm64 for both macOS and Linux.</p>
+          <p>You’ll need perl and <code>make</code>, plus a C compiler for XS modules. Caravan can download a prebuilt perl on x86_64 and arm64 for both macOS and Linux.</p>
         </aside>
       </section>
 
@@ -66,8 +66,8 @@
         <h2>Existing project</h2>
         <p>In a checkout with a cpanfile, run this command to install your modules.</p>
         <div class="block"><div class="scroll"><pre><code>caravan install</code></pre></div></div>
-        <p>Keep your Carton or Carmel snapshot. caravan uses the versions that still meet the cpanfile’s requirements. If you only have a cpanfile, caravan creates the snapshot. It keeps checksums separately in <code>cpanfile.snapshot.sha256</code>.</p>
-        <p>The first install may rebuild distributions you have in <code>~/.carmel</code>. caravan keeps its own builds in <code>~/.caravan/builds/</code>. For a project with forks, local sources or custom build options, check that each installer supports those cpanfile settings.</p>
+        <p>Keep your Carton or Carmel snapshot. Caravan uses the versions that still meet the cpanfile’s requirements. If you only have a cpanfile, Caravan creates the snapshot. It keeps checksums separately in <code>cpanfile.snapshot.sha256</code>.</p>
+        <p>The first install may rebuild distributions you have in <code>~/.carmel</code>. Caravan keeps its own builds in <code>~/.caravan/builds/</code>. For a project with forks, local sources or custom build options, check that each installer supports those cpanfile settings.</p>
         <p>Run a script with <code>caravan run app.pl</code> or your tests with <code>caravan exec -- prove -lr t</code>. Then skip to <a href="#share">sharing with your team</a>.</p>
       </section>
 
@@ -81,11 +81,11 @@ caravan add Plack</code></pre></div></div>
         <p><code>caravan add Plack</code> then writes <code>requires 'Plack';</code> in the cpanfile and installs Plack and its dependencies. It also writes two files.</p>
         <ul>
           <li><code>cpanfile.snapshot</code> records exact distribution versions, including build tools.</li>
-          <li><code>cpanfile.snapshot.sha256</code> records checksums so caravan can check the contents of CPAN archives on later installs.</li>
+          <li><code>cpanfile.snapshot.sha256</code> records checksums so Caravan can check the contents of CPAN archives on later installs.</li>
         </ul>
         <details>
           <summary>Want the whole team on the same perl?</summary>
-          <p>Run <code>caravan init --perl 5.44</code> instead, or <code>caravan perl pin 5.44</code> later. caravan writes the full version to <code>.perl-version</code> and downloads that perl if needed. plenv reads the same file, so if plenv doesn't have that version, use <code>caravan run</code> or <code>caravan exec</code>, or <code>plenv install</code> it.</p>
+          <p>Run <code>caravan init --perl 5.44</code> instead, or <code>caravan perl pin 5.44</code> later. Caravan writes the full version to <code>.perl-version</code> and downloads that perl if needed. plenv reads the same file, so if plenv doesn't have that version, use <code>caravan run</code> or <code>caravan exec</code>, or <code>plenv install</code> it.</p>
         </details>
       </section>
 
@@ -112,7 +112,7 @@ caravan exec -- plackup app.psgi</code></pre></div></div>
         <div class="block"><div class="scroll"><pre><code>git add app.psgi cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 .gitignore
 git commit -m 'Start the Plack app'</code></pre></div></div>
         <h3>After checkout</h3>
-        <p>A teammate with caravan can now run the app in two commands.</p>
+        <p>A teammate with Caravan can now run the app in two commands.</p>
         <div class="block"><div class="scroll"><pre><code>caravan install
 caravan exec -- plackup app.psgi</code></pre></div></div>
         <p>Run <code>caravan install</code> again after a pull, a cpanfile edit or a change of perl. If someone updates the snapshot with Carton or Carmel, run <code>caravan install</code> and commit any changes to the checksums.</p>
@@ -126,11 +126,11 @@ caravan exec -- prove -lr t</code></pre></div></div>
 
       <section id="deploy">
         <h2>Deploy</h2>
-        <h3>Run without caravan</h3>
+        <h3>Run without Caravan</h3>
         <p>On a machine with the same perl and platform as the host, put the recorded versions into a local::lib copy. <code>caravan install --frozen --local</code> never changes the snapshot: it fails if the cpanfile no longer matches it. It builds whatever is missing first, so it needs no earlier install.</p>
         <aside class="warning">
-          <h3>local/ is caravan’s</h3>
-          <p>caravan replaces the whole <code>local/</code> directory when the set of modules changes. Later installs keep it in sync. A project’s modules go only into its <code>local/</code>; to install into another directory, use <code>caravan lib install -L DIR</code>.</p>
+          <h3>local/ is Caravan’s</h3>
+          <p>Caravan replaces the whole <code>local/</code> directory when the set of modules changes. Later installs keep it in sync. A project’s modules go only into its <code>local/</code>; to install into another directory, use <code>caravan lib install -L DIR</code>.</p>
         </aside>
         <div class="block"><div class="scroll"><pre><code>caravan install --frozen --local</code></pre></div></div>
         <p>Ship <code>local/</code> with the app. On the host, start the server with perl.</p>
@@ -139,10 +139,10 @@ caravan exec -- prove -lr t</code></pre></div></div>
         <p>On a machine with CPAN access, collect the archives after running <code>caravan install</code>.</p>
         <div class="block"><div class="scroll"><pre><code>caravan package</code></pre></div></div>
         <p>Ship <code>vendor/cache</code> with your project. It includes an index and the CPAN archives, including build dependencies. Supply local, URL and Git sources separately. The host needs the right perl and build tools.</p>
-        <p>On a host with caravan, combine <code>--cached</code> to use the packaged CPAN archives and <code>--frozen</code> to keep the recorded versions.</p>
+        <p>On a host with Caravan, combine <code>--cached</code> to use the packaged CPAN archives and <code>--frozen</code> to keep the recorded versions.</p>
         <div class="block"><div class="scroll"><pre><code>caravan install --frozen --cached
 caravan exec -- plackup app.psgi</code></pre></div></div>
-        <p>Without caravan, or if a distribution needs its own <code>make install</code> step, use cpanm with the same archives.</p>
+        <p>Without Caravan, or if a distribution needs its own <code>make install</code> step, use cpanm with the same archives.</p>
         <div class="block"><div class="scroll"><pre><code>cpanm -L local -M file://$PWD/vendor/cache --installdeps .</code></pre></div></div>
         <p>With Carton, use <code>carton install --cached</code>.</p>
       </section>
@@ -152,7 +152,7 @@ caravan exec -- plackup app.psgi</code></pre></div></div>
 </main>
 <footer>
   <div class="wrap">
-    <a class="brand" href="/" aria-label="caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
+    <a class="brand" href="/" aria-label="Caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
     <a href="/start">Getting started</a>
     <a href="https://github.com/miyagawa/caravan#readme">README <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M7 5h12v12"/></svg></a>
     <a href="#top">Back to top <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></a>
