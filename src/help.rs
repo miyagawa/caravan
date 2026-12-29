@@ -414,6 +414,27 @@ fn has_page(c: &clap::Command) -> bool {
 /// `caravan help [CMD ...]`: the command's man page when it's installed and stdout is a
 /// terminal, as `git help` opens one; else its long help, as `caravan CMD --help` prints it
 pub(crate) fn help_main(words: &[String]) -> ExitCode {
+    // `caravan help env`, `caravan help toml`: the settings pages, caravan-env(7) and
+    // caravan-toml(5)
+    if let [w, extra, ..] = words
+        && (w == "env" || w == "toml")
+    {
+        return crate::UsageError::unexpected(extra, &[], &format!("Usage: {} help {w}", crate::NAME)).print();
+    }
+    if let [w] = words
+        && let Some((section, doc)) = match w.as_str() {
+            "env" => Some(("7", crate::reference::env_doc())),
+            "toml" => Some(("5", crate::reference::toml_doc())),
+            _ => None,
+        }
+    {
+        let page = format!("{}-{w}", crate::NAME);
+        if std::io::IsTerminal::is_terminal(&std::io::stdout()) && man_installed(section, &page) && std::process::Command::new("man").args([section, &page]).status().is_ok_and(|s| s.success()) {
+            return ExitCode::SUCCESS;
+        }
+        print!("{}", doc.text());
+        return ExitCode::SUCCESS;
+    }
     let mut cmd = command();
     let mut path: Vec<String> = vec![];
     let mut c = &mut cmd;
@@ -438,7 +459,7 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
     let page = page_name(&path);
     // a man page of section 1 only, and the help when man can't show it
     if std::io::IsTerminal::is_terminal(&std::io::stdout())
-        && man_installed(&page)
+        && man_installed("1", &page)
         && std::process::Command::new("man").args(["1", &page]).status().is_ok_and(|s| s.success())
     {
         return ExitCode::SUCCESS;
@@ -447,9 +468,9 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
     print(&refs, true)
 }
 
-/// `man` finds the page in section 1
-fn man_installed(page: &str) -> bool {
-    std::process::Command::new("man").args(["-w", "1", page]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+/// `man` finds the page in `section`
+fn man_installed(section: &str, page: &str) -> bool {
+    std::process::Command::new("man").args(["-w", section, page]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// `caravan generate man DIR`: the man pages, into DIR/man1, DIR/man5 and DIR/man7.
@@ -805,7 +826,8 @@ install) take -q (quiet) and -v / -vv (verbose), before or after the command
 name: caravan -q install. lib look takes -v.
 For existing scripts, you can symlink cpanm, cpm, carton or carmel to caravan.
 
-Run caravan help COMMAND, or man caravan-COMMAND, for each command's options.";
+Run caravan help COMMAND, or man caravan-COMMAND, for each command's options, and
+caravan help env or caravan help toml for the settings.";
 
 pub(crate) const CARAVAN_EXAMPLES: &str = "Examples:
   caravan add Plack                Start a project, install Plack and record its version

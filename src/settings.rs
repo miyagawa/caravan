@@ -26,6 +26,26 @@ struct Inner {
     index_max_age: OnceLock<Result<u64, String>>,
 }
 
+/// The names in `list` (from `from`, CARAVAN_DISABLE or a caravan.toml line) that aren't build
+/// shortcuts: a warning each, once a run, and the run goes on without them
+fn warn_unknown_names(list: &[String], from: &str) {
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    for name in unknown_names(list) {
+        let key = format!("{from}\0{name}");
+        if !warned.contains(&key) {
+            let page = if from == "CARAVAN_DISABLE" { "caravan-env" } else { "caravan-toml" };
+            crate::event::warn(&format!("warning: Caravan ignores `{name}` in {from}: it isn't a build shortcut (man {page} lists them)"));
+            warned.push(key);
+        }
+    }
+}
+
+/// The names in a disable list that are neither `all` nor in `reference::DISABLE`
+fn unknown_names(list: &[String]) -> impl Iterator<Item = &str> {
+    list.iter().map(String::as_str).filter(|n| *n != "all" && !crate::reference::DISABLE.iter().any(|(k, _)| k == n))
+}
+
 /// How many more times a download that failed in a way that can pass (a 5xx or 429, a
 /// timeout, a dropped connection) is tried, by default
 pub const RETRIES: u32 = 2;
@@ -87,15 +107,22 @@ impl Settings {
     /// CARAVAN_DISABLE, else caravan.toml's `disable`, else none
     pub fn disable(&self) -> &[String] {
         self.0.disable.get_or_init(|| {
+            let env = env_list("CARAVAN_DISABLE").map(|l| (l, "CARAVAN_DISABLE".to_string()));
             let file = self.file().and_then(|c| c.layer(&c.disable));
-            pick("install.disable", self.traced(), [env_list("CARAVAN_DISABLE").map(|l| (l, "CARAVAN_DISABLE".into())), file], vec![], |l| show_list(l))
+            let from = env.as_ref().or(file.as_ref()).map(|(_, from)| from.clone());
+            let list = pick("install.disable", self.traced(), [env, file], vec![], |l| show_list(l));
+            if let Some(from) = from {
+                warn_unknown_names(&list, &from);
+            }
+            list
         })
     }
 
-    /// CARAVAN_DISABLE=static,make-j,split-deps,cc-probe,par-rollout,config-first,mm-shell,mm-dirs,
-    /// mm-noop,quiet-cc,plenv-shim (or all), or caravan.toml's `disable`: turn off one of caravan's departures from cpanm's
-    /// build, to measure what it's worth
+    /// One of the names in `reference::DISABLE` (or all) is in CARAVAN_DISABLE or caravan.toml's
+    /// `disable`: turn off one of caravan's departures from cpanm's build, to measure what it's
+    /// worth
     pub fn disabled(&self, name: &str) -> bool {
+        debug_assert!(crate::reference::DISABLE.iter().any(|(n, _)| *n == name), "{name} isn't in reference::DISABLE");
         self.disable().iter().any(|s| s == name || s == "all")
     }
 
@@ -223,5 +250,14 @@ impl Settings {
         let _ = self.timeouts_checked();
         let _ = self.retries_checked();
         let _ = self.index_max_age_checked();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unknown_names_are_the_ones_not_in_the_table() {
+        let list: Vec<String> = ["all", "make-j", "make_j", "plenv-shim", "bogus"].map(String::from).to_vec();
+        assert_eq!(super::unknown_names(&list).collect::<Vec<_>>(), ["make_j", "bogus"]);
     }
 }

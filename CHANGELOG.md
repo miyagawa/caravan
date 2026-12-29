@@ -4,6 +4,10 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 ## Unreleased
 
+- Added `caravan help env` and `caravan help toml`. They show the environment variables and the `caravan.toml` keys, as `man caravan-env` and `man caravan-toml` do.
+- Added the list of build shortcuts that `CARAVAN_DISABLE` and `install.disable` take, each with what it does, to `caravan help env`, `caravan help toml`, the man pages and the website's command reference.
+- Added a warning when `CARAVAN_DISABLE` or `install.disable` names a build shortcut that Caravan doesn't know, such as a typo. Caravan ignores the name and goes on with the others.
+
 ## 1.0.2 - 2026-12-29
 
 - Fixed a bug where installing a distribution that uses Module::Install's `auto_install` ran CPAN.pm during the build. CPAN.pm could then install the distribution's dependencies a second time, into the perl's own library instead of the `-L` directory, and the install got much slower (#1).

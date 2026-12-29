@@ -85,4 +85,12 @@ like $app->stdout, qr/Files\s+you\s+add\s+in\s+local\/bin\s+or\s+local\/man,\s+a
 like $app->stdout, qr/^\s+--local\b/m, "--local is listed";
 unlike $app->stdout, qr/--rollout|--local-lib|^\s+-L\b/m, "and -L DIR isn't (PER-207)";
 
+# the settings pages: caravan-env(7) and caravan-toml(5) as text, with the build shortcuts
+$app->run_ok("help", "env");
+like $app->stdout, qr/\Acaravan-env - .*^  CARAVAN_DISABLE\n.*^        make-j +Caravan passes -jN/ms, "caravan help env lists CARAVAN_DISABLE's names";
+$app->run_ok("help", "toml");
+like $app->stdout, qr/\Acaravan-toml - .*^  install.disable\n.*^        mm-noop +If a Makefile/ms, "caravan help toml lists install.disable's";
+$app->run("help", "env", "bogus");
+is $app->exit_code, 2, "caravan help env bogus is a usage error";
+
 done_testing;

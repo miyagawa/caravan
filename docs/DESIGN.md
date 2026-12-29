@@ -460,28 +460,7 @@ resolve -> fetch -> unpack -> [configure requires] -> configure -> (read MYMETA)
 
 ### Build shortcuts (`CARAVAN_DISABLE`)
 
-`CARAVAN_DISABLE` (or `caravan.toml` `install.disable`) accepts `all` or a comma-separated list of flags to isolate build issues:
-
-| Flag | What Caravan normally does |
-|---|---|
-| `static` | Build `x_static_install: 1` dists directly without `Makefile.PL`/`Build.PL` |
-| `make-j` | Pass `-jN` to `make` using free build slots |
-| `split-deps` | Start building while runtime-only dependencies are still installing |
-| `config-first` | Prioritise dependencies needed to run `Makefile.PL`/`Build.PL` |
-| `discover-first` | Prioritise configure steps over builds |
-| `xs-first` | Prioritise C/XS builds over pure-Perl builds |
-| `chain-first` | Order steps within a priority level by estimated dependent chain length |
-| `static-early` | Start build/runtime dependencies at unpack when `dynamic_config: 0` |
-| `lookahead` | Fetch and unpack `META` `requires` on 8 I/O threads while builds run |
-| `cc-probe` | Cache the C compiler probe per perl and compiler |
-| `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl (Unix only, as are `mm-dirs` and `mm-noop`) |
-| `mm-dirs` | Make the `blib` directories and their `.exists` files before `make`, when the Makefile's rules for them are exactly MakeMaker's |
-| `mm-noop` | Pass `NOOP=` to `make`, when the Makefile only uses `$(NOOP)` as a recipe line of its own |
-| `quiet-cc` | Suppress repeated clang warnings from Perl headers |
-| `par-unpack` | Write tar entries in parallel |
-| `par-rollout` | Copy multiple builds into the target directory in parallel |
-| `distroprefs` | Apply CPAN.pm distroprefs from `vendor/prefs` and `CARAVAN_DISTROPREFS` |
-| `plenv-shim` | Bypass a `plenv` shim on `PATH` in `caravan exec` and `caravan run` |
+`CARAVAN_DISABLE` (or `caravan.toml` `install.disable`) accepts `all` or a comma-separated list of build shortcuts to turn off, to isolate build issues. The names and what each turns off are in one table, `reference::DISABLE`, which `caravan-env(7)`, `caravan-toml(5)` and the website's command reference list. If a name isn't in it, `Settings::disable` warns and goes on without it. A unit test checks that the code asks `Settings::disabled` only for names in the table, and for all of them.
 
 ## Project workflow
 
@@ -657,7 +636,7 @@ The engine doesn't print. It emits typed `event::Event` values through `log::Job
   - `Silent`: a log no events go to (`caravan test-deps`' per-dist logs).
 - **Main CLI output**: Progress and summaries go to stderr; stdout is for what a command was asked for. An install that built nothing and changed nothing says `Up to date`. Up to 10 snapshot changes are listed; past that, only the cpanfile's own requirements and `… and N more` (all with `-v`). A change for a feature the install didn't select is marked. After the summary, `caravan install` (`App::note_optional`) names the modules the root cpanfile's `recommends` and `suggests` lines ask for in the runtime, test and develop phases and the selected features, since it skips them. It leaves out a module the cpanfile also requires, and one that a dependency brought onto `@INC` or this perl's core has at the version asked, and says nothing of the dependencies' recommends. `-q` turns the line off, and it's on stderr with `CARAVAN_EVENTS=json` too.
 - **Errors**: Main CLI fatal errors start with one `error: ` line (`main::print_error`); a message's other lines keep their text, and further `error:` lines stay. `main::error_style` lower-cases a fixed list of English openings (a module name never is), and messages are written without a trailing full stop. Custom argument parsers format usage errors via `main::UsageError` (exit 2). `engine::failure_message` omits `--force` hints on configure/build failures in the main CLI and suggests `-f` only on commands that accept it (`Options::force_flag`).
-- **Help and man pages (`help.rs`)**: Clap definitions (with doc-only structs in `help.rs` for custom-parsed commands) are the single source for `-h`, `--help`, `caravan help CMD` (opens `man caravan-CMD` on a terminal when installed), and `caravan generate man DIR` (generating `caravan(1)`, `caravan-CMD(1)`, `caravan-toml(5)`, and `caravan-env(7)` from `reference.rs`). `caravan generate json` prints the same content as JSON, which `site/build.py` renders as the website's command reference. A command's `-h` is at most 25 lines, checked by a unit test; options marked `hide_short_help` appear only in the long help and man pages. Unit tests verify `reference.rs` matches every `CARAVAN_*` var in code, every `caravan_toml.rs` key, and the variables the README names.
+- **Help and man pages (`help.rs`)**: Clap definitions (with doc-only structs in `help.rs` for custom-parsed commands) are the single source for `-h`, `--help`, `caravan help CMD` (opens `man caravan-CMD` on a terminal when installed), `caravan help env` and `caravan help toml` (`caravan-env(7)` and `caravan-toml(5)`, as man pages when installed, else as text from `RefPage::text`), and `caravan generate man DIR` (generating `caravan(1)`, `caravan-CMD(1)`, `caravan-toml(5)`, and `caravan-env(7)` from `reference.rs`). `caravan generate json` prints the same content as JSON, which `site/build.py` renders as the website's command reference. A command's `-h` is at most 25 lines, checked by a unit test; options marked `hide_short_help` appear only in the long help and man pages. Unit tests verify `reference.rs` matches every `CARAVAN_*` var in code, every `caravan_toml.rs` key, and the variables the README names.
 - **Alias help**: Each alias has one concise help page (`help::front_end_help`), listing what it translates, and no man page. Every help entry point prints it, exit 0.
 
 ## Front ends and intentional differences

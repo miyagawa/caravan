@@ -62,7 +62,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     user(Some("CARAVAN_LOCK_TEST_DEPS"), Some("install.lock-test-deps"), "", "off", "1 (true) makes caravan install and caravan update pin what the dependencies' tests need in cpanfile.snapshot, for caravan test-deps to run their suites with; 0 (false) doesn't, and the next install drops those entries. Set it in caravan.toml, so everyone who installs the project agrees; the variable is for one CI job. --frozen installs skip the test-only modules. The main CLI's project commands only."),
     // building
     user(Some("CARAVAN_DISTROPREFS"), Some("install.distroprefs"), "", "vendor/prefs only", "More directories of CPAN.pm distroprefs, read after the project's vendor/prefs: colon-separated in the environment (such as ~/.cpan/prefs), a list relative to caravan.toml's directory in caravan.toml."),
-    user(Some("CARAVAN_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, comma-separated: all turns them all off, distroprefs stops reading distroprefs, plenv-shim stops Caravan pointing plenv at the project's perl. Set but empty clears caravan.toml's list. docs/DESIGN.md lists the other names."),
+    user(Some("CARAVAN_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, to find out whether one of them breaks a build: comma-separated in the environment, a list in caravan.toml. all turns them all off. If the variable is set but empty, it clears caravan.toml's list. If a name isn't one of the names below, Caravan warns and ignores it."),
     user(Some("CARAVAN_SHOW_LOGS"), Some("install.show-logs"), "--show-logs, --no-show-logs", "on when stderr isn't a terminal, and for the main CLI", "1 (true) shows the end of a failed build's log, 0 (false) hides it. caravan cpanm shows it only when this is 1, and otherwise says where build.log is, as cpanm does."),
     user(Some("CARAVAN_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "", "300", "Seconds a configure step may go without output before Caravan stops it; 0 means no limit."),
     user(Some("CARAVAN_BUILD_TIMEOUT"), Some("install.build-timeout"), "", "3600", "Seconds a build step may go without output before Caravan stops it; 0 means no limit."),
@@ -109,6 +109,39 @@ pub(crate) const SETTINGS: &[Setting] = &[
     internal("CARAVAN_UNPACK_BENCH", "Test hook: a directory of archives for the unpack benchmark."),
 ];
 
+/// The names CARAVAN_DISABLE (install.disable) takes besides `all`, and what Caravan does
+/// unless the name turns it off: caravan-env(7) and caravan-toml(5) list them, Settings warns
+/// about any other name, and a test checks that the code asks only for these
+pub(crate) const DISABLE: &[(&str, &str)] = &[
+    ("static", "If a distribution's META says x_static_install: 1, Caravan builds it without running Makefile.PL or Build.PL."),
+    ("make-j", "Caravan passes -jN to make, from the build slots that are free."),
+    ("split-deps", "Caravan starts a build while its runtime-only dependencies are still installing."),
+    ("config-first", "Caravan schedules first the dependencies that Makefile.PL or Build.PL needs to run."),
+    ("discover-first", "Caravan runs configure steps before builds."),
+    ("xs-first", "Caravan builds C and XS distributions before pure-Perl ones."),
+    ("chain-first", "Within a priority level, Caravan runs first the step with the longest estimated chain of dependents waiting on it."),
+    ("static-early", "If a distribution's META says dynamic_config: 0, Caravan starts its dependencies as soon as it unpacks it."),
+    ("lookahead", "While builds run, Caravan fetches and unpacks, on 8 threads, the distributions that META files list as requirements."),
+    ("cc-probe", "Caravan caches whether a C compiler works, for each perl and compiler."),
+    ("mm-shell", "Caravan has MakeMaker make directories with mkdir -p instead of perl. If you turn it off, mm-dirs and mm-noop are off too. Unix only, as are mm-dirs and mm-noop."),
+    ("mm-dirs", "If a Makefile's rules for the blib directories are exactly MakeMaker's, Caravan makes the directories and their .exists files before make."),
+    ("mm-noop", "If a Makefile uses $(NOOP) only as a recipe line of its own, Caravan passes NOOP= to make."),
+    ("quiet-cc", "Caravan hides clang's repeated warnings about perl's own headers."),
+    ("par-unpack", "Caravan writes an archive's files in parallel when it unpacks it."),
+    ("par-rollout", "Caravan copies builds into the install directory in parallel."),
+    ("distroprefs", "Caravan applies CPAN.pm distroprefs from vendor/prefs and CARAVAN_DISTROPREFS."),
+    ("plenv-shim", "If perl on PATH is a plenv shim, caravan exec and caravan run put the bin directory of the perl plenv would pick ahead of it."),
+];
+
+/// The setting's list of names, for its page: indented "name  description" lines, which the
+/// man pages and the website show as a two-column list
+fn names_list(s: &Setting) -> Option<String> {
+    (s.env == Some("CARAVAN_DISABLE")).then(|| {
+        let w = DISABLE.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+        DISABLE.iter().map(|(n, d)| format!("  {n:w$}  {d}\n")).collect()
+    })
+}
+
 /// The settings a man page shows
 fn shown() -> impl Iterator<Item = &'static Setting> {
     SETTINGS.iter().filter(|s| s.kind == Kind::User)
@@ -138,12 +171,71 @@ impl RefPage {
         for (head, body) in &self.entries {
             r.control("TP", []);
             r.text([bold(head.as_str())]);
-            r.text([roman(body.as_str())]);
+            // the body's first paragraph, then any "  name  description" lines as a list
+            let mut lines = body.lines();
+            r.text([roman(lines.next().unwrap_or(""))]);
+            let list: Vec<(&str, &str)> = lines.filter_map(|l| l.strip_prefix("  ")).filter_map(|l| l.split_once(' ')).map(|(n, d)| (n, d.trim_start())).collect();
+            if !list.is_empty() {
+                r.control("RS", []);
+                for (n, d) in list {
+                    r.control("TP", ["16"]);
+                    r.text([bold(n)]);
+                    r.text([roman(d)]);
+                }
+                r.control("RE", []);
+            }
         }
         r.control("SH", ["SEE ALSO"]);
         r.text([roman(self.see_also)]);
         crate::help::copyright_sections(&mut r);
         crate::help::title_line(self.title, self.section) + &r.to_roff()
+    }
+}
+
+/// `text` in lines of at most `width` columns, the first after `first` and the rest after
+/// `rest` (a word longer than the line gets one of its own)
+fn wrap(text: &str, first: &str, rest: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut line = first.to_string();
+    let mut empty = true;
+    for word in text.split_whitespace() {
+        if !empty && line.chars().count() + 1 + word.chars().count() > width {
+            out.push_str(line.trim_end());
+            out.push('\n');
+            line = rest.to_string();
+            empty = true;
+        }
+        if !empty {
+            line.push(' ');
+        }
+        line.push_str(word);
+        empty = false;
+    }
+    out.push_str(line.trim_end());
+    out.push('\n');
+    out
+}
+
+impl RefPage {
+    /// The page as plain text, for `caravan help env` and `caravan help toml` where man
+    /// can't show it
+    pub(crate) fn text(&self) -> String {
+        let mut t = format!("{}\n\n{}\n\n{}:\n", self.name, self.intro, if self.section == "5" { "Keys" } else { "Variables" });
+        for (head, body) in &self.entries {
+            t.push_str(&format!("\n  {head}\n"));
+            let mut lines = body.lines();
+            t.push_str(&wrap(lines.next().unwrap_or(""), "      ", "      ", 80));
+            let list: Vec<(&str, &str)> = lines.filter_map(|l| l.strip_prefix("  ")).filter_map(|l| l.split_once(' ')).map(|(n, d)| (n, d.trim_start())).collect();
+            if !list.is_empty() {
+                let w = list.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+                t.push('\n');
+                for (n, d) in list {
+                    t.push_str(&wrap(d, &format!("        {n:w$} "), &" ".repeat(9 + w), 80));
+                }
+            }
+        }
+        t.push_str(&format!("\nSee also: {}\n", self.see_also));
+        t
     }
 }
 
@@ -166,6 +258,10 @@ pub(crate) fn env_doc() -> RefPage {
             }
             if !s.flags.is_empty() {
                 body.push_str(&format!(" Overridden by {}.", s.flags));
+            }
+            if let Some(l) = names_list(s) {
+                body.push_str("\n\n");
+                body.push_str(&l);
             }
             Some((env.to_string(), body))
         })
@@ -209,6 +305,10 @@ pub(crate) fn toml_doc() -> RefPage {
             }
             if !s.flags.is_empty() {
                 body.push_str(&format!(" Command line: {}.", s.flags));
+            }
+            if let Some(l) = names_list(s) {
+                body.push_str("\n\n");
+                body.push_str(&l);
             }
             Some((key.to_string(), body))
         })
@@ -289,6 +389,67 @@ mod tests {
             outside.extend(re.captures_iter(code).map(|c| c[1].to_string()));
         }
         (vars, outside)
+    }
+
+    /// The names the code asks `Settings::disabled` about (`disabled("make-j")`, and
+    /// `off("mm-dirs")` in the MakeMaker shortcuts), outside the tests
+    fn code_disable_names() -> BTreeSet<String> {
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = vec![];
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let re = regex::Regex::new(r#"\b(?:disabled|off)\("([^"]*)"\)"#).unwrap();
+        let mut names = BTreeSet::new();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            names.extend(re.captures_iter(code).map(|c| c[1].to_string()));
+        }
+        names
+    }
+
+    #[test]
+    fn the_text_pages_fit_80_columns_and_list_the_disable_names() {
+        for page in [env_doc(), toml_doc()] {
+            let text = page.text();
+            let entries = text.split_once("\n\n").unwrap().1.split_once(page.intro).unwrap().1;
+            assert!(entries.lines().all(|l| l.chars().count() <= 80 || !l.trim().contains(' ')), "{entries}");
+            for (n, _) in DISABLE {
+                assert!(text.lines().any(|l| l.trim_start().starts_with(&format!("{n} "))), "{n} in {}", page.name);
+            }
+        }
+        assert_eq!(wrap("a bb ccc", "> ", "  ", 6), "> a bb\n  ccc\n");
+    }
+
+    #[test]
+    fn disable_names_match_the_code() {
+        let table: BTreeSet<String> = DISABLE.iter().map(|(n, _)| n.to_string()).collect();
+        assert_eq!(table.len(), DISABLE.len(), "a name twice in reference::DISABLE");
+        let code = code_disable_names();
+        let missing: Vec<_> = code.difference(&table).collect();
+        assert!(missing.is_empty(), "asked for by the code but not in reference::DISABLE: {missing:?}");
+        let unread: Vec<_> = table.difference(&code).collect();
+        assert!(unread.is_empty(), "in reference::DISABLE but nothing asks for it: {unread:?}");
+    }
+
+    #[test]
+    fn the_pages_list_the_disable_names() {
+        for page in [env_doc(), toml_doc()] {
+            let (_, body) = page.entries.iter().find(|(k, _)| k == "CARAVAN_DISABLE" || k == "install.disable").unwrap();
+            for (n, d) in DISABLE {
+                assert!(body.lines().any(|l| l.starts_with(&format!("  {n} ")) && l.ends_with(d)), "{n} in {}", page.name);
+            }
+        }
+        let roff = env_page();
+        assert!(roff.contains(".RS\n.TP 16\n\\fBstatic\\fR"), "{roff}");
     }
 
     #[test]
