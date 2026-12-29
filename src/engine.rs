@@ -1543,8 +1543,12 @@ impl Engine {
 
     fn passes_signature(&self, dir: &Path, dist: &Dist) -> bool {
         let Ok(a) = crate::store::Artifact::load(dir) else { return false };
-        if a.pathname().is_empty() || self.integrity.get().is_some_and(|l| l.contains_key(&crate::dist::expand_pause_path(a.pathname()))) {
+        if a.pathname().is_empty() {
             return true;
+        }
+        // the lock decides, now: the project's check comes after a build may have loaded this one
+        if let Some(want) = self.integrity.get().and_then(|l| l.get(&crate::dist::expand_pause_path(a.pathname()))) {
+            return a.sha256().is_none_or(|got| got == want);
         }
         let hash = a.sha256().map(String::from).or_else(|| dist.uris.iter().filter_map(|u| self.cache_entry(dist, u)).find(|f| f.is_file()).and_then(|f| archive_sha256(&f)));
         // no hash known, so none to record

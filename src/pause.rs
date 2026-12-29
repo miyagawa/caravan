@@ -110,7 +110,10 @@ pub fn check_build(http: &Http, cache_dir: &Path, a: &crate::store::Artifact, sh
     if !known && !only_public {
         return None;
     }
-    match check(http, cache_dir, a.pathname(), sha256) {
+    // a private index in place of public CPAN: no public host is asked about a build
+    let asks = crate::sources::current().allows(crate::sources::Service::ReleaseData);
+    let r = if asks { check(http, cache_dir, a.pathname(), sha256) } else { check_now(http, cache_dir, &crate::dist::expand_pause_path(a.pathname()), sha256, true) };
+    match r {
         Err(e) if !known && e.kind == Kind::Unknown => None,
         r => Some(r),
     }

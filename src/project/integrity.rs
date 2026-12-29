@@ -93,10 +93,11 @@ impl App {
     }
 
     /// Whether everything the project installs comes from public CPAN: no private index, `mirror`
-    /// or `url` elsewhere
+    /// or `url` elsewhere. A cpanfile that can't be read names none, so `caravan audit` without
+    /// one fails a wrong hash.
     pub(super) fn only_public(&self) -> bool {
         let public = |u: &Option<String>| u.as_deref().is_none_or(crate::indexes::public_cpan);
-        !self.index_set().is_some_and(|s| s.has_private()) && self.cpanfile().is_ok_and(|cf| cf.options.values().all(|o| public(&o.mirror) && public(&o.url)))
+        !self.index_set().is_some_and(|s| s.has_private()) && self.cpanfile().ok().is_none_or(|cf| cf.options.values().all(|o| public(&o.mirror) && public(&o.url)))
     }
 
     /// `caravan audit`: the hashes in cpanfile.snapshot.sha256, against PAUSE's signed CHECKSUMS.

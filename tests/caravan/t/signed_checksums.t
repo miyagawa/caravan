@@ -138,7 +138,9 @@ subtest 'the first host is behind' => sub {
     unlike $app->stderr, qr/PAUSE/, "the second one lists it";
 };
 
-subtest 'a build made before' => sub {
+# the lock has PAUSE's hash for it, or nothing yet
+for my $locked (0, 1) { subtest 'a build made before' . ($locked ? ', its archive locked' : '') => sub {
+    $ran->remove;
     my $web = web();
     forge_archive($web);
     my $app = app($web);
@@ -165,13 +167,13 @@ subtest 'a build made before' => sub {
     # a dist that needs it: not on its PERL5LIB, but built again from a checked download
     $web->release('Caravan-Test-Needs', '1.0', checksums => '2010-01-01', requires => { 'Caravan::Test::Other' => 1 },
         files => { 'Makefile.PL' => qq{open my \$f, ">>", "$ran"; print \$f eval { require Evil } ? "evil\\n" : "clean\\n"; close \$f;\nuse ExtUtils::MakeMaker; WriteMakefile(NAME => "Caravan::Test::Needs", VERSION => "1.0", CONFIGURE_REQUIRES => { "Caravan::Test::Other" => 1 }, PREREQ_PM => { "Caravan::Test::Other" => 1 });\n} });
-    $p->spew_raw($good);
     $app->write_cpanfile("mirror '" . $web->mirror . "';\nrequires 'Caravan::Test::Needs';\n");
+    my $sha = Digest::SHA::sha256_hex($good);
+    $app->write_file('cpanfile.snapshot.sha256', "$sha  C/CA/CARAVANTEST/Caravan-Test-Other-1.0.tar.gz\n") if $locked;
     $app->run_ok("install");
     is $ran->slurp, "clean\n", "the forged build wasn't there for Makefile.PL";
-    my $sha = Digest::SHA::sha256_hex($good);
     like $app->dir->child("cpanfile.snapshot.sha256")->slurp, qr/^$sha  \S+Other-1\.0\.tar\.gz$/m, "PAUSE's archive's hash";
-};
+} }
 
 subtest 'caravan audit' => sub {
     my $web = web(checksums => undef);
