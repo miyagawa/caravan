@@ -1199,9 +1199,6 @@ impl App {
                 engine.check_cached_builds();
             }
             engine.set_integrity(read_integrity(&self.integrity_path())?);
-            if self.records_hashes() {
-                engine.check_signatures(self.only_public());
-            }
         }
         Ok(Builder { engine, tmp, counted: 0 })
     }
@@ -1978,7 +1975,6 @@ impl App {
             // before anything is written (MySetup, snapshot, local/)
             let arts: Vec<&Artifact> = graph.artifacts().map(|(a, _)| a).collect();
             self.locked_hashes(&arts)?;
-            self.check_signatures(&arts)?;
         }
         Ok(graph)
     }

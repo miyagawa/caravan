@@ -854,8 +854,7 @@ suites. With lock-test-deps = true in caravan.toml, the snapshot also pins what
 those tests need (--frozen doesn't build it).
 
 Commit cpanfile, cpanfile.snapshot and cpanfile.snapshot.sha256 (the archives'
-checksums), and .perl-version if you pin a perl. Before Caravan first records a
-public CPAN archive's checksum, it checks it against PAUSE's signed CHECKSUMS.
+checksums), and .perl-version if you pin a perl.
 
 --frozen installs exactly the snapshot's versions, for CI and deploys. It never
 resolves or writes the snapshot. It fails if there's no snapshot, or if the
@@ -1007,10 +1006,7 @@ don't change the exit status.";
 pub(crate) const AUDIT_LONG: &str = "Check cpanfile.snapshot for known security issues.
 
 Caravan checks the CPAN Security Group's advisories, downloading them again when
-they've changed. It exits with status 1 if any issues remain. It also checks
-cpanfile.snapshot.sha256 against PAUSE's signed CHECKSUMS: it lists archives
-PAUSE no longer signs for (deleted from CPAN), and a wrong checksum is an issue
-too. --fix and CARAVAN_NO_SIGNATURES=1 leave that check out. --fix ignores
+they've changed. It exits with status 1 if any issues remain. --fix ignores
 --json and --offline; the index and cooldown options apply to --fix.
 
 caravan update and caravan list --outdated check advisories too, and caravan

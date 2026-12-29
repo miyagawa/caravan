@@ -4,13 +4,6 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 ## Unreleased
 
-- `caravan install` now checks archives from public CPAN against PAUSE's signed `CHECKSUMS` files, so a forged archive can't slip in, even if `www.cpan.org` itself is compromised. The check runs the first time an archive's checksum is recorded in `cpanfile.snapshot.sha256`.
-  - If an archive doesn't match, the install stops before running any of its code.
-  - If a release was deleted from CPAN, PAUSE no longer lists it. Caravan compares it with MetaCPAN's checksum instead, and warns.
-  - With `--cached`, Caravan makes no requests, so it may record a checksum without checking it.
-  - To turn the check off, set `CARAVAN_NO_SIGNATURES=1`.
-- `caravan audit` checks the checksums you've already recorded in the same way, and exits 1 if one is wrong. `--json` lists the results under `archives`.
-- Caravan checks a build it made earlier before other builds can load it. If its archive has the wrong checksum, the build isn't used.
 - Installing a distribution that uses Module::Install's `auto_install` no longer runs CPAN.pm during the build. Before, CPAN.pm could install the distribution's dependencies a second time, into the perl's own library instead of the `-L` directory, and that made the install much slower (#1).
 
 ## 1.0.1 - 2026-12-28

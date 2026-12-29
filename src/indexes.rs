@@ -135,11 +135,6 @@ impl IndexSet {
         self.list.iter().chain(&self.default).chain(self.pins.values()).find(|i| i.url == url)
     }
 
-    /// An index that isn't public CPAN is asked, or a module is pinned to one
-    pub fn has_private(&self) -> bool {
-        self.replaces_cpan() || self.searched().chain(self.pins.values()).any(|i| !public_cpan(&i.url))
-    }
-
     /// How a message names the index at `url`
     pub fn shown(&self, url: &str) -> String {
         match self.find(url) {

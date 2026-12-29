@@ -11,15 +11,9 @@ package Caravan::Test::Web;
 #   $web->release('Caravan-Test-Ceiling', '2.0', perl => '5.999');
 #   local $ENV{CARAVAN_TEST_WEB} = $web->dir;
 #   ... mirror $web->mirror ...
-#
-# Caravan::Test::Web->new(signed => 1) signs the author's CHECKSUMS as PAUSE does, with a key of its
-# own (needs openssl(1): Caravan::Test::Web->can_sign). caravan checks this CPAN's archives against
-# it with CARAVAN_TEST_PAUSE_KEY=$web->pause_key.
 use strict;
 use warnings;
 use Archive::Tar;
-use Digest::SHA ();
-use MIME::Base64 ();
 use IO::Compress::Gzip qw(gzip $GzipError);
 use JSON::PP ();
 use Path::Tiny ();
@@ -27,44 +21,8 @@ use Path::Tiny ();
 my $AUTHOR = 'CARAVANTEST';
 
 sub new {
-    my($class, %opt) = @_;
-    my $self = bless { dir => Path::Tiny->tempdir, releases => [], signed => $opt{signed} }, $class;
-    $self->new_key if $opt{signed};
-    $self;
-}
-
-sub can_sign { my $v = `openssl version 2>&1`; $? == 0 && $v =~ /SSL/ }
-
-# A new key, which signs the CHECKSUMS written from now on; pause_key names the latest
-sub new_key {
-    my $self = shift;
-    $self->{key} = Path::Tiny->tempfile;
-    system("openssl genrsa -out $self->{key} 2048 2>/dev/null") == 0 or die "openssl genrsa failed";
-    my($n) = `openssl rsa -in $self->{key} -noout -modulus 2>/dev/null` =~ /Modulus=([0-9A-F]+)/ or die "openssl rsa failed";
-    $self->{modulus} = $n;
-}
-
-sub _fingerprint { uc Digest::SHA::sha1_hex($_[0]{modulus}) }
-sub pause_key { join " ", $_[0]->_fingerprint, $_[0]{modulus} }
-
-# $text clear-signed as PAUSE does (RFC 4880): a v4 RSA/SHA-512 signature made at $time
-sub clear_sign {
-    my($self, $text, $time) = @_;
-    my $hashed = pack("C C C H40", 22, 33, 4, $self->_fingerprint) . pack("C C N", 5, 2, $time);
-    my $head = pack("C C C C n", 4, 1, 1, 10, length $hashed) . $hashed;
-    (my $canon = $text) =~ s/\n\z//;
-    $canon =~ s/[ \t]*\n/\r\n/g;
-    my($in, $out) = (Path::Tiny->tempfile, Path::Tiny->tempfile);
-    $in->spew_raw($canon . $head . pack("C C N", 4, 0xff, length $head));
-    system("openssl", "dgst", "-sha512", "-sign", "$self->{key}", "-out", "$out", "$in") == 0 or die "openssl dgst failed";
-    my $sig = $out->slurp_raw;
-    # its length in bits, without the leading zeros
-    $sig =~ s/\A\0+//;
-    my $bits = 8 * length($sig) - 8 + length sprintf "%b", ord $sig;
-    my $body = $head . pack("n", 0) . substr(Digest::SHA::sha512($in->slurp_raw), 0, 2) . pack("n", $bits) . $sig;
-    my $armor = MIME::Base64::encode(pack("C n", 0x89, length $body) . $body);
-    "0&&<<''; # this PGP-signed message is also valid perl\n-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
-        . "$text-----BEGIN PGP SIGNATURE-----\n\n$armor-----END PGP SIGNATURE-----\n";
+    my $class = shift;
+    bless { dir => Path::Tiny->tempdir, releases => [] }, $class;
 }
 
 sub dir { "$_[0]{dir}" }
@@ -81,8 +39,7 @@ sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 # pod => 1 gives the module POD, so a build with man pages makes one; static => 1 opts in to
 # static install (x_static_install); hosts => [...] the CPAN hosts whose authors/id has the
 # archive (default cpan.metacpan.org, the mirror; www.cpan.org and backpan.perl.org are the
-# others of CPAN's archive chain); date => ISO 8601 its upload date on MetaCPAN, and
-# metacpan_sha256 => HEX its hash there (default: the archive's)
+# others of CPAN's archive chain)
 sub release {
     my($self, $name, $version, %opt) = @_;
     (my $pkg = $name) =~ s/-/::/g;
@@ -110,29 +67,25 @@ sub release {
     }
     %files = (%files, %{ $opt{files} || {} });
     $tar->add_data("$name-$version/$_", $files{$_}) for sort keys %files;
-    my $archive;
     for my $host (@{ $opt{hosts} || ['cpan.metacpan.org'] }) {
         my $file = $self->{dir}->child("$host/authors/id/$path");
         $file->parent->mkpath;
-        $archive ? $archive->copy($file) : $tar->write("$file", COMPRESS_GZIP) || die $tar->error;
-        $archive ||= $file;
+        $tar->write("$file", COMPRESS_GZIP) or die $tar->error;
     }
-    my $sha256 = Digest::SHA->new(256)->addfile("$archive", "b")->hexdigest;
 
     # MetaCPAN's release API: its date and what it depends on
     unless ($opt{undated}) {
         my @deps = map +{ module => $_, phase => 'runtime', relationship => 'requires', version => $requires->{$_} }, sort keys %$requires;
         my $api = $self->{dir}->child("fastapi.metacpan.org/v1/release/$AUTHOR/$name-$version");
         $api->parent->mkpath;
-        $api->spew(JSON::PP->new->encode({ release => { name => "$name-$version", author => $AUTHOR, date => $opt{date} || '2010-01-01T00:00:00', dependency => \@deps,
-            archive => "$name-$version.tar.gz", checksum_sha256 => $opt{metacpan_sha256} || $sha256 } }));
+        $api->spew(JSON::PP->new->encode({ release => { name => "$name-$version", author => $AUTHOR, date => '2010-01-01T00:00:00', dependency => \@deps } }));
     }
 
     push @{$self->{releases}}, [ $pkg, $version, $path ], map [ $_, $more{$_}, $path ], sort keys %more;
     $self->_index;
     if ($opt{checksums}) {
-        $self->{checksums}{"$name-$version.tar.gz"} = { mtime => $opt{checksums}, sha256 => $sha256 };
-        $self->write_checksums;
+        $self->{checksums}{"$name-$version.tar.gz"} = $opt{checksums};
+        $self->_checksums;
     }
     $path;
 }
@@ -151,18 +104,13 @@ sub dev_release {
     $f->spew(JSON::PP->new->encode({ hits => { hits => $self->{dev}, total => scalar @{$self->{dev}} } }));
 }
 
-sub checksums_file { $_[0]{dir}->child("www.cpan.org/authors/id/C/CA/$AUTHOR/CHECKSUMS") }
-
-# the author's CHECKSUMS on www.cpan.org, clear-signed as PAUSE writes it; time => EPOCH when
-# it's signed, dir => A/AU/AUTHOR whose directory it says it's for
-sub write_checksums {
-    my($self, %opt) = @_;
-    my $c = $self->{checksums} || {};
-    my $dir = $opt{dir} || "C/CA/$AUTHOR";
-    my $body = join "", map "  '$_' => {\n    'cpan_path' => '$dir',\n    'mtime' => '$c->{$_}{mtime}',\n    'sha256' => '$c->{$_}{sha256}',\n    'size' => 100\n  },\n", sort keys %$c;
-    my $f = $self->checksums_file;
+# the author's CHECKSUMS on www.cpan.org, clear-signed as PAUSE writes it
+sub _checksums {
+    my $self = shift;
+    my $c = $self->{checksums};
+    my $body = join "", map "  '$_' => {\n    'cpan_path' => 'C/CA/$AUTHOR',\n    'mtime' => '$c->{$_}',\n    'size' => 100\n  },\n", sort keys %$c;
+    my $f = $self->{dir}->child("www.cpan.org/authors/id/C/CA/$AUTHOR/CHECKSUMS");
     $f->parent->mkpath;
-    return $f->spew($self->clear_sign("# CHECKSUMS file written by a test\n\$cksum = {\n$body};\n__END__\n", $opt{time} || 1767225600)) if $self->{signed};
     $f->spew("0&&<<''; # this PGP-signed message is also valid perl\n-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
         . "# CHECKSUMS file written by a test\n\$cksum = {\n$body};\n__END__\n-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----\n");
 }

@@ -461,18 +461,8 @@ pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str, public: bool)
     fetch_release(http, cache_dir, pathname).or_else(|| public.then(|| checksums_date(http, cache_dir, pathname)).flatten())
 }
 
-/// What a CHECKSUMS file says of one of its files
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Listed {
-    /// the last second of its `mtime` day (UTC)
-    pub date: Option<u64>,
-    pub sha256: Option<String>,
-    /// its directory, A/AU/AUTHOR (`cpan_path`)
-    pub dir: Option<String>,
-}
-
-/// A CHECKSUMS file, by file name
-type Dates = std::collections::HashMap<String, Listed>;
+/// A CHECKSUMS file's upload dates, by file name
+type Dates = std::collections::HashMap<String, u64>;
 /// a directory's CHECKSUMS, read once: None when it couldn't be
 type DirCell = std::sync::Arc<OnceLock<Option<Dates>>>;
 /// Each author directory's CHECKSUMS asked for this run (A/AU/AUTHOR, or a subdirectory of
@@ -497,7 +487,7 @@ fn checksums_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> 
     }
     let cell = CHECKSUMS.lock().unwrap().get_or_insert_with(Default::default).entry(dir.to_string()).or_default().clone();
     let dates = cell.get_or_init(|| fetch_checksums(http, dir)).as_ref()?;
-    let Some(t) = dates.get(file).and_then(|l| l.date) else {
+    let Some(&t) = dates.get(file) else {
         // PAUSE lists an upload the moment it's made, so one missing from the file isn't new
         // (deleted from CPAN, still on BackPAN): no date to cache, but not held back
         crate::trace::mark(|| format!("{pathname}: not in {dir}/CHECKSUMS, so not a new upload"));
@@ -531,10 +521,10 @@ fn fetch_checksums(http: &Http, dir: &str) -> Option<Dates> {
     }
 }
 
-/// A CHECKSUMS file's entries: file name -> its upload date, sha256 and directory.
+/// A CHECKSUMS file's upload dates: file name -> the last second of its `mtime` day (UTC).
 /// The file is a Perl hash literal (`$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' =>
-/// '2019-05-06', ... }, ... };`), usually inside a PGP clear-signature, which is skipped
-/// (`pause::verify` checks it, and gives this the signed text alone): it's read here, never run. None for anything unreadable: then nothing is known.
+/// '2019-05-06', ... }, ... };`), usually inside a PGP clear-signature, which is skipped:
+/// it's read here, never run. None for anything unreadable: then nothing is known.
 pub(crate) fn parse_checksums(text: &str) -> Option<Dates> {
     let mut dates = Dates::new();
     let start = text.find("$cksum")?;
@@ -545,9 +535,9 @@ pub(crate) fn parse_checksums(text: &str) -> Option<Dates> {
     let Some(Lit::Hash(files)) = p.value(0) else { return None };
     for (file, v) in files {
         let Lit::Hash(fields) = v else { continue };
-        let field = |name: &str| fields.iter().rev().find(|(k, _)| k == name).and_then(|(_, v)| if let Lit::Str(s) = v { Some(s.as_str()) } else { None });
-        let listed = Listed { date: field("mtime").and_then(end_of_day), sha256: field("sha256").map(String::from), dir: field("cpan_path").map(String::from) };
-        dates.insert(file, listed);
+        if let Some(t) = fields.iter().find(|(k, _)| k == "mtime").and_then(|(_, v)| if let Lit::Str(d) = v { end_of_day(d) } else { None }) {
+            dates.insert(file, t);
+        }
     }
     Some(dates)
 }
@@ -848,12 +838,12 @@ iQIzBAEBCgAdFiEERYTXieaC+fU7OS8YN9B5QSzJAy4FAmstsJEACgkQN9B5QSzJ
 -----END PGP SIGNATURE-----
 "#;
         let d = parse_checksums(text).unwrap();
-        assert_eq!(d.get("Plack-1.0051.tar.gz").and_then(|l| l.date), end_of_day("2024-01-05"));
-        assert_eq!(d.get("It's-0.01.tar.gz").and_then(|l| l.date), end_of_day("2001-02-03"));
-        assert_eq!((d.len(), d.values().filter(|l| l.date.is_some()).count()), (5, 3), "{d:?}");
+        assert_eq!(d.get("Plack-1.0051.tar.gz"), end_of_day("2024-01-05").as_ref());
+        assert_eq!(d.get("It's-0.01.tar.gz"), end_of_day("2001-02-03").as_ref());
+        assert_eq!(d.len(), 3, "{d:?}");
         // unsigned, on one line
         let d = parse_checksums("$cksum = {'Foo-1.0.tar.gz'=>{'mtime'=>'2019-05-06'}};").unwrap();
-        assert_eq!(d.get("Foo-1.0.tar.gz").and_then(|l| l.date), end_of_day("2019-05-06"));
+        assert_eq!(d.get("Foo-1.0.tar.gz"), end_of_day("2019-05-06").as_ref());
         // not a hash literal: code, cut short, nothing
         for bad in ["$cksum = do { system 'x' };", "$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' => '2019-05-06'", "", "<html>404</html>"] {
             assert!(parse_checksums(bad).is_none(), "{bad}");

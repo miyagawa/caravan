@@ -112,9 +112,6 @@ No test installs into the perl running the tests or into your perl library paths
   perl 5.999) build a stand-in with `Caravan::Test::Web`. With `CARAVAN_TEST_WEB=DIR`, Caravan reads
   MetaCPAN, cpanmetadb and cpan.metacpan.org from `DIR/<host>/<path>` (`src/cooldown.rs`;
   cpanmetadb's package and history lookups in `src/index.rs` too).
-  The stand-in isn't signed, so archives from it aren't checked against PAUSE's signature. If a
-  test sets `CARAVAN_TEST_PAUSE_KEY` (`$web->pause_key`, with `Caravan::Test::Web->new(signed => 1)`),
-  they are, against that key alone. `signed_checksums.t` does, and is skipped without `openssl`.
 - Carmel tests work in temp dirs. The Carmel repo, Caravan's cache and cpanm's home go in
   `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
 

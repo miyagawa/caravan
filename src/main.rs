@@ -34,8 +34,6 @@ mod meta;
 mod module_name;
 mod netrc;
 mod options;
-mod pause;
-mod pause_keys;
 mod perl;
 mod perls;
 mod platform;
