@@ -123,6 +123,31 @@ fn plenv_root() -> PathBuf {
     std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join(".plenv"))
 }
 
+/// The perl a version pin names, without downloading: an installed perl (`find_installed`), a
+/// plenv perl by its own name, or the perl on PATH when its version is exactly the pin
+pub fn find_pinned(spec: &str) -> Option<PathBuf> {
+    find_installed(spec).map(|f| f.perl).or_else(|| plenv_named(spec)).or_else(|| path_perl_exact(spec))
+}
+
+/// The perl on PATH (a plenv shim resolved) when its version is exactly `spec`, a full
+/// release version (5.42.3): the perl a CI setup or a Docker image provides for a project
+/// pinned to that version. Never for a short version (5.42) or a release candidate.
+fn path_perl_exact(spec: &str) -> Option<PathBuf> {
+    let want = parse_version(spec).filter(|v| v.len() == 3 && !is_prerelease(spec))?;
+    let found = crate::perl::which("perl")?;
+    let perl = match crate::perl::resolve_plenv_shim(&found) {
+        Some(p) => p,
+        // a shim plenv can't resolve fails for this pin
+        None if crate::perl::is_plenv_shim(&found) => return None,
+        None => found,
+    };
+    let version = crate::perl::Perl::detect_cached(&perl).ok()?.version;
+    (parse_version(&crate::perl::dotted(&version))? == want).then(|| {
+        crate::trace::mark(|| format!("perl {spec} is the one on PATH ({})", perl.display()));
+        perl
+    })
+}
+
 /// A plenv perl by a name that isn't a version (plenv names a build anything: "myperl")
 fn plenv_named(name: &str) -> Option<PathBuf> {
     if name.is_empty() || name.starts_with('.') || name.contains('/') {
@@ -221,6 +246,9 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
         if let Some(p) = plenv_named(spec) {
             return Ok(Some(p));
         }
+        if let Some(p) = path_perl_exact(spec) {
+            return Ok(Some(p));
+        }
         if parse_version(spec).is_none() {
             // a command on PATH (`--perl perl5.36.0`)
             return perl_at(spec).map(Some);
@@ -237,7 +265,58 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
         bail!("perl {spec} isn't installed, and {}: run `caravan perl install {spec}` first", crate::sources::current().why());
     }
     eprintln!("perl {spec} isn't installed; installing it");
-    Ok(Some(install(spec, false)?.perl))
+    match install(spec, false) {
+        Ok(f) => Ok(Some(f.perl)),
+        Err(e) => match e.downcast::<NoRelease>() {
+            Ok(none) => Err(anyhow!("{none}{}", other_perls_hint(&none))),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+/// What to do when relocatable-perl has no build of a pinned version: pin the nearest
+/// build, or use the perl on PATH
+fn other_perls_hint(none: &NoRelease) -> String {
+    let mut hints = vec![];
+    if let Some(n) = &none.nearest {
+        hints.push(format!("pin the nearest build with `caravan perl pin {}`", n.iter().take(3).map(u64::to_string).collect::<Vec<_>>().join(".")));
+    }
+    if let Some(p) = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))
+        && let Ok(perl) = crate::perl::Perl::detect_cached(&p)
+    {
+        hints.push(format!("set CARAVAN_PERL=system to use the perl on PATH ({}, {})", crate::perl::dotted(&perl.version), p.display()));
+    }
+    if hints.is_empty() { String::new() } else { format!("\n  To fix: {}", hints.join(", or ")) }
+}
+
+/// relocatable-perl has no build of the version asked for; `nearest`: its newest build of
+/// the same minor version, else of the newest older minor version, else the oldest newer one
+#[derive(Debug)]
+pub struct NoRelease {
+    spec: String,
+    nearest: Option<Vec<u64>>,
+    nearest_tag: Option<String>,
+}
+
+impl std::fmt::Display for NoRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no relocatable-perl release for {} on this platform", self.spec)?;
+        if let Some(t) = &self.nearest_tag {
+            write!(f, " (the nearest is {t})")?;
+        }
+        write!(f, ": `caravan perl list --available` lists them")
+    }
+}
+
+impl std::error::Error for NoRelease {}
+
+/// The release nearest `want` among `rels` (newest first), for NoRelease
+fn nearest_release<'a>(rels: &'a [Release], want: &[u64]) -> Option<&'a Release> {
+    let minor = &want[..2];
+    let stable = || rels.iter().filter(|r| !is_prerelease(&r.tag) && !is_dev(&r.version));
+    stable().find(|r| matches(&r.version, minor))
+        .or_else(|| stable().find(|r| r.version[..2] < *minor))
+        .or_else(|| stable().rfind(|r| r.version[..2] > *minor))
 }
 
 /// Check the pin in effect ($CARAVAN_PERL or .perl-version) names a perl that's there, without
@@ -246,7 +325,7 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
 /// plenv lacks). A version that isn't installed is an error saying how to install it.
 pub fn check_pin(ctx: Option<&Ctx>) -> Result<()> {
     let Some((v, file)) = pinned(ctx) else { return Ok(()) };
-    if v == "system" || v == "latest" || !v.contains('/') && (find_installed(&v).is_some() || plenv_named(&v).is_some()) {
+    if v == "system" || v == "latest" || !v.contains('/') && find_pinned(&v).is_some() {
         return Ok(());
     }
     let named = match &file {
@@ -337,7 +416,7 @@ pub fn check_chosen(ctx: Option<&Ctx>, perl: &Path, version: &str, chooser: &Cho
 /// the cpanfile's `requires 'perl'` rules out fails here, not after downloading it
 pub fn check_chosen_spec(ctx: Option<&Ctx>, spec: &str, chooser: &Chooser) -> Result<()> {
     let Some(v) = parse_version(spec).filter(|v| v.len() >= 3) else { return Ok(()) };
-    if spec.contains('/') || find_installed(spec).is_some() || plenv_named(spec).is_some() {
+    if spec.contains('/') || find_pinned(spec).is_some() {
         return Ok(());
     }
     let Some(perl) = evaluating_perl() else { return Ok(()) };
@@ -360,7 +439,7 @@ pub fn check_pin_requirement(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) 
             None => return Ok(()),
         },
         p if p.contains('/') => PathBuf::from(p),
-        _ => match find_installed(&v).map(|f| f.perl).or_else(|| plenv_named(&v)) {
+        _ => match find_pinned(&v) {
             Some(p) => p,
             None => return Ok(()),
         },
@@ -389,7 +468,8 @@ pub fn pinned_bin_given(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) -> Op
     let perl = match pinned(ctx) {
         Some((v, _)) if v == "system" => return None,
         Some((v, _)) if v.contains('/') => PathBuf::from(&v),
-        Some((v, _)) => find_installed(&v)?.perl,
+        // a plenv perl by its own name runs through plenv's shim, which sets PLENV_VERSION
+        Some((v, _)) => find_installed(&v).map(|f| f.perl).or_else(|| path_perl_exact(&v))?,
         // no pin: the perl a cpanfile `requires 'perl'` selects, if it isn't the PATH one
         None => {
             let current = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))?;
@@ -606,9 +686,8 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         Some(w) => rels.iter().find(|r| matches(&r.version, w)),
     }
     .ok_or_else(|| {
-        // a front end's automatic download doesn't point at a main CLI command
-        let hint = ": `caravan perl list --available` lists them";
-        anyhow!("no relocatable-perl release for {spec} on this platform{hint}")
+        let nearest = want.as_deref().and_then(|w| nearest_release(&rels, w));
+        NoRelease { spec: spec.to_string(), nearest: nearest.map(|r| r.version.clone()), nearest_tag: nearest.map(|r| r.tag.clone()) }
     })?;
     let dest = perls_dir().join(&rel.tag);
     let found = |dest: &Path| Found { name: rel.tag.clone(), version: rel.version.clone(), perl: dest.join("bin/perl"), source: "caravan" };
@@ -793,7 +872,7 @@ pub fn main(args: &[String]) -> Result<()> {
             let current = pin.as_ref().and_then(|(v, _)| match v.as_str() {
                 "system" => system.clone(),
                 v if v.contains('/') => Some(PathBuf::from(v)),
-                v => find_installed(v).map(|f| f.perl),
+                v => find_pinned(v),
             });
             for f in installed() {
                 let mark = if current.as_ref() == Some(&f.perl) { "*" } else { " " };
@@ -923,6 +1002,17 @@ mod tests {
         for ok in ["5.036", "v5.36.0", "5.36.0", "== 5.034001", ">= 5.010"] {
             assert_eq!(decimal_hint(ok), None, "{ok}");
         }
+    }
+
+    #[test]
+    fn nearest_release_for_a_missing_build() {
+        let rel = |tag: &str| Release { tag: tag.into(), version: parse_version(tag).unwrap(), url: String::new(), sha256: None };
+        let rels = [rel("5.44.0.0"), rel("5.42.2.0"), rel("5.42.1.0"), rel("5.41.9.0"), rel("5.38.4.0")];
+        let near = |want: &str| nearest_release(&rels, &parse_version(want).unwrap()).map(|r| r.tag.clone());
+        assert_eq!(near("5.42.3").as_deref(), Some("5.42.2.0"), "the newest of the same minor version");
+        assert_eq!(near("5.40.1").as_deref(), Some("5.38.4.0"), "else the newest older one, not a dev perl");
+        assert_eq!(near("5.36.0").as_deref(), Some("5.38.4.0"), "else the oldest newer one");
+        assert_eq!(near("5.46.0").as_deref(), Some("5.44.0.0"));
     }
 
     #[test]

@@ -4,6 +4,9 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 ## Unreleased
 
+- When `.perl-version` (or `CARAVAN_PERL`) matches the version of the perl on `PATH` exactly, such as `5.42.3`, Caravan uses that perl, even when Caravan, plenv and perlbrew don't have the matching version. Before, it tried to download one, which failed when relocatable-perl had no build of that version (as with actions-setup-perl's perls in CI and Docker images' perls).
+- When relocatable-perl has no build of a pinned version, the error names the nearest build and suggests `caravan perl pin` with it or `CARAVAN_PERL=system`.
+
 ## 1.0.0 - 2026-12-28
 
 The first release. Caravan is a CPAN installer and Perl project manager written in Rust, in one binary that needs no CPAN modules to run. It replaces cpanm, cpm, Carton and Carmel.

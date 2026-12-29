@@ -161,7 +161,7 @@ subtest "caravan perl find and install say what to run next" => sub {
     $list->spew(JSON::PP::encode_json([{ tag_name => "5.98.0.0", prerelease => JSON::PP::false, draft => JSON::PP::false, assets => \@assets }]));
     $app->run("perl", "install", "5.96");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform: `caravan perl list --available` lists them/, "a version with no release points at the list" or diag $app->stderr;
+    like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform \(the nearest is 5\.98\.0\.0\): `caravan perl list --available` lists them/, "a version with no release points at the list" or diag $app->stderr;
     # caravan install's download of a perl it's given names the version too
     $app->write_cpanfile("mirror 'http://127.0.0.1:9/';\nrequires 'Try::Tiny';\n");
     $app->cmd("env", "CARAVAN_PERL=5.96", $caravan, "install");

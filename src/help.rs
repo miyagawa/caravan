@@ -1132,7 +1132,9 @@ With no command, caravan perl lists the perls. Downloads are ready-to-use perls
 (relocatable-perl) for macOS and Linux on x86_64 and arm64.
 
 With no version, install and find use CARAVAN_PERL, then the nearest
-.perl-version. Project installs, caravan cpm, caravan carmel and caravan carton
+.perl-version. A version pin takes Caravan's, plenv's or perlbrew's perl of that
+version, else the perl on PATH when its version is exactly the pin's (5.42.3,
+not 5.42), as a CI setup or a Docker image provides. Project installs, caravan cpm, caravan carmel and caravan carton
 use the same perl, and download a missing one; it must meet the cpanfile's
 requires 'perl'. caravan exec and caravan run don't download: a pinned perl that
 isn't installed is an error. caravan cpanm uses the perl on PATH unless --perl
