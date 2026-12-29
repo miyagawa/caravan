@@ -32,7 +32,7 @@
     <div class="wrap">
       <div>
         <h1>Getting started</h1>
-        <p class="lead">Install Caravan, create a small Plack app and share it with your team. Already have a cpanfile? After installation, go straight to <a href="#existing">your existing project</a>.</p>
+        <p class="lead">Install Caravan, create a small Plack app and share it with your team. Already have a cpanfile? After installation, go straight to <a href="#existing">your existing project</a>. Just need to run a script? See <a href="#script">Run a script</a>.</p>
       </div>
     </div>
   </div>
@@ -41,6 +41,7 @@
     <nav aria-label="On this page">
       <p class="label">On this page</p>
       <a href="#install">Install Caravan</a>
+      <a href="#script">Run a script</a>
       <a href="#existing">Existing project</a>
       <a href="#project">First project</a>
       <a href="#run">Run the app</a>
@@ -62,6 +63,18 @@
           <h3>Before installing modules</h3>
           <p>You’ll need perl and <code>make</code>, plus a C compiler for XS modules. Caravan can download a prebuilt perl on x86_64 and arm64 for both macOS and Linux.</p>
         </aside>
+      </section>
+
+      <section id="script">
+        <h2>Run a script</h2>
+        <p>Have a Perl script that stops with <code>Can't locate Text/Table/Tiny.pm in @INC</code>? Name the missing module with <code>--with</code>, and Caravan installs it for that script and runs it. Repeat <code>--with</code> for more modules.</p>
+        <div class="block"><div class="scroll"><pre><code>caravan run --with Text::Table::Tiny report.pl</code></pre></div></div>
+        <p>You need no cpanfile, no <code>sudo</code> and no local::lib setup, and the system perl’s library stays as it is. The modules go into an environment under <code>~/.caravan</code>, and running the same command again installs nothing.</p>
+        <p>To keep the list with the script, so it runs with a plain <a href="/commands/run"><code>caravan run report.pl</code></a>, put it in a <code>=for cpanfile</code> block at the top. The list ends at a blank line or at <code>=cut</code>:</p>
+        <div class="block"><div class="scroll"><pre><code>=for cpanfile
+Text::Table::Tiny
+=cut</code></pre></div></div>
+        <p>One-liners work too: <code>caravan run --with JSON::MaybeXS -MJSON::MaybeXS -e 'print encode_json([1, 2])'</code>.</p>
       </section>
 
       <section id="existing">

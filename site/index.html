@@ -75,6 +75,7 @@
           <svg class="prompt" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 7 7-7 7m10 0h8"/></svg>
           <div class="choices" role="group" aria-label="Walkthrough step">
           <button aria-controls="install" aria-pressed="true">Install Caravan</button>
+          <button aria-controls="script" aria-pressed="false">Script</button>
           <button aria-controls="existing" aria-pressed="false">Existing project</button>
           <button aria-controls="new" aria-pressed="false">New project</button>
           <button aria-controls="run" aria-pressed="false">Run</button>
@@ -90,6 +91,22 @@
             <h2>One command on macOS or Linux</h2>
             <p>The script downloads a prebuilt Caravan, checks its checksum and puts it in <code>~/.local/bin</code>. You can also use Homebrew, <code>brew install miyagawa/tap/caravan</code>, or Cargo, <code>cargo install caravan-perl</code>.</p>
             <a class="more" href="/start#install">Installation guide <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          </div>
+        </div>
+        <div class="step" id="script" data-panel>
+          <div class="scroll"><pre><code><span>perl report.pl</span>
+<samp>Can't locate Text/Table/Tiny.pm in @INC ...</samp><span>caravan run --with Text::Table::Tiny report.pl</span>
+<samp>Installed 5 dists in 457ms (built 5)
++------+---------+
+| name | version |
++------+---------+
+| perl | 5.34.1  |
++------+---------+</samp></code></pre></div>
+          <div>
+            <h2>Just a script?</h2>
+            <p>Have a Perl script that stops with <code>Can't locate … in @INC</code>? Name the module with <code>--with</code>. Caravan installs it for that script and runs it: no cpanfile, no <code>sudo</code>, and the system perl’s library stays as it is.</p>
+            <p>Running the same command again installs nothing. To keep the list with the script, put it in the script itself.</p>
+            <a class="more" href="/start#script">Run a script <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           </div>
         </div>
         <div class="step" id="existing" data-panel>

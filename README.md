@@ -12,7 +12,7 @@ Caravan builds distributions in parallel, shares builds across projects, and dow
 - [16 times faster](#speed) than `cpanm -L`, and about 5 times faster than `cpm`, installing Dist::Zilla from scratch.
 - [Manages projects](#projects) with `cpanfile` and `cpanfile.snapshot`, in the formats Carton and Carmel use, plus SHA-256 checksums for every archive.
 - Builds each release once and reuses the build in every project on the same perl.
-- [Runs scripts](#scripts) that list their own modules in POD.
+- [Runs any Perl script](#scripts) with the CPAN modules it needs, with no project and no setup: `caravan run --with Text::Table::Tiny report.pl`. A script can also list its modules itself.
 - [Installs CPAN commands](#tools) such as `ack` and `perltidy`, each in an environment of its own.
 - [Downloads and pins](#perl-versions) perl versions.
 - Checks dependencies against the CPAN Security Group's advisories, and can hold back fresh releases for a [cooldown](#release-cooldown).
@@ -105,7 +105,29 @@ See [Everyday tasks](#everyday-tasks) for every project command.
 
 ### Scripts
 
-A script can list the modules it needs in a `=for cpanfile` POD block. Caravan installs them into an environment of the script's own:
+Have a Perl script that stops with `Can't locate Text/Table/Tiny.pm in @INC`? Name the module with `--with`, and Caravan installs it for that script and runs it:
+
+```console
+$ perl report.pl
+Can't locate Text/Table/Tiny.pm in @INC (you may need to install the Text::Table::Tiny module) ...
+
+$ caravan run --with Text::Table::Tiny report.pl
+Installed 5 dists in 457ms (built 5)
+ + Ref-Util 0.204
+ + Ref-Util-XS 0.117
+ + String-TtyLength 0.03
+ + Text-Table-Tiny 1.03
+ + Unicode-EastAsianWidth 12.0
++------+---------+
+| name | version |
++------+---------+
+| perl | 5.34.1  |
++------+---------+
+```
+
+You need no cpanfile, no `sudo` and no local::lib setup, and the system perl's library stays as it is. The modules go into an environment under `~/.caravan`, and running the same command again installs nothing and uses the same versions. Repeat `--with` for more modules. One-liners work too: `caravan run --with JSON::MaybeXS -MJSON::MaybeXS -e 'print encode_json([1, 2])'`.
+
+To keep the list with the script, so it runs without `--with`, put it in a `=for cpanfile` POD block:
 
 ```console
 $ cat hello.pl
@@ -299,7 +321,7 @@ caravan exec -- prove -lr t
 ```
 
 - **`run`**: Runs a `.pl`/`.t` file, a file with a Perl `#!` line, perl switches (`-e`, `-M`), or any command. In a project, it installs first when `cpanfile`, `cpanfile.snapshot`, or the perl has changed. Pass `--frozen` to refuse snapshot changes. Put Caravan options before the script name. See `man caravan-run`.
-  - **Ad-hoc modules:** `--with MODULE` (repeatable) adds modules for this run only, without touching `cpanfile` or the project's pins. It takes what `caravan add` takes: a name, `Foo@1.0`, a range, `Foo/Bar.pm`, or a module from a source (`Foo@./dir`, `Foo@dist:AUTHOR/Foo-1.0.tar.gz`, `Foo@git+https://…#ref`). A relative path is from the current directory.
+  - **Ad-hoc modules:** `--with MODULE` (repeatable) adds modules for this run only, without touching `cpanfile` or the project's pins. Outside a project, that's all a script needs: `caravan run --with Text::Table::Tiny report.pl` installs the module and runs the script, and the same command again installs nothing. It takes what `caravan add` takes: a name, `Foo@1.0`, a range, `Foo/Bar.pm`, or a module from a source (`Foo@./dir`, `Foo@dist:AUTHOR/Foo-1.0.tar.gz`, `Foo@git+https://…#ref`). A relative path is from the current directory.
   - **Standalone scripts:** Add a `=for cpanfile` (or `=begin cpanfile` … `=end cpanfile`) POD block or pass `--script` to give a script its own isolated environment in `~/.caravan/scripts/`, even inside a project. Run `caravan run --refresh script.pl` to check for newer versions.
 
 ```perl
@@ -790,6 +812,10 @@ The perl still has to meet the cpanfile's `requires 'perl'`. For a complete CI w
 #### How does Caravan relate to cpanm, Carton, Carmel, and cpm?
 
 Caravan does their jobs in one binary. Its aliases (`caravan cpanm`, `caravan cpm`, `caravan carton`, `caravan carmel`) run their common commands as Caravan's, to make moving over easy. See [Aliases](#aliases-for-cpanm-cpm-carton-and-carmel).
+
+#### How do I run a Perl script that needs CPAN modules?
+
+Name the modules with `--with`: `caravan run --with Text::Table::Tiny report.pl`. You don't need a project, `sudo` or local::lib, and Caravan doesn't touch the system perl's library: the modules go into an environment under `~/.caravan`, and the same command again installs nothing. To keep the list with the script, so it runs without `--with`, put it in a `=for cpanfile` block. See [Run scripts and commands](#run-scripts-and-commands-run-exec).
 
 #### Can my team keep using Carton, Carmel or cpm?
 
