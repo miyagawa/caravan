@@ -301,6 +301,7 @@ caravan list --outdated --dev       # Also show TRIAL releases newer than the st
 caravan update Plack                # Update Plack within cpanfile limits
 caravan update Plack@1.0051         # Take exactly that release
 caravan update                      # Update all dependencies
+caravan update --prune              # Update all, and drop the pins only other OSes recorded
 caravan diff                        # Compare cpanfile.snapshot against HEAD (with changelogs)
 caravan diff v1.0                   # Compare against a Git tag or commit
 caravan diff old.snapshot new.snapshot
@@ -377,7 +378,7 @@ caravan test-deps --frozen           # CI, with lock-test-deps: only what the sn
   - Those modules stay off `@INC` for `caravan exec` and `caravan run`, and out of `local/`.
   - `caravan test-deps` runs the suites with the pinned set. It installs first when the project is out of date, as `caravan run` does.
   - `caravan install --frozen` skips the test-only modules, so deploys don't build them. `caravan test-deps --frozen` builds them, and fails if a test requirement isn't pinned.
-  - A pin only another OS's tests need is kept by `caravan install`; a full `caravan update` drops it, and that OS's next install adds it again.
+  - If only another OS's tests need a pin, `caravan install` and `caravan update` keep it. `caravan update --prune` drops it, and that OS's next install adds it again.
   - Turn the setting off, and the next `caravan install` drops the test-only pins.
 
 ### Package for offline installs (`package`)
@@ -483,7 +484,7 @@ Then Caravan builds only the modules that changed and copies the rest into `loca
 
 Add `local/` and `.caravan/` to `.dockerignore`. If you commit `.perl-version`, Caravan uses the image's perl when the versions match exactly; otherwise add `ENV CARAVAN_PERL=system` (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). `--frozen` fails if `cpanfile.snapshot` is missing or cannot satisfy `cpanfile`. `--local` copies the runtime dependencies into `local/` (add `--with-test` or `--with-develop` if needed). When the modules change, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost; files you add in `local/bin`, `local/man`, or next to them are kept. If the swap fails, Caravan puts the old copy back.
 
-One `cpanfile.snapshot` works across macOS and Linux. If your `cpanfile` has OS-specific conditions (`if ($^O eq 'linux')`), run `caravan install` on Linux too and commit the added pins; later updates on macOS keep them. Run it on Linux again when new Linux-only requirements appear. To run plain `perl` against Caravan's build cache without `local/`, use `perl -I.caravan -MCaravan::Setup app.pl` with the perl the project installed with. See `man caravan-install`.
+One `cpanfile.snapshot` works across macOS and Linux. If your `cpanfile` has OS-specific conditions (`if ($^O eq 'linux')`), run `caravan install` on Linux too and commit the added pins; later updates on macOS keep them. Run it on Linux again when new Linux-only requirements appear. The same goes for a module that a dependency requires only on some systems, such as Mozilla::CA, which IO::Socket::SSL requires on macOS: once a Mac has pinned it, installs and updates on Linux keep the pin, even when IO::Socket::SSL moves to a new release. Caravan can't tell such a pin from one that nothing needs any more. To drop the stale ones, run `caravan update --prune`, then `caravan install` on each other OS, and commit the snapshot. To run plain `perl` against Caravan's build cache without `local/`, use `perl -I.caravan -MCaravan::Setup app.pl` with the perl the project installed with. See `man caravan-install`.
 
 ### GitHub Actions
 

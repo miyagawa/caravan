@@ -1,7 +1,7 @@
 # caravan: with lock-test-deps, the test-only pins another OS needs survive an install here.
 # A dist's test requirements can depend on the OS, and no entry records a test edge, so
 # this machine doesn't reach them. They're the old snapshot's entries that nothing reaches
-# from the cpanfile: kept, with what they require, until a full `caravan update`, or until the
+# from the cpanfile: kept, with what they require, until `caravan update --prune`, or until the
 # setting is turned off. Here the other OS's pins are hand-made entries. The releases are a
 # stand-in CPAN (Caravan::Test::Web).
 use strict;
@@ -56,9 +56,12 @@ subtest "another OS's test-only pins stay" => sub {
     is_deeply $pins->($app), [qw(Caravan-TP-App-1.0 Caravan-TP-Dep-1.0 Caravan-TP-LinuxDep-1.0 Caravan-TP-LinuxTest-1.0 Caravan-TP-TestOnly-1.0)], "caravan remove drops the removed module's dist, and keeps them" or diag $app->stderr;
     like $app->stderr, qr/^ - Caravan-TP-Other /m;
 
-    # a full update lets them go: the other OS pins its own again on its next install
+    # a full update keeps them; --prune lets them go, and the other OS pins its own again on
+    # its next install
     $app->run_ok("update");
-    is_deeply $pins->($app), \@here, "a full update drops them" or diag $app->stderr;
+    is_deeply $pins->($app), [qw(Caravan-TP-App-1.0 Caravan-TP-Dep-1.0 Caravan-TP-LinuxDep-1.0 Caravan-TP-LinuxTest-1.0 Caravan-TP-TestOnly-1.0)], "a full update keeps them" or diag $app->stderr;
+    $app->run_ok("update", "--prune");
+    is_deeply $pins->($app), \@here, "update --prune drops them" or diag $app->stderr;
     like $app->stderr, qr/^ - Caravan-TP-LinuxTest /m;
 };
 

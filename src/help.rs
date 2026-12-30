@@ -170,6 +170,9 @@ struct UpdateHelp {
     cpanfile: CpanfileOpt,
     #[command(flatten)]
     output: OutputOpts,
+    /// Update everything and drop the pins only other machines recorded (takes no modules)
+    #[arg(long)]
+    prune: bool,
     /// Modules to update (all of them if none)
     #[arg(value_name = "MODULE")]
     modules: Vec<String>,
@@ -977,6 +980,13 @@ name the module to take the CPAN release. Foo@VERSION takes that exact version, 
 developer (TRIAL) release too. A Git source takes its branch's new commit. To
 change a requirement, use caravan add 'Foo>=2'.
 
+cpanfile.snapshot keeps the pins that another OS needs, such as a module that a
+dependency requires only on macOS, though this machine doesn't install them.
+Caravan can't tell those from pins that nothing needs any more, so a stale pin
+stays. caravan update --prune updates everything and drops the pins that only
+other machines recorded. Then run caravan install on each other OS and commit
+cpanfile.snapshot.
+
 caravan update also checks the new versions for security advisories (see caravan
 audit).";
 
@@ -984,6 +994,7 @@ pub(crate) const UPDATE_EXAMPLES: &str = "Examples:
   caravan update               Update all dependencies
   caravan update Plack         Update Plack and the dependencies that need to change
   caravan update Plack@1.0051  Take exactly Plack 1.0051
+  caravan update --prune       Update all, and drop the pins only other OSes recorded
   caravan diff                 Review the changes since the last commit";
 
 pub(crate) const DIFF_LONG: &str = "Compare cpanfile.snapshot with the last Git commit, or two snapshots, and read what changed.
