@@ -55,7 +55,7 @@ If the versions differ, such as an image with 5.42.2 for a 5.42.3 pin, set `CARA
 
 ## A CPAN module's repository
 
-People who install your module from CPAN never use your snapshot: their installer reads the requirements from the distribution's `META.json`. So you don't have to commit `cpanfile.snapshot`. For when to commit it, see the [FAQ](https://caravan.cpanmin.us/faq#should-i-commit-cpanfilesnapshot-in-my-cpan-modules-repository).
+If your repo is for a CPAN module, you don't have to commit `cpanfile.snapshot`. People who install your module from CPAN never use it: their installer reads the requirements from the distribution's `META.json`. For when to commit it, see the [FAQ](https://caravan.cpanmin.us/faq#should-i-commit-cpanfilesnapshot-in-my-cpan-modules-repository).
 
 If you don't commit it, run plain `caravan install`, not `caravan install --frozen`, which fails without a snapshot. Caravan then installs the newest releases the `cpanfile` allows, so CI finds out when a new release of a dependency breaks your module. Key the cache on the `cpanfile`:
 
