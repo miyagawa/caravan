@@ -4,11 +4,14 @@ The website at https://caravan.cpanmin.us: plain HTML, CSS and JS. The Site work
 
 ## Pages
 
-- `index.html` (`/`) and `start.html` (`/start`) are written by hand.
+- `index.html` (`/`) is written by hand.
 - `build.py` generates the rest from `_layout.html`:
   - `/commands/`: the command reference, from `caravan generate json`. That's the man pages' content: each command's help, the aliases' help, and `caravan-env(7)` and `caravan-toml(5)`. When a command is added, give it a group in `build.py`'s `GROUPS`, or the build fails.
-  - `/guides`, `/compatibility` and `/faq`: the README's "Everyday tasks" and "Advanced topics", its aliases section and its FAQ. Links between README sections are pointed at the page that holds them.
-  - `/dev/`: the same pages for the master branch. The pages at the root follow the latest release: its README, and its `caravan generate json` (releases before 1.0.2 don't have it, so the root takes master's reference until then).
+  - `/start` and `/faq`: the README's "Installation" and "Getting started" sections, and its FAQ. The README is their only source: edit it, not the pages. Links between README sections are pointed at the page that holds them, and links to `https://caravan.cpanmin.us/...` become the site's own paths.
+  - `/guides` and `/compatibility`: pages that send old links on to `/commands/` and to the aliases on `/start`.
+  - `/dev/`: the same pages for the master branch. The pages at the root follow the latest release: its README, and its `caravan generate json`. If the release's README has no "Getting started" section, the root takes master's README.
+
+Details that don't fit the README's short sections, such as each option or setting, go into the command's help in `src/help.rs` or into `src/reference.rs`, so they show in `caravan help`, the man pages and `/commands/` alike.
 
   `build.py --check DIR` fails on any internal link or anchor that doesn't resolve.
 

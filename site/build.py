@@ -3,7 +3,7 @@
     python3 site/build.py --reference REF.json --readme README.md --out _site [--base /dev]
 
 REF.json is `caravan generate json`'s output: the command reference, from the same
-source as the man pages. README.md gives the guides, compatibility and FAQ pages.
+source as the man pages. README.md gives the getting started and FAQ pages.
 With --base, the pages go under that path (the docs for the master branch, in
 /dev). --check DIR checks every internal link and anchor in DIR's pages.
 
@@ -36,12 +36,18 @@ GROUPS = [
 
 # The README's sections that become pages: (page, title, lead, the H2 sections)
 README_PAGES = [
-    ("guides", "Guides", "Everyday tasks and advanced setups, each with the commands to run.", ["Everyday tasks", "Advanced topics"]),
-    ("compatibility", "Compatibility", "Use Caravan in place of cpanm, cpm, Carton and Carmel, and switch an existing project.", ["Aliases for cpanm, cpm, Carton, and Carmel"]),
+    ("start", "Getting started", "Install Caravan, run a script, start a project, share it with your team and deploy it.", ["Installation", "Getting started"]),
     ("faq", "FAQ", "Short answers to common questions about Caravan.", ["FAQ"]),
 ]
 
-NAV = [("/start", "Getting started"), ("/guides", "Guides"), ("/commands/", "Commands"), ("/compatibility", "Compatibility"), ("/faq", "FAQ")]
+# Pages that moved: the old address sends the reader to the new one
+MOVED = [("guides", "/commands/"), ("compatibility", "/start#aliases-for-cpanm-cpm-carton-and-carmel")]
+
+# README links to the site by its full address, which works on GitHub; on the site
+# they become the pages' own paths, under --base
+SITE_URL = "https://caravan.cpanmin.us"
+
+NAV = [("/start", "Getting started"), ("/commands/", "Commands"), ("/faq", "FAQ")]
 
 
 def esc(s):
@@ -187,7 +193,7 @@ def text_html(text, linker, options=()):
 def layout(title, description, current, lead, body, toc, base, heading=None):
     tpl = (SITE / "_layout.html").read_text()
     nav = "\n".join(
-        f'      <a href="{"" if href == "/start" else base}{href}"{" aria-current=\"page\"" if href == current else ""}>{label}</a>' for href, label in NAV
+        f'      <a href="{base}{href}"{" aria-current=\"page\"" if href == current else ""}>{label}</a>' for href, label in NAV
     )
     toc_html = ""
     if toc:
@@ -398,6 +404,8 @@ def readme_pages(readme, linker, base):
                 if page and url[1:] in whole:
                     return f'href="{base}/{page}"'
                 return f'href="{base}/{page}{url}"' if page else f'href="{REPO}{url}"'
+            if url.startswith(SITE_URL + "/"):
+                return f'href="{base}{url[len(SITE_URL):]}"'
             if re.match(r"[a-z]+:", url) or url.startswith("/"):
                 return m.group(0)
             return f'href="{REPO}/blob/master/{url}"'
@@ -432,6 +440,15 @@ def readme_pages(readme, linker, base):
                 sections.append(f'      <section id="{a}">\n        <h2>{head_html}</h2>\n{render(rest, linker, fix_links)}\n      </section>')
         out[page] = layout(f"{title} — Caravan", lead, f"/{page}", f'<p class="lead">{esc(lead)}</p>', "\n\n".join(sections), toc, base)
     return out
+
+
+def moved_page(to):
+    """A page that sends the reader on to the page that took its place"""
+    return (
+        f'<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <title>Moved — Caravan</title>\n'
+        f'  <meta name="robots" content="noindex">\n  <link rel="canonical" href="{esc(to)}">\n  <meta http-equiv="refresh" content="0; url={esc(to)}">\n</head>\n'
+        f'<body>\n<p>This page has moved to <a href="{esc(to)}">{esc(to)}</a>.</p>\n</body>\n</html>\n'
+    )
 
 
 def render(md, linker, fix_links):
@@ -502,13 +519,14 @@ def main():
     linker.current = None
     for page, text in readme_pages(args.readme, linker, args.base).items():
         write(out, f"{page}.html", text)
+    for page, to in MOVED:
+        write(out, f"{page}.html", moved_page(args.base + to))
     if args.base:
         rows = "\n".join(
             f'<tr><th><a href="{args.base}{href}">{label}</a></th><td>{about}</td></tr>'
             for href, label, about in [
-                ("/guides", "Guides", "Everyday tasks and advanced setups"),
+                ("/start", "Getting started", "Install Caravan, run a script, start and deploy a project"),
                 ("/commands/", "Commands", "Every command, with its options and examples"),
-                ("/compatibility", "Compatibility", "cpanm, cpm, Carton and Carmel"),
                 ("/faq", "FAQ", "Common questions"),
             ]
         )

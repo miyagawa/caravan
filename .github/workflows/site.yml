@@ -49,6 +49,11 @@ jobs:
             cp "$RUNNER_TEMP/dev.json" "$RUNNER_TEMP/release.json"
           fi
           git show "$tag:README.md" > "$RUNNER_TEMP/README.md"
+          # releases before the README's "Getting started" section take master's README
+          if ! grep -qx '## Getting started' "$RUNNER_TEMP/README.md"; then
+            echo "::warning::$tag's README has no Getting started section: the pages at / use master's"
+            cp README.md "$RUNNER_TEMP/README.md"
+          fi
       - name: Assemble the site
         run: |
           mkdir _site
