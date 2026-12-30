@@ -251,6 +251,9 @@ struct RunHelp {
     /// With --auto, write the guess into the script's =for cpanfile list, without running it
     #[arg(long)]
     write: bool,
+    /// With --auto, print the guess without installing, running or writing anything
+    #[arg(long)]
+    dry_run: bool,
     /// Run with FILE (and FILE.snapshot) instead of the project's cpanfile
     #[arg(long, value_name = "FILE")]
     cpanfile: Option<String>,
@@ -1320,7 +1323,8 @@ project, and --with adds to it. Caravan saves its snapshot under
 no list starts with just the core modules.
 
 With --auto, Caravan makes a best guess from the script's use lines and installs
-the modules they name. Only a use at the start of a line counts: an indented one
+the modules they name, along with the modules -M and -m name on the command line
+(caravan run --auto -MText::Table::Tiny -e '...'). Only a use at the start of a line counts: an indented one
 is usually optional, inside a block or an eval. Caravan leaves out modules that
 perl has, modules in the script's lib directory or its use lib paths, and
 modules the POD list names. When Caravan makes the environment, it lists what it
@@ -1329,7 +1333,8 @@ adds one the script doesn't need, list the modules in =for cpanfile or add them
 with --with. With --write, Caravan writes the guess into the script's
 =for cpanfile list and doesn't run the script, so you can check the list first.
 Then the script runs without --auto. Running --write again adds only modules
-that the list doesn't name yet.
+that the list doesn't name yet. With --dry-run, Caravan prints the guess and
+stops: it doesn't install anything, run the script or write to it.
 
 --with takes what caravan add takes: a module (Foo, Foo@1.0, 'Foo>=1.0,<2',
 Foo/Bar.pm), or a module from a source (Foo@./dir, Foo@./Foo-1.0.tar.gz,
@@ -1346,6 +1351,7 @@ pub(crate) const RUN_EXAMPLES: &str = "Examples:
   caravan run -MPlack -e 'print \"Plack $Plack::VERSION\\n\"'
   caravan run --with Try::Tiny script.pl
   caravan run --auto script.pl                Guess the modules from script.pl's use lines
+  caravan run --auto --dry-run script.pl      Print the guess only
   caravan run --with Foo@../Foo -e 'use Foo'  A module from a local checkout
   #!/usr/bin/env -S caravan run --script      A script's first line";
 

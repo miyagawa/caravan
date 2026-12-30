@@ -21,6 +21,8 @@ pub struct RunArgs {
     pub auto: bool,
     /// `--write` (with `--auto`): what the scan found goes into the script's `=for cpanfile` block
     pub write: bool,
+    /// `--dry-run` (with `--auto`): print the guess, and don't install, run or write anything
+    pub dry_run: bool,
     /// `--frozen`: a project's run installs only what cpanfile.snapshot pins, and fails
     /// rather than write it
     pub frozen: bool,
@@ -44,6 +46,7 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
             "--script" => r.script = true,
             "--auto" => r.auto = true,
             "--write" => r.write = true,
+            "--dry-run" => r.dry_run = true,
             "--frozen" => r.frozen = true,
             "--test" | "--no-test" => return Err(crate::no_install_tests("run")),
             "-q" | "--quiet" => r.quiet = true,
@@ -244,7 +247,8 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
     if let Some(b) = &block {
         // its relative urls and mirrors are next to the script, not in the environment's
         // directory; made absolute, they name the environment too
-        let dir = r.rest.first().and_then(|t| std::fs::canonicalize(t).ok()).and_then(|p| p.parent().map(Path::to_path_buf));
+        let target = if r.auto { crate::scan::command_line(&r.rest).script } else { r.rest.first().cloned() };
+        let dir = target.and_then(|t| std::fs::canonicalize(t).ok()).and_then(|p| p.parent().map(Path::to_path_buf));
         match dir {
             Some(d) => cpanfile.push_str(&crate::cpanfile_edit::absolute_paths(b, &d)),
             None => cpanfile.push_str(b),
@@ -351,21 +355,28 @@ pub struct AutoFound {
 }
 
 impl AutoFound {
-    fn print(&self) {
+    pub fn print(&self) {
         if self.added.is_empty() {
-            eprintln!("caravan run --auto: {} uses no modules beyond perl's own and its block's", self.script);
+            eprintln!("caravan run --auto: found no modules to install for {}", self.script);
         } else {
             eprintln!("caravan run --auto: {} uses {}", self.script, self.added.join(", "));
         }
     }
 }
 
-/// `--auto` for `target`: scan its `use` lines, then add what its block doesn't name
+/// `--auto`: scan the script's `use` lines and the `-M` modules on the command line, then add
+/// what the block and `--with` don't name
 pub fn auto(r: &RunArgs, block: Option<String>) -> Result<(Option<String>, AutoFound), String> {
-    let target = auto_target(r)?;
+    let c = crate::scan::command_line(&r.rest);
+    let script = c.script.clone().filter(|t| Path::new(t).is_file());
+    if script.is_none() && c.modules.is_empty() {
+        return Err("caravan run --auto needs a script file, or modules on the command line (-MFoo)".into());
+    }
     let perl = crate::scan::perl().ok_or("caravan run --auto: no perl on PATH to check core modules with")?;
-    let added = crate::scan::added(crate::scan::scan(Path::new(target), &perl)?, block.as_deref(), &with_names(r));
-    Ok((block, AutoFound { script: target.clone(), added }))
+    let found = crate::scan::scan(script.as_deref().map(Path::new), c.modules, &c.inc, &perl)?;
+    let added = crate::scan::added(found, block.as_deref(), &with_names(r));
+    let label = script.unwrap_or_else(|| "the command line".into());
+    Ok((block, AutoFound { script: label, added }))
 }
 
 /// The modules `--with` names: the scan leaves them to `--with`'s version or source
@@ -374,7 +385,7 @@ fn with_names(r: &RunArgs) -> Vec<String> {
 }
 
 fn auto_target(r: &RunArgs) -> Result<&String, String> {
-    r.rest.first().filter(|t| Path::new(t).is_file()).ok_or_else(|| "caravan run --auto needs a script file".to_string())
+    r.rest.first().filter(|t| Path::new(t).is_file()).ok_or_else(|| "caravan run --auto --write needs a script file".to_string())
 }
 
 /// `--auto --write`: the guess goes into the script's `=for cpanfile` block, and the script
@@ -393,7 +404,7 @@ pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
     }
     let result = (|| -> Result<Vec<String>, String> {
         let perl = crate::scan::perl().ok_or("caravan run --auto: no perl on PATH to check core modules with")?;
-        let added = crate::scan::added(crate::scan::scan(Path::new(target), &perl)?, block, &[]);
+        let added = crate::scan::added(crate::scan::scan(Some(Path::new(target)), vec![], &[], &perl)?, block, &[]);
         if added.is_empty() {
             return Ok(added);
         }
@@ -409,7 +420,7 @@ pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
     })();
     match result {
         Ok(added) if added.is_empty() => {
-            eprintln!("caravan run --auto --write: {target} uses no modules beyond perl's own and its block's; nothing to write");
+            eprintln!("caravan run --auto --write: found no modules to add to {target}; nothing to write");
             ExitCode::SUCCESS
         }
         Ok(added) => {

@@ -1,6 +1,7 @@
 # caravan: `caravan run --auto` guesses the modules a script needs from its use lines at the
 # start of a line, on top of its =for cpanfile block; indented uses, require, POD, core modules
-# and the script's own lib directory are left out. --write puts the guess into the block.
+# and the script's own lib directory are left out. --write puts the guess into the block;
+# --dry-run only prints it.
 use strict;
 use Test::More;
 use Caravan::Test;
@@ -51,12 +52,51 @@ $app->run("run", "--auto", "--with", "Try::Tiny==0.31", "pin.pl");
 is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "0.31\n", "--with's version of a module the script uses";
 
+# -M on the command line: with -e, or before a script (whose block still counts)
+$app->run("run", "--auto", "-MClass::Tiny", "-e", 'print "$Class::Tiny::VERSION\n"');
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr/^\d/, "-M's module, with -e";
+like $app->stderr, qr/the command line uses Class::Tiny$/m;
+$app->write_file("m.pl", "=for cpanfile\nTry::Tiny==0.30\n=cut\nuse Try::Tiny;\nprint \"\$Try::Tiny::VERSION \$Class::Tiny::VERSION\\n\";\n");
+$app->run("run", "--auto", "-MClass::Tiny", "m.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr/^0\.30 \d/, "-M's module and the script's block";
+$app->run("run", "--auto", "-MCwd", "-e", "1");
+is $app->exit_code, 0, "a core -M module installs nothing" or diag $app->stderr;
+
+# with -M before the script, the block's relative sources are still beside the script
+my $dist = $app->dir->child("sub/src/lib/Caravan/Test");
+$dist->mkpath;
+$dist->child("Src.pm")->spew(qq{package Caravan::Test::Src;\nour \$VERSION = "1";\n1;\n});
+$app->write_file("sub/src/Makefile.PL", qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "Caravan::Test::Src", VERSION_FROM => "lib/Caravan/Test/Src.pm");\n});
+$app->write_file("sub/src/META.json", qq({"name":"Caravan-Test-Src","version":"1","meta-spec":{"version":2},"provides":{"Caravan::Test::Src":{"file":"lib/Caravan/Test/Src.pm","version":"1"}}}\n));
+$app->write_file("sub/s.pl", "=for cpanfile\nrequires 'Caravan::Test::Src', url => 'src';\n=cut\nuse Caravan::Test::Src;\nprint \"\$Caravan::Test::Src::VERSION\\n\";\n");
+$app->run("run", "--auto", "-MCwd", "sub/s.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "1\n", "a relative source beside the script, after -MCwd";
+
 # a block wins: the scan adds only what it doesn't name
 $app->write_file("block.pl", "=for cpanfile\nTry::Tiny==0.31\n=cut\nuse Try::Tiny;\nuse Class::Tiny;\nprint \"\$Try::Tiny::VERSION\\n\";\n");
 $app->run("run", "--auto", "block.pl");
 is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "0.31\n", "the block's version of a module it names";
 like $app->stderr, qr/block\.pl uses Class::Tiny$/m, "the scan adds the rest";
+
+# --dry-run: the guess, and nothing installed, run or written
+$app->write_file("d.pl", "use Class::Tiny;\nuse Try::Tiny;\nprint \"ran\\n\";\n");
+$app->run("run", "--auto", "--dry-run", "--with", "Try::Tiny", "d.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "", "--dry-run doesn't run the script";
+like $app->stderr, qr/^caravan run --auto: d\.pl uses Class::Tiny$/m, "the guess, less --with's modules";
+$app->run("run", "--auto", "--with", "Try::Tiny", "d.pl");
+is $app->stdout, "ran\n";
+like $app->stderr, qr/d\.pl uses Class::Tiny$/m, "a real run makes the environment: --dry-run didn't";
+$app->run("run", "--auto", "--write", "--dry-run", "d.pl");
+is $app->exit_code, 0;
+like $app->stderr, qr/d\.pl uses Class::Tiny, Try::Tiny$/m, "--write --dry-run shows what --write would add";
+unlike $app->dir->child("d.pl")->slurp, qr/cpanfile/, "and doesn't write it";
+$app->run("run", "--dry-run", "d.pl");
+is $app->exit_code, 2, "--dry-run needs --auto";
 
 # --write: the guess goes into the block, and the script doesn't run
 $app->write_file("w.pl", "#!/usr/bin/env perl\nuse Try::Tiny;\n$probe\n");

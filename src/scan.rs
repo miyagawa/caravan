@@ -13,10 +13,10 @@ pub struct Used {
     pub version: Option<String>,
 }
 
-/// The `use` lines' modules and the `use lib` paths, as written. A lowercase name counts when it
-/// has `::` (`common::sense`, `namespace::autoclean`); without it, it's a core pragma, or a
-/// word in text that isn't code ("use the --help option"). A module used twice asks for the
-/// higher of its versions.
+/// The `use` lines' modules and the `use lib` paths, as written. A line counts when what follows
+/// the name reads as perl (`;`, a version, an import list), so a line of text in a string ("use
+/// the ssh command") doesn't. Core pragmas (`strict`) come out later, with the other core
+/// modules. A module used twice asks for the higher of its versions.
 pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut used: Vec<Used> = vec![];
@@ -42,7 +42,7 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
         let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect();
         // `use v5.36;` and `use 5.010;` ask for a perl version
         let perl_version = name.starts_with('v') && name[1..].starts_with(|c: char| c.is_ascii_digit());
-        let named = name.starts_with(|c: char| c.is_ascii_uppercase()) || (name.starts_with(|c: char| c.is_ascii_lowercase()) && name.contains("::"));
+        let named = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
         if !named || perl_version || name.ends_with(':') {
             continue;
         }
@@ -51,6 +51,10 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
         let v: String = after.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '_' || *c == 'v').collect();
         let ends = |r: &str| r.is_empty() || r.starts_with([' ', '\t', ';', '(', '\r']);
         let version = Some(v).filter(|v| v.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit()) && ends(&after[v.len()..]));
+        let list = version.as_ref().map_or(after, |v| after[v.len()..].trim_start());
+        if !(rest[name.len()..].is_empty() || rest[name.len()..].starts_with([' ', '\t', ';', '(', '\r'])) || !perl_args(list) {
+            continue;
+        }
         match used.iter_mut().find(|u| u.module == name) {
             Some(u) => {
                 if let Some(v) = version
@@ -63,6 +67,28 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
         }
     }
     (used, libs)
+}
+
+/// Whether the text after `use NAME [VERSION]` reads as perl: nothing (the list goes on the next
+/// line), `;`, a comment, an import list (`qw(...)`, quotes, `(`, a variable), or a bareword
+/// or `-flag` before `=>`, `,` or `;` (`use constant DEBUG => 0`, `use Mojo::Base -strict`).
+/// Two words in a row, as in text, don't.
+fn perl_args(r: &str) -> bool {
+    let r = r.trim_end();
+    if r.is_empty() || r.starts_with([';', '#', '(', '\'', '"', '$', '@', '%', '\\', '{', '[', '+']) {
+        return true;
+    }
+    // `use Mojo::Base -strict;`: a flag is a bareword too
+    let r = r.strip_prefix('-').unwrap_or(r);
+    let word: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect();
+    if word.is_empty() {
+        return false;
+    }
+    let next = r[word.len()..].trim_start();
+    if word == "qw" && next.starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ',' && c != ';' && c != '=') {
+        return true;
+    }
+    next.is_empty() || next.starts_with("=>") || next.starts_with([',', ';'])
 }
 
 /// Whether version `a` is higher than `b`
@@ -122,6 +148,89 @@ fn lib_paths(args: &str) -> Vec<String> {
     v
 }
 
+/// What `caravan run`'s perl arguments say: the script (None with `-e`, `-E` or no file), the
+/// modules `-M` and `-m` load, and the `-I` directories
+#[derive(Debug, Default, PartialEq)]
+pub struct CommandLine {
+    pub script: Option<String>,
+    pub modules: Vec<Used>,
+    pub inc: Vec<String>,
+}
+
+/// Read perl's switches as perl does: bundled (`-wMFoo`), `-e CODE`, `-I DIR` or `-IDIR`, `-MFoo`,
+/// `-MFoo=a,b`, `-M'Foo 1.2'`; `-M-Foo` (no Foo) loads nothing. The script is the first
+/// argument after them. A target that isn't a switch (a script, a command) is the script.
+pub fn command_line(rest: &[String]) -> CommandLine {
+    let mut c = CommandLine::default();
+    let mut code = false;
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        if a == "--" {
+            c.script = rest.get(i + 1).cloned();
+            break;
+        }
+        if !a.starts_with('-') || a == "-" {
+            c.script = Some(a.clone());
+            break;
+        }
+        let chars: Vec<char> = a[1..].chars().collect();
+        let mut j = 0;
+        while j < chars.len() {
+            let ch = chars[j];
+            let value: String = chars[j + 1..].iter().collect();
+            match ch {
+                'e' | 'E' | 'I' => {
+                    let v = if value.is_empty() {
+                        i += 1;
+                        rest.get(i).cloned().unwrap_or_default()
+                    } else {
+                        value
+                    };
+                    if ch == 'I' {
+                        c.inc.push(v);
+                    } else {
+                        code = true;
+                    }
+                    break;
+                }
+                'M' | 'm' => {
+                    let v = value.trim_start();
+                    if !v.starts_with('-') {
+                        let name: String = v.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect();
+                        let after = v[name.len()..].trim_start();
+                        let ver: String = after.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '_' || *c == 'v').collect();
+                        let version = Some(ver).filter(|v| v.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit()) && after[v.len()..].trim().is_empty());
+                        if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && !name.ends_with(':') {
+                            c.modules.push(Used { module: name, version });
+                        }
+                    }
+                    break;
+                }
+                // -l and -0 take digits (-l0, -0777), and switches can follow them (-lne)
+                'l' | '0' => {
+                    j += 1;
+                    let hex = ch == '0' && chars.get(j) == Some(&'x');
+                    if hex {
+                        j += 1;
+                    }
+                    while j < chars.len() && (chars[j].is_ascii_digit() || (hex && chars[j].is_ascii_hexdigit())) {
+                        j += 1;
+                    }
+                }
+                // a value of their own, the rest of the argument
+                'i' | 'C' | 'd' | 'D' | 'x' | 'V' | 'F' => break,
+                _ => j += 1,
+            }
+        }
+        i += 1;
+    }
+    if code {
+        c.script = None;
+    }
+    c
+}
+
 /// The script's lib directories: `lib` next to it, and its `use lib` paths. FindBin's `$Bin`
 /// is the script's directory; any other variable leaves the path out. A relative path is from
 /// the current directory, as perl reads it.
@@ -160,15 +269,32 @@ pub fn perl() -> Option<PathBuf> {
     }
 }
 
-/// The modules `script` uses that `perl`'s core and the script's lib directories don't have,
-/// as compact specs (`Foo`, `Foo>=1.2`). A module that asks for a newer version than core's
-/// stays: the install takes it from CPAN.
-pub fn scan(script: &Path, perl: &Path) -> Result<Vec<String>, String> {
-    let text = std::fs::read(script).map_err(|e| format!("{}: {e}", script.display()))?;
-    let (used, libs) = scan_text(&String::from_utf8_lossy(&text));
-    // the directory as given, as FindBin's $Bin has it (and no \\?\ form on Windows)
-    let dir = std::path::absolute(script).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
-    let dirs = lib_dirs(&dir, &libs);
+/// The modules `script` uses, and the command line's `-M` modules (`extra`), that `perl`'s
+/// core, the script's lib directories and the `-I` directories (`inc`) don't have, as compact
+/// specs (`Foo`, `Foo>=1.2`). A module that asks for a newer version than core's stays: the
+/// install takes it from CPAN.
+pub fn scan(script: Option<&Path>, extra: Vec<Used>, inc: &[String], perl: &Path) -> Result<Vec<String>, String> {
+    let mut used = extra;
+    let mut dirs: Vec<PathBuf> = inc.iter().filter_map(|d| std::path::absolute(d).ok()).collect();
+    if let Some(script) = script {
+        let text = std::fs::read(script).map_err(|e| format!("{}: {e}", script.display()))?;
+        let (from_script, libs) = scan_text(&String::from_utf8_lossy(&text));
+        for u in from_script {
+            match used.iter_mut().find(|x| x.module == u.module) {
+                Some(x) => {
+                    if let Some(v) = u.version
+                        && x.version.as_deref().is_none_or(|old| higher(&v, old))
+                    {
+                        x.version = Some(v);
+                    }
+                }
+                None => used.push(u),
+            }
+        }
+        // the directory as given, as FindBin's $Bin has it (and no \\?\ form on Windows)
+        let dir = std::path::absolute(script).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
+        dirs.extend(lib_dirs(&dir, &libs));
+    }
     let p = crate::perl::Perl::detect_cached(perl).map_err(|e| format!("{}: {e:#}", perl.display()))?;
     let core = crate::perl::CoreList::load(&p);
     // core, and in perl's own lib: a distribution's minimal perl package can leave a module out
@@ -190,11 +316,26 @@ pub fn scan(script: &Path, perl: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// The modules a block (as cpanfile text) names, in any of its declarations (several on a
-/// line, `requires('Foo')`), so the scan adds only the others
+/// The modules a block (as cpanfile text) requires (several on a line, `requires('Foo')`), so
+/// the scan adds only the others. `recommends`, `suggests` and `conflicts` don't install a
+/// module, and a comment (`# requires 'Foo';`) isn't a declaration, so they leave it to the scan.
 pub fn block_modules(block: &str) -> Vec<String> {
-    let re = regex::Regex::new(r#"\b(?:requires|recommends|suggests|conflicts|test_requires|build_requires|configure_requires|author_requires)\s*\(?\s*['"]([^'"]+)['"]"#).unwrap();
-    re.captures_iter(block).map(|c| c[1].to_string()).collect()
+    let re = regex::Regex::new(r#"\b(?:requires|test_requires|build_requires|configure_requires)\s*\(?\s*['"]([^'"]+)['"]"#).unwrap();
+    block.lines().flat_map(|l| re.captures_iter(code_part(l)).map(|c| c[1].to_string()).collect::<Vec<_>>()).collect()
+}
+
+/// A cpanfile line up to its comment: a `#` outside quotes
+fn code_part(line: &str) -> &str {
+    let mut quote = None;
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (None, '#') => return &line[..i],
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), _) if c == q => quote = None,
+            _ => {}
+        }
+    }
+    line
 }
 
 /// The scan's specs for the modules that neither a block nor `--with` (`with`: their names) names
@@ -287,8 +428,10 @@ mod tests {
         assert_eq!(names(s), vec!["Foo", "Bar>=1.2", "Baz>=v1.2.3", "Qux>=2", "Foo::Bar"]);
         assert_eq!(names("use Foo $VERSION;\nuse Bar '1.0';\nuse JSON::PP 4\n  ;\n"), vec!["Foo", "Bar", "JSON::PP>=4"]);
         assert_eq!(names("use List::Util qw(sum);\nuse List::Util 1.63 qw(uniq);\nuse List::Util 1.5;\n"), vec!["List::Util>=1.63"], "the higher version");
-        assert_eq!(names("\u{feff}use Foo;\nuse strict;\nuse common::sense;\nuse v5.36;\nuse 5.010;\n"), vec!["Foo", "common::sense"], "a BOM, pragmas, perl versions");
-        assert_eq!(names("use the --help option\nuse namespace::autoclean;\n"), vec!["namespace::autoclean"]);
+        assert_eq!(names("\u{feff}use Foo;\nuse strict;\nuse common::sense;\nuse v5.36;\nuse 5.010;\n"), vec!["Foo", "strict", "common::sense"], "a BOM, perl versions");
+        assert_eq!(names("use aliased 'Foo::Bar';\nuse autovivification;\nuse constant DEBUG => 0;\nuse Mojo::Base -strict, -signatures;\nuse parent -norequire, 'X';\nuse Exporter\n  qw(import);\nuse POSIX qw/floor/;\nuse Getopt::Long ();\n"),
+            vec!["aliased", "autovivification", "constant", "Mojo::Base", "parent", "Exporter", "POSIX", "Getopt::Long"], "lowercase CPAN names, import lists");
+        assert_eq!(names("use the --help option\nuse the ssh command like with the remote host use.\nuse pgBadger as follow to exclude\nuse Foo to do this\nuse namespace::autoclean;\n"), vec!["namespace::autoclean"], "text in a string");
     }
 
     #[test]
@@ -306,6 +449,22 @@ mod tests {
         let (dir, abs) = (cwd.join("s"), cwd.join("abs"));
         let d = lib_dirs(&dir, &["$FindBin::Bin/../lib".into(), "$x/lib".into(), abs.to_string_lossy().into_owned(), "rel".into()]);
         assert_eq!(d, [dir.join("lib"), PathBuf::from(format!("{}/../lib", dir.display())), abs, cwd.join("rel")]);
+    }
+
+    #[test]
+    fn perl_switches() {
+        let v = |a: &[&str]| command_line(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let mods = |c: &CommandLine| c.modules.iter().map(|u| u.module.clone()).collect::<Vec<_>>();
+        let c = v(&["-MText::Table::Tiny", "-e", "print 1"]);
+        assert_eq!((c.script.clone(), mods(&c)), (None, vec!["Text::Table::Tiny".to_string()]));
+        let c = v(&["-wMFoo=a,b", "-mBar", "-M-Baz", "-Ilib", "-I", "vendor", "app.pl", "-MNot::Ours"]);
+        assert_eq!((c.script.clone(), mods(&c), c.inc.clone()), (Some("app.pl".into()), vec!["Foo".to_string(), "Bar".into()], vec!["lib".to_string(), "vendor".into()]));
+        assert_eq!(v(&["-MFoo 1.2", "x.pl"]).modules, vec![Used { module: "Foo".into(), version: Some("1.2".into()) }]);
+        assert_eq!(v(&["app.pl", "-e"]).script, Some("app.pl".into()), "after the script, the script's arguments");
+        assert_eq!(v(&["-le", "print 1"]).script, None);
+        assert_eq!(v(&["-l0MFoo", "x.pl"]).modules.len(), 1, "-l's digits, then -M");
+        assert_eq!(v(&["-lane", "print"]).script, None);
+        assert_eq!(v(&["-i.bak", "-p", "--", "-x.pl"]).script, Some("-x.pl".into()));
     }
 
     #[test]
@@ -350,6 +509,7 @@ mod tests {
     #[test]
     fn block_modules_from_cpanfile_lines() {
         assert_eq!(block_modules("requires 'Foo', '1';\nrequires \"Bar\";\nrequires('Baz'); requires 'Two';\non test => sub { requires 'X' };\n"), vec!["Foo", "Bar", "Baz", "Two", "X"]);
+        assert_eq!(block_modules("# requires 'Old';\nrequires 'A'; # requires 'B';\nsuggests 'S';\nrecommends 'R';\nconflicts 'C';\nrequires 'H', '== 1'; # '#'\n"), vec!["A", "H"], "comments and declarations that don't install");
         let found = vec!["Foo".into(), "Baz>=1.2".into(), "Qux>=2".into(), "W".into()];
         assert_eq!(added(found, Some("requires 'Foo';\nrequires 'Qux';\n"), &["W".into()]), vec!["Baz>=1.2"]);
     }
