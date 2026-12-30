@@ -4,6 +4,7 @@
 # requirements, and every other dist stayed where the snapshot had it.
 use strict;
 use Test::More;
+use version ();
 use File::Temp ();
 use Caravan::Test;
 use Caravan::Test::CLI 'caravan';
@@ -19,7 +20,9 @@ like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.28$/m, "pin
 
 # the harness sets CARAVAN_HOME for each command: env sets the empty one after it
 $app->cmd_ok("env", "CARAVAN_HOME=" . File::Temp::tempdir(CLEANUP => 1), $caravan, "update");
-like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.32$/m, "an empty artifact repository: the update moves Try::Tiny too"
+# CPAN's latest, whatever it is now: newer than 0.28
+my($moved) = $app->dir->child('cpanfile.snapshot')->slurp =~ /^  Try-Tiny-(\S+)$/m;
+ok $moved && version->parse($moved) > version->parse('0.28'), "an empty artifact repository: the update moves Try::Tiny too"
   or diag $app->stdout . $app->stderr;
 
 done_testing;

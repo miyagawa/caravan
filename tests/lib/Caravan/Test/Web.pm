@@ -29,9 +29,10 @@ sub dir { "$_[0]{dir}" }
 sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 
 # Name-VERSION.tar.gz by CARAVANTEST, its module at VERSION; perl => V makes it require perl V;
-# undated => 1 leaves it out of MetaCPAN's release API, as a fresh upload MetaCPAN hasn't
-# indexed yet (on the mirror and in the history, with no date); checksums => 'YYYY-MM-DD'
-# lists it in the author's CHECKSUMS on www.cpan.org with that mtime; packages => { Pkg => V }
+# date => 'YYYY-MM-DDTHH:MM:SS' is its date on MetaCPAN (default 2010-01-01); undated => 1
+# leaves it out of MetaCPAN's release API, as a fresh upload MetaCPAN hasn't indexed yet (on
+# the mirror and in the history, with no date); checksums => 'YYYY-MM-DD' lists it in the
+# author's CHECKSUMS on www.cpan.org with that mtime; packages => { Pkg => V }
 # adds more packages to it (lib/Pkg.pm), files => { 'lib/X.pm' => TEXT } files of its own
 # (in place of the module's, or more, none of them indexed), requires => { Module => V }
 # runtime requirements, test_requires => { Module => V } what its tests require,
@@ -81,7 +82,7 @@ sub release {
         my @deps = map +{ module => $_, phase => 'runtime', relationship => 'requires', version => $requires->{$_} }, sort keys %$requires;
         my $api = $self->{dir}->child("fastapi.metacpan.org/v1/release/$AUTHOR/$name-$version");
         $api->parent->mkpath;
-        $api->spew(JSON::PP->new->encode({ release => { name => "$name-$version", author => $AUTHOR, date => '2010-01-01T00:00:00', dependency => \@deps } }));
+        $api->spew(JSON::PP->new->encode({ release => { name => "$name-$version", author => $AUTHOR, date => $opt{date} || '2010-01-01T00:00:00', dependency => \@deps } }));
     }
 
     push @{$self->{releases}}, [ $pkg, $version, $path ], map [ $_, $more{$_}, $path ], sort keys %more;

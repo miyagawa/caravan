@@ -12,6 +12,7 @@ use strict;
 use Test::More;
 use Caravan::Test;
 use Caravan::Test::CLI 'caravan';
+use Caravan::Test::Web;
 use JSON::PP;
 use Path::Tiny;
 
@@ -254,10 +255,16 @@ TOML
 };
 
 subtest 'the cooldown and its exemptions' => sub {
-    # Try-Tiny 0.32 was released on 2024-08-16, 0.31 on 2021-11-23: the clock stands three
-    # days after 0.32's release, so a 7d cooldown takes 0.31
+    # Try::Tiny from a stand-in for public CPAN (Caravan::Test::Web), the project's and the
+    # script's, dated as CPAN dates them: 0.32 on 2024-08-16, 0.31 on 2021-11-23. The clock
+    # stands three days after 0.32's release, so a 7d cooldown takes 0.31
+    my $web = Caravan::Test::Web->new;
+    $web->release('Try-Tiny', '0.31', date => '2021-11-23T05:03:47');
+    $web->release('Try-Tiny', '0.32', date => '2024-08-16T22:25:06');
+    $web->public_index;
+    local $ENV{CARAVAN_TEST_WEB} = $web->dir;
     local $ENV{CARAVAN_COOLDOWN_NOW} = 1723847106 + 3 * 86400;
-    my $app = cli();
+    my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Try::Tiny';\n");
     my $pick = sub {
         $app->dir->child('cpanfile.snapshot')->remove;
@@ -267,6 +274,7 @@ subtest 'the cooldown and its exemptions' => sub {
     };
     $app->write_file('caravan.toml', "[install]\ncooldown = \"7d\"\n");
     is $pick->($caravan, "install"), "0.31", "caravan.toml's cooldown";
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr{^    pathname: C/CA/CARAVANTEST/Try-Tiny-0\.31\.tar\.gz$}m, "from the stand-in";
     like $setting->($app->stderr, 'cooldown'), qr/^7d \(\S+caravan\.toml:2\); install\.cooldown-exempt = \[\] \(default\)$/, "traced";
 
     is $pick->($caravan, "install", "--cooldown-exempt", "Try::Tiny"), "0.32", "caravan.toml's cooldown, the command line's exemption";

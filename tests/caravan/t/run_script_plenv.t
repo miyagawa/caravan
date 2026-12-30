@@ -6,6 +6,7 @@ use strict;
 use Test::More;
 use Caravan::Test;
 use Caravan::Test::CLI 'caravan';
+use Caravan::Test::Web;
 use Capture::Tiny qw(capture);
 use File::pushd ();
 use JSON::PP ();
@@ -14,6 +15,14 @@ use Cwd ();
 
 my $caravan = Caravan::Test::caravan_bin();
 delete @ENV{qw(CARAVAN_PERL PLENV_VERSION PLENV_DIR)};
+
+# a stand-in for public CPAN (Caravan::Test::Web), so the latest Try::Tiny stays 0.32 when CPAN
+# has a newer one
+my $web = Caravan::Test::Web->new;
+$web->release('Try-Tiny', $_) for '0.30', '0.31', '0.32';
+$web->release('Class-Tiny', '1.008');
+$web->public_index;
+local $ENV{CARAVAN_TEST_WEB} = $web->dir;
 
 my $scratch = Caravan::Test::scratch_perl() or plan skip_all => "needs a scratch perl (tests/.scratch-perl)";
 my $main = Cwd::abs_path($^X);

@@ -5,9 +5,18 @@ use strict;
 use Test::More;
 use Caravan::Test;
 use Caravan::Test::CLI 'caravan';
+use Caravan::Test::Web;
 use File::Basename ();
 
 my $caravan = Caravan::Test::caravan_bin();
+
+# a stand-in for public CPAN (Caravan::Test::Web), so the latest Try::Tiny stays 0.32 when CPAN
+# has a newer one
+my $web = Caravan::Test::Web->new;
+$web->release('Try-Tiny', $_) for '0.30', '0.31', '0.32';
+$web->release('Class-Tiny', '1.008');
+$web->public_index;
+local $ENV{CARAVAN_TEST_WEB} = $web->dir;
 
 my $block = sub { "=begin cpanfile\n\n$_[0]\n=end cpanfile\n\n=cut\n\n" };
 my $probe = 'print eval { require Try::Tiny; 1 } ? "Try::Tiny $Try::Tiny::VERSION\n" : "no Try::Tiny\n"; '
@@ -75,7 +84,7 @@ is $app->exit_code, 0 or diag $app->stderr;
 like $app->stdout, qr{^\./tool \S+\nTry::Tiny 0\.32\nno Class::Tiny\nargs=x\n\z}, "#!/usr/bin/env -S caravan run --script";
 
 # inside a project: a block wins over the project; a plain script is the project's (--with alone adds to the project: run_with_project.t)
-my $proj = cli();
+my $proj = cli(clean => 1);
 $proj->write_cpanfile("requires 'Class::Tiny';\n");
 $proj->run_ok("install");
 $proj->write_file("app.pl", $block->("requires 'Try::Tiny';\n") . "$probe\n");
