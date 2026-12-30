@@ -34,7 +34,11 @@ COPY . .
 CMD ["caravan", "exec", "starman", "--port", "5000", "app.psgi"]
 ```
 
-Here Starman serves the app, so the cpanfile has `requires 'Starman';`. `--frozen` installs exactly the snapshot's versions and never changes the snapshot. It fails if `cpanfile.snapshot` is missing or can't satisfy the cpanfile. `caravan exec` runs the command with the project's perl and modules, from the builds `caravan install` left in the image (`~/.caravan/builds`). It never installs or goes online. Run other commands in the container, such as a cron job, the same way: `cd /app && caravan exec perl -Ilib bin/crawl.pl`.
+Here Starman serves the app, so the cpanfile has `requires 'Starman';`.
+
+While Docker builds the image, `caravan install --frozen` downloads the snapshot's versions from CPAN and builds them into `~/.caravan/builds` in the image. It never changes the snapshot, and it fails if `cpanfile.snapshot` is missing or can't satisfy the cpanfile.
+
+When the container starts, `caravan exec` runs the command with the project's perl and those builds. It installs nothing and doesn't go online, so the container needs no CPAN access. Run other commands in the container, such as a cron job, the same way: `cd /app && caravan exec perl -Ilib bin/crawl.pl`.
 
 Copy the dependency files before the rest of the app, as above. Then Docker runs the install step again only when the dependency files change.
 
