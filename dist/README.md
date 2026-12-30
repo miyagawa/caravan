@@ -20,7 +20,7 @@ The archive names carry no version, so `releases/latest/download/caravan-TARGET.
 
 ## Making a release
 
-1. Set `version` in `Cargo.toml`, and run `cargo build` so that `Cargo.lock` has the new version too. The release builds use `--locked`, which fails when `Cargo.lock` is stale. In `CHANGELOG.md`, rename the "Unreleased" heading to the version and today's date, such as `## 1.0.0 - 2027-01-05`, and start a new "Unreleased" section above it. Commit all three files.
+1. Set `version` in `Cargo.toml`, and run `cargo build` so that `Cargo.lock` has the new version too. The release builds use `--locked`, which fails when `Cargo.lock` is stale. Move the entries in `changes/` into a new section of `CHANGELOG.md`, as [changes/README.md](../changes/README.md#at-release-time) describes, such as `## 1.0.0 - 2027-01-05`. Commit `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md` and the deleted files.
 2. Tag the commit and push the tag:
 
    ```sh

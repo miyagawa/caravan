@@ -20,6 +20,21 @@ concurrency:
 # The test job runs on Linux and macOS, the windows job beside it.
 
 jobs:
+  # Each file in changes/ holds one changelog entry (changes/README.md).
+  changelog:
+    name: changelog entries in changes/
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: each file in changes/ starts with a '- ' bullet
+        run: |
+          bad=0
+          for f in changes/*.md; do
+            [ -f "$f" ] && [ "$f" != changes/README.md ] || continue
+            head -n 1 "$f" | grep -q '^- ' || { echo "::error file=$f::start the entry with a '- ' bullet"; bad=1; }
+          done
+          exit $bad
+
   # One job: build, clippy,
   # unit tests and the five integration suites one after another, on one runner with one build.
   # Each suite step runs even when an earlier one fails.

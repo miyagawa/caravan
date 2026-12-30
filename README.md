@@ -789,7 +789,7 @@ cp target/release/caravan ~/.local/bin/
 
 [tests/README.md](https://github.com/miyagawa/caravan/blob/master/tests/README.md) explains the integration suites: Caravan's own, and the suites of cpanm, Carton, Carmel, and cpm, ported to run against Caravan or the original tool. Run them with `tests/bin/prove` after `cargo build --release`. [docs/DESIGN.md](https://github.com/miyagawa/caravan/blob/master/docs/DESIGN.md) describes the code's layout and each part of Perl's toolchain that Caravan reimplements in Rust.
 
-[CHANGELOG.md](https://github.com/miyagawa/caravan/blob/master/CHANGELOG.md) lists the changes in each release. Add a line under "Unreleased" for a change users will notice.
+[CHANGELOG.md](https://github.com/miyagawa/caravan/blob/master/CHANGELOG.md) lists the changes in each release. If you make a change users will notice, add a file for it to [changes/](https://github.com/miyagawa/caravan/blob/master/changes/README.md) instead of editing `CHANGELOG.md`.
 
 ## FAQ
 

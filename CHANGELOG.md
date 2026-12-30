@@ -1,8 +1,10 @@
 # Changelog
 
-Changes to Caravan by release. The newest release is first. Changes not yet released are under "Unreleased".
+Changes to Caravan by release. The newest release is first.
 
 ## Unreleased
+
+Changes not yet released are in [changes/](changes/), one file per change. They move here when Caravan is released.
 
 ## 1.0.3 - 2026-12-29
 
