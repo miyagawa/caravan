@@ -302,6 +302,7 @@ pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &st
         env_remove: vec![],
         interactive: false,
         stdin: false,
+        utility: false,
     };
     crate::runner::run(&logger, &spec, timeout)
 }

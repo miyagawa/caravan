@@ -418,6 +418,9 @@ pub struct Engine {
     /// work_name (AUTHOR/Foo-1.0.tar.gz) -> its lookahead fetch
     ahead_cells: Mutex<HashMap<String, lookahead::AheadCell>>,
     built_dists: AtomicUsize,
+    /// long builds running now (`long_build`), which the other steps make way for
+    /// (`efficiency-cores`)
+    long_builds: AtomicUsize,
     /// dists that weren't built because their dependencies failed: name => what failed
     bailed: Mutex<BTreeMap<String, Vec<String>>>,
     /// dists whose requirement on perl the perl in use doesn't meet: name => that requirement
@@ -454,6 +457,29 @@ pub struct Paths {
 enum StepKind {
     Configure,
     Build,
+}
+
+thread_local! {
+    /// this thread is running a long build's steps, which don't make way for themselves
+    static IN_LONG_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A long build running on this thread, counted in `Engine::long_builds` until dropped
+struct LongBuild<'a>(&'a AtomicUsize);
+
+impl<'a> LongBuild<'a> {
+    fn start(n: &'a AtomicUsize) -> Self {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        IN_LONG_BUILD.set(true);
+        LongBuild(n)
+    }
+}
+
+impl Drop for LongBuild<'_> {
+    fn drop(&mut self) {
+        IN_LONG_BUILD.set(false);
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// KB of C and C++ sources (.c, .xs, .cc, .cpp; headers left out) in an unpacked dist,
@@ -650,6 +676,7 @@ impl Engine {
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
             built_dists: AtomicUsize::new(0),
+            long_builds: AtomicUsize::new(0),
             bailed: Mutex::new(BTreeMap::new()),
             perl_needed: Mutex::new(BTreeMap::new()),
             unreachable: Mutex::new(BTreeMap::new()),
@@ -2454,6 +2481,8 @@ impl Engine {
     /// build it with
     fn run_build(&self, w: &mut Work) -> Option<bool> {
         let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_ref()) else { return None };
+        let long = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).long_build(w.id);
+        let _long = long.then(|| LongBuild::start(&self.long_builds));
         let dir = dir.as_path();
         let (job, meta, distname) = (&mut w.job, &b.meta, b.distname.as_str());
         let perl = self.perl.path.to_string_lossy().into_owned();

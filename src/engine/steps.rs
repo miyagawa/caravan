@@ -100,7 +100,13 @@ impl Engine {
             Some(a) if !a.is_empty() => Argv::Shell(format!("{} {}", argv.iter().map(|s| runner::shell_quote(s)).collect::<Vec<_>>().join(" "), a)),
             _ => Argv::List(argv),
         };
-        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false, stdin: false }
+        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false, stdin: false, utility: self.makes_way() }
+    }
+
+    /// Whether a step starting now makes way for a long build (`efficiency-cores`): one is
+    /// running, and it isn't this step's own
+    fn makes_way(&self) -> bool {
+        self.long_builds.load(std::sync::atomic::Ordering::SeqCst) > 0 && !super::IN_LONG_BUILD.get() && !self.opts.settings.disabled("efficiency-cores")
     }
 
     /// A step timed out: say why, where the step's failure alone wouldn't tell a timeout

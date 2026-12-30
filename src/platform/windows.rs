@@ -386,6 +386,11 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 /// Why `what` can't be done on this system, if it can't
+/// The command that starts another at a lower QoS: none on Windows
+pub fn utility_qos() -> Option<&'static [&'static str]> {
+    None
+}
+
 pub fn unsupported(what: &str) -> Option<String> {
     Some(format!("{what} isn't supported on Windows yet"))
 }

@@ -4,6 +4,7 @@
 
 use crate::log::Logger;
 use crate::platform::{self, RawPath};
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,6 +30,9 @@ pub struct Spec {
     /// cpanm runs does, and stays in caravan's process group (the terminal's foreground one,
     /// which may read from it). A timeout then signals the command alone.
     pub stdin: bool,
+    /// run it at utility QoS, where the system offers efficiency cores for that
+    /// (`platform::utility_qos`): a long build is running, and this step makes way for it
+    pub utility: bool,
 }
 
 // Build commands run in their own process groups (so a timeout can kill everything they
@@ -372,6 +376,23 @@ pub fn shell_quote(s: &str) -> String {
     }
 }
 
+/// Whether the command gets a DYLD_ variable (the environment's, or its own): macOS drops
+/// those when it starts a system program such as taskpolicy, so the command would run
+/// without them
+fn has_dyld(spec: &Spec) -> bool {
+    let dyld = |k: &OsStr| k.to_str().is_some_and(|k| k.starts_with("DYLD_"));
+    spec.env.iter().any(|(k, _)| dyld(OsStr::new(k)))
+        || std::env::vars_os().any(|(k, _)| dyld(&k) && !spec.env_remove.iter().any(|r| OsStr::new(r) == k))
+}
+
+/// `cmd` started by the program `prefix` names, with its arguments first: only the program and
+/// arguments carry over, as `cmd` has nothing else set yet
+fn prefixed(cmd: &Command, prefix: &[&str]) -> Command {
+    let mut c = Command::new(prefix[0]);
+    c.args(&prefix[1..]).arg(cmd.get_program()).args(cmd.get_args());
+    c
+}
+
 pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     crate::trace::mark(|| format!("start {}", spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     let words: Vec<&str> = match &spec.argv {
@@ -395,6 +416,12 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
             platform::shell(s)
         }
     };
+    if spec.utility
+        && !has_dyld(spec)
+        && let Some(prefix) = platform::utility_qos()
+    {
+        cmd = prefixed(&cmd, prefix);
+    }
     cmd.current_dir(&spec.cwd);
     for k in &spec.env_remove {
         cmd.env_remove(k);
@@ -571,6 +598,26 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    /// a DYLD_ variable the step sets counts, and one the step removes doesn't
+    #[test]
+    fn dyld_in_env() {
+        let mut spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: PathBuf::from("."), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: true };
+        let inherited = std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("DYLD_")));
+        assert_eq!(has_dyld(&spec), inherited);
+        spec.env.push(("DYLD_LIBRARY_PATH".into(), "/opt/lib".into()));
+        assert!(has_dyld(&spec));
+    }
+
+    /// the prefix's program runs the command, its arguments before the command's
+    #[cfg(unix)]
+    #[test]
+    fn prefixed_command() {
+        let mut cmd = Command::new("echo");
+        cmd.args(["a b", "c"]);
+        let out = prefixed(&cmd, &["/usr/bin/env", "-u", "NO_SUCH_VAR"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "a b c\n");
+    }
+
     use super::*;
 
     #[test]
@@ -581,7 +628,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for verbose in [false, true] {
             let log = Logger::file_only(&dir.join("build.log"), verbose).unwrap();
-            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
+            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
             let started = std::time::Instant::now();
             assert!(matches!(run(&log, &spec, None), Outcome::Ok));
             assert!(started.elapsed() < Duration::from_secs(1), "verbose={verbose}: {:?}", started.elapsed());
@@ -599,7 +646,7 @@ mod tests {
         let log = Logger::file_only(&dir.join("build.log"), false).unwrap();
         let pidfile = dir.join("pid");
         let script = format!("(trap '' TERM; sleep 30) & echo $! > {}; while :; do echo still going; sleep 0.1; done", pidfile.display());
-        let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
+        let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
         let started = std::time::Instant::now();
         assert!(matches!(run(&log, &spec, Some(Duration::from_secs(1))), Outcome::TimedOut));
         let took = started.elapsed();
@@ -629,7 +676,7 @@ mod tests {
             print $f $pid; close $f;
             while (1) { print qq(still going\n); select undef, undef, undef, 0.1 }
         "#;
-        let spec = Spec { argv: Argv::List(vec!["perl".into(), "-e".into(), script.into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
+        let spec = Spec { argv: Argv::List(vec!["perl".into(), "-e".into(), script.into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
         let started = std::time::Instant::now();
         std::thread::scope(|sc| {
             let h = sc.spawn(|| run(&log, &spec, Some(Duration::from_secs(1))));
@@ -683,7 +730,7 @@ mod tests {
         let log = Logger::file_only(&path, false).unwrap();
         let read = || std::fs::read_to_string(&path).unwrap();
         // while it runs
-        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
+        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
         std::thread::scope(|sc| {
             let h = sc.spawn(|| run(&log, &spec, None));
             std::thread::sleep(Duration::from_millis(1000));
@@ -695,7 +742,7 @@ mod tests {
         // background probe): the diagnostic is in the log, not lost
         let _ = std::fs::write(&path, "");
         let log = Logger::file_only(&path, false).unwrap();
-        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
+        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
         assert!(matches!(run(&log, &spec, None), Outcome::Failed));
         assert!(take_last_failure().unwrap().ends_with("configuring"));
         std::thread::sleep(Duration::from_millis(2000));

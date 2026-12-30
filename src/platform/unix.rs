@@ -129,6 +129,32 @@ pub fn pid_alive(pid: u32) -> bool {
     pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
+/// The command that starts another at utility QoS, on a Mac with efficiency cores: macOS then
+/// runs it mostly on those, which leaves the performance cores to the work at the default QoS. None
+/// elsewhere, and on a Mac without efficiency cores, where utility work only runs slower.
+pub fn utility_qos() -> Option<&'static [&'static str]> {
+    #[cfg(target_os = "macos")]
+    {
+        const TASKPOLICY: &str = "/usr/sbin/taskpolicy";
+        static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *OK.get_or_init(|| efficiency_cores() && Path::new(TASKPOLICY).is_file()) {
+            return Some(&[TASKPOLICY, "-c", "utility"]);
+        }
+    }
+    None
+}
+
+/// Whether this Mac's second kind of core is efficiency cores (an M4's 6 are; an M5 Max's
+/// second kind is performance cores, after its super cores)
+#[cfg(target_os = "macos")]
+fn efficiency_cores() -> bool {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: a NUL-terminated name, and a buffer whose length len says
+    let r = unsafe { libc::sysctlbyname(c"hw.perflevel1.name".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    r == 0 && buf[..len.min(buf.len())].starts_with(b"Efficiency")
+}
+
 /// Why `what` can't be done on this system, if it can't
 pub fn unsupported(_what: &str) -> Option<String> {
     None
