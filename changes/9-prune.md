@@ -1,2 +1,3 @@
 - Added `caravan update --prune`, which updates everything and drops the pins that only other machines recorded. Caravan keeps those pins otherwise, because it can't tell a pin another OS needs from one that nothing needs any more. After it, run `caravan install` on each other OS and commit the snapshot (#9, #17).
+  - With `lock-test-deps`, this is also how stale test-only pins leave, such as those of a removed dependency or ones a dependency's tests no longer require. A plain `caravan update` keeps them.
   - If the cpanfile requires a module only on another OS (`if ($^O eq 'MSWin32')`), `--prune` keeps its pin.
