@@ -14,7 +14,7 @@ $web->release('Time-Local', '99.0');
 local $ENV{CARAVAN_TEST_WEB} = $web->dir;
 my $cpanfile = "mirror '" . $web->mirror . "';\nrequires 'Time::Local';\n";
 
-my $app = cli();
+my $app = cli(clean => 1);
 my $snapshot = sub { $app->dir->child('cpanfile.snapshot')->slurp };
 $app->write_cpanfile($cpanfile);
 $app->run_ok("install");
@@ -28,7 +28,7 @@ like $snapshot->(), qr/^  Time-Local-99\.0$/m, "naming it takes CPAN's release";
 
 # an empty snapshot first, then the requirement (from Carmel's t/update_core.t): still core's
 {
-    my $later = cli();
+    my $later = cli(clean => 1);
     $later->write_cpanfile("mirror '" . $web->mirror . "';\n");
     $later->run_ok("install");
     $later->write_cpanfile($cpanfile);

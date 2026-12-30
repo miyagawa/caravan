@@ -23,7 +23,7 @@ my $mirror = $web->mirror;
 # snapshot, and `caravan exec` loads it ahead of core
 subtest 'upgrading a core module' => sub {
     local $ENV{CARAVAN_TEST_WEB} = $web->dir;
-    my $app = cli();
+    my $app = cli(clean => 1);
     $app->write_cpanfile("mirror '$mirror';\nrequires 'Time::Local', '99.0';\n");
     $app->run_ok("install");
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Time-Local-99\.0$/m, "the upgrade is in the snapshot";
@@ -62,7 +62,7 @@ subtest 'a core module this perl has too old' => sub {
 # Carmel takes the latest for it
 subtest 'core satisfies it: the first install keeps core, not CPAN\'s latest' => sub {
     local $ENV{CARAVAN_TEST_WEB} = $web->dir;
-    my $app = cli();
+    my $app = cli(clean => 1);
     $app->write_cpanfile("mirror '$mirror';\nrequires 'Time::Local';\n");
     $app->run_ok("install");
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Time-Local/, "not in the snapshot";
@@ -114,9 +114,16 @@ subtest 'a release needing a newer perl than the cpanfile allows' => sub {
 
 # a release whose META needs a newer perl than the cpanfile's fails the lock, before it's
 # configured, with the line that keeps an older one: HTML-Tagset-3.24 needs 5.010001, and
-# nothing older is picked for it
+# nothing older is picked for it. The releases are a stand-in CPAN's (Caravan::Test::Web),
+# with CPAN's versions and perl requirements, so 3.24 stays the newest
 subtest 'the newest needs a newer perl' => sub {
-    my $app = cli();
+    my $tagset = Caravan::Test::Web->new;
+    $tagset->release('HTML-Tagset', '3.20');
+    $tagset->release('HTML-Tagset', $_, perl => '5.010001') for '3.22', '3.24';
+    $tagset->release('HTML-Parser', '3.83', requires => { 'HTML::Tagset' => '3' });
+    local $ENV{CARAVAN_TEST_WEB} = $tagset->dir;
+    my $mirror = "mirror '" . $tagset->mirror . "';\n";
+    my $app = cli(clean => 1);
     my $home = File::Temp::tempdir(CLEANUP => 1);
     my $events = File::Temp->new;
     # the harness sets CARAVAN_HOME for each command: env sets the empty one after it
@@ -139,7 +146,7 @@ subtest 'the newest needs a newer perl' => sub {
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$what: no snapshot is written";
     };
 
-    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset';\n");
+    $app->write_cpanfile($mirror . "requires 'perl', '5.008001';\nrequires 'HTML::Tagset';\n");
     $run->("install");
     $fails->("a requirement");
     my @runs = $app->stderr =~ /\] engine run$/mg;
@@ -148,30 +155,30 @@ subtest 'the newest needs a newer perl' => sub {
     ok !$b->{'HTML-Tagset-3.24'}, "3.24 isn't built" or diag explain $b;
 
     # the line it gives: 3.22 needs 5.010001 too, and says so in turn
-    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '< 3.24';\n");
+    $app->write_cpanfile($mirror . "requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '< 3.24';\n");
     $run->("install");
     isnt $app->exit_code, 0, "< 3.24: fails";
     like $app->stderr, qr/^  HTML-Tagset-3\.22 needs perl 5\.010001; to skip it: requires 'HTML::Tagset', '< 3\.22';$/m, "on 3.22" or diag $app->stderr;
-    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '< 3.22';\n");
+    $app->write_cpanfile($mirror . "requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '< 3.22';\n");
     $run->("install");
     is $app->exit_code, 0, "< 3.22: the lock takes 3.20" or diag $app->stderr;
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.20$/m, "and pins it";
     $app->dir->child('cpanfile.snapshot')->remove;
 
     # as a dependency too: HTML::Parser asks for HTML::Tagset
-    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Parser';\n");
+    $app->write_cpanfile($mirror . "requires 'perl', '5.008001';\nrequires 'HTML::Parser';\n");
     $run->("install");
     $fails->("a dependency");
     $built->();
 
     # a too-new release already in the artifact repository (3.24, built for a project on a
     # newer perl) fails the lock too, by its MYMETA
-    $app->write_cpanfile("requires 'perl', '5.010001';\nrequires 'HTML::Tagset';\n");
+    $app->write_cpanfile($mirror . "requires 'perl', '5.010001';\nrequires 'HTML::Tagset';\n");
     $run->("install");
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.24$/m, "3.24 is built for perl 5.010001";
     $built->();
     $app->dir->child('cpanfile.snapshot')->remove;
-    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset';\n");
+    $app->write_cpanfile($mirror . "requires 'perl', '5.008001';\nrequires 'HTML::Tagset';\n");
     $run->("install");
     $fails->("a build");
     $b = $built->();
