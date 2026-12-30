@@ -240,7 +240,8 @@ struct State {
 #[derive(Clone, Copy, Default)]
 struct BuildNode {
     xs: bool,
-    /// KB of C sources, for a C build's estimate (`c_source_kb`)
+    /// KB of C sources (`c_source_kb`), for a C build's estimate and for `long_build`; 0 with
+    /// long-first off, so no build is long then and efficiency-cores does nothing either
     c_kb: u64,
     configured: bool,
     built: bool,
@@ -255,7 +256,8 @@ const STEP_MS_PRIOR: [u64; 3] = [250, 300, 1000];
 /// sqlite3.c takes 10 s where most C builds take a fraction of one
 const C_MS_PER_KB: u64 = 1;
 
-/// A build estimated to take this long goes with the configure steps for a slot (long-first)
+/// A build estimated to take this long goes with the configure steps for a slot (long-first).
+/// At C_MS_PER_KB that is 3 MB of sources, the figure reference::DISABLE and DESIGN.md give
 const LONG_BUILD_MS: u64 = 3000;
 
 impl State {
@@ -460,7 +462,9 @@ enum StepKind {
 }
 
 thread_local! {
-    /// this thread is running a long build's steps, which don't make way for themselves
+    /// this thread is running a long build's steps, which don't make way for themselves.
+    /// `run_build` runs its steps (make, test) on the thread that called it, and one thread
+    /// runs one build at a time, so a flag per thread is enough
     static IN_LONG_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -469,7 +473,7 @@ struct LongBuild<'a>(&'a AtomicUsize);
 
 impl<'a> LongBuild<'a> {
     fn start(n: &'a AtomicUsize) -> Self {
-        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        n.fetch_add(1, Ordering::SeqCst);
         IN_LONG_BUILD.set(true);
         LongBuild(n)
     }
@@ -478,12 +482,13 @@ impl<'a> LongBuild<'a> {
 impl Drop for LongBuild<'_> {
     fn drop(&mut self) {
         IN_LONG_BUILD.set(false);
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 /// KB of C and C++ sources (.c, .xs, .cc, .cpp; headers left out) in an unpacked dist,
-/// outside blib and t
+/// outside blib, t and .git, to 6 directory levels (a bound on the walk; sources aren't
+/// deeper than that)
 fn c_source_kb(dir: &Path) -> u64 {
     fn walk(d: &Path, depth: usize) -> u64 {
         let Ok(rd) = std::fs::read_dir(d) else { return 0 };
@@ -2048,7 +2053,8 @@ impl Engine {
     fn build_start(&self, mut w: Box<Work>) -> Next {
         let (Some(dir), id, depth) = (w.dir.clone(), w.id, w.depth) else { return Next::Done(w, DepOutcome::Failed) };
         let xs = compiles_c(&dir);
-        // with long-first off, C builds are estimated by the mean alone, as before it
+        // with long-first off, nothing is measured: C builds are estimated by the mean alone,
+        // and none is long
         let c_kb = if xs && !self.opts.settings.disabled("long-first") { c_source_kb(&dir) } else { 0 };
         self.state.lock().unwrap().builds.insert(id, BuildNode { xs, c_kb, ..Default::default() });
         self.queue_requirements(&dir);
@@ -2481,8 +2487,8 @@ impl Engine {
     /// build it with
     fn run_build(&self, w: &mut Work) -> Option<bool> {
         let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_ref()) else { return None };
-        let long = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).long_build(w.id);
-        let _long = long.then(|| LongBuild::start(&self.long_builds));
+        // counted while this build runs, so that other steps make way for it (efficiency-cores)
+        let _running = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).long_build(w.id).then(|| LongBuild::start(&self.long_builds));
         let dir = dir.as_path();
         let (job, meta, distname) = (&mut w.job, &b.meta, b.distname.as_str());
         let perl = self.perl.path.to_string_lossy().into_owned();
@@ -2749,24 +2755,21 @@ impl Engine {
             (rank, step == StepKind::Build && st.long_build(id))
         };
         let urgent = !self.opts.settings.disabled("config-first") && (urgent || self.urgent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id));
-        if long && !urgent {
-            // a build that takes many seconds is a chain of its own: it goes with the
-            // configure steps, by rank, instead of after all of them
-            return (2, rank);
-        }
-        (self.slot_level(urgent, dir, step), rank)
+        (self.slot_level(urgent, long, dir, step), rank)
     }
 
     /// Who gets a free build slot first: what some dist needs before it can
     /// configure; then configure steps, which find the rest of the tree, so a long
-    /// build deep in it starts sooner; then builds that compile C, the longest steps; then
-    /// the rest.
-    fn slot_level(&self, urgent: bool, dir: &Path, step: StepKind) -> usize {
+    /// build deep in it starts sooner, and with them a long C build (long-first), which is
+    /// a chain of its own; then builds that compile C, the longest steps; then the rest.
+    fn slot_level(&self, urgent: bool, long: bool, dir: &Path, step: StepKind) -> usize {
         if urgent {
             return crate::sync::LEVELS - 1;
         }
         match step {
             StepKind::Configure if !self.opts.settings.disabled("discover-first") => 2,
+            // level 2 whether or not discover-first is on
+            StepKind::Build if long => 2,
             StepKind::Build if !self.opts.settings.disabled("xs-first") && compiles_c(dir) => 1,
             _ => 0,
         }
@@ -3044,13 +3047,25 @@ mod tests {
         assert!(!st.long_build(4), "no such task");
     }
 
-    /// C and C++ sources count, headers and what's under blib and t don't
+    /// the guard counts a long build and marks its thread until dropped
+    #[test]
+    fn long_build_guard() {
+        let n = AtomicUsize::new(0);
+        let g = LongBuild::start(&n);
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        assert!(IN_LONG_BUILD.get());
+        drop(g);
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+        assert!(!IN_LONG_BUILD.get());
+    }
+
+    /// C and C++ sources count, headers and what's under blib, t and .git don't
     #[test]
     fn c_source_kb_counts_sources() {
         let dir = std::env::temp_dir().join(format!("caravan-c-kb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let d = dir.as_path();
-        for (path, kb) in [("Foo.xs", 2), ("sqlite3.c", 40), ("src/lib/a.cpp", 3), ("src/b.cc", 1), ("sqlite3.h", 50), ("blib/arch/x.c", 50), ("t/fixture.c", 50), ("lib/Foo.pm", 50)] {
+        for (path, kb) in [("Foo.xs", 2), ("sqlite3.c", 40), ("src/lib/a.cpp", 3), ("src/b.cc", 1), ("sqlite3.h", 50), ("blib/arch/x.c", 50), ("t/fixture.c", 50), (".git/x.c", 50), ("lib/Foo.pm", 50)] {
             let f = d.join(path);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(&f, vec![b'x'; kb * 1024]).unwrap();

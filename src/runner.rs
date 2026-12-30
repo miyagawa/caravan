@@ -379,10 +379,10 @@ pub fn shell_quote(s: &str) -> String {
 /// Whether the command gets a DYLD_ variable (the environment's, or its own): macOS drops
 /// those when it starts a system program such as taskpolicy, so the command would run
 /// without them
-fn has_dyld(spec: &Spec) -> bool {
+fn has_dyld(spec: &Spec, inherited: impl Iterator<Item = std::ffi::OsString>) -> bool {
     let dyld = |k: &OsStr| k.to_str().is_some_and(|k| k.starts_with("DYLD_"));
     spec.env.iter().any(|(k, _)| dyld(OsStr::new(k)))
-        || std::env::vars_os().any(|(k, _)| dyld(&k) && !spec.env_remove.iter().any(|r| OsStr::new(r) == k))
+        || inherited.into_iter().any(|k| dyld(&k) && !spec.env_remove.iter().any(|r| OsStr::new(r) == k))
 }
 
 /// `cmd` started by the program `prefix` names, with its arguments first: only the program and
@@ -417,8 +417,8 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
         }
     };
     if spec.utility
-        && !has_dyld(spec)
-        && let Some(prefix) = platform::utility_qos()
+        && !has_dyld(spec, std::env::vars_os().map(|(k, _)| k))
+        && let Some(prefix) = platform::utility_qos_prefix()
     {
         cmd = prefixed(&cmd, prefix);
     }
@@ -598,14 +598,19 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    /// a DYLD_ variable the step sets counts, and one the step removes doesn't
+    use super::*;
+
+    /// a DYLD_ variable counts if the step sets it, or inherits it and doesn't remove it
     #[test]
     fn dyld_in_env() {
         let mut spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: PathBuf::from("."), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: true };
-        let inherited = std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("DYLD_")));
-        assert_eq!(has_dyld(&spec), inherited);
-        spec.env.push(("DYLD_LIBRARY_PATH".into(), "/opt/lib".into()));
-        assert!(has_dyld(&spec));
+        let inherited = || [std::ffi::OsString::from("PATH"), "DYLD_LIBRARY_PATH".into()].into_iter();
+        assert!(!has_dyld(&spec, [std::ffi::OsString::from("PATH")].into_iter()));
+        assert!(has_dyld(&spec, inherited()));
+        spec.env_remove.push("DYLD_LIBRARY_PATH".into());
+        assert!(!has_dyld(&spec, inherited()));
+        spec.env.push(("DYLD_FALLBACK_LIBRARY_PATH".into(), "/opt/lib".into()));
+        assert!(has_dyld(&spec, inherited()));
     }
 
     /// the prefix's program runs the command, its arguments before the command's
@@ -617,8 +622,6 @@ mod tests {
         let out = prefixed(&cmd, &["/usr/bin/env", "-u", "NO_SUCH_VAR"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "a b c\n");
     }
-
-    use super::*;
 
     #[test]
     fn captured_output_doesnt_wait_after_exit() {

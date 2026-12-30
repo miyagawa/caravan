@@ -130,9 +130,10 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 /// The command that starts another at utility QoS, on a Mac with efficiency cores: macOS then
-/// runs it mostly on those, which leaves the performance cores to the work at the default QoS. None
-/// elsewhere, and on a Mac without efficiency cores, where utility work only runs slower.
-pub fn utility_qos() -> Option<&'static [&'static str]> {
+/// runs it mostly on those, which leaves the performance cores to the work at the default
+/// QoS. Returns None on other systems, and on a Mac without efficiency cores, where utility
+/// work only runs slower.
+pub fn utility_qos_prefix() -> Option<&'static [&'static str]> {
     #[cfg(target_os = "macos")]
     {
         const TASKPOLICY: &str = "/usr/sbin/taskpolicy";
