@@ -6,22 +6,29 @@ use Module::CoreList ();
 use Test::More;
 use Caravan::Test;
 use Caravan::Test::CLI 'caravan';
+use Caravan::Test::Web;
 
 
 my $caravan = Caravan::Test::caravan_bin();
 # this perl's core versions, as caravan counts core (a newer copy in site_perl doesn't count)
 my %core = %{ $Module::CoreList::version{$]} };
 
+# a stand-in CPAN whose Time::Local, 99.0, is newer than any perl's core, so the subtests
+# that need CPAN's latest above core don't depend on what CPAN has now
+my $web = Caravan::Test::Web->new;
+$web->release('Time-Local', '99.0');
+my $mirror = $web->mirror;
+
 # Carton #270: a requirement newer than this perl's core goes into the artifact repository and the
 # snapshot, and `caravan exec` loads it ahead of core
 subtest 'upgrading a core module' => sub {
-    plan skip_all => "core Time::Local is already 1.35 or newer" if $core{'Time::Local'} >= 1.35;
+    local $ENV{CARAVAN_TEST_WEB} = $web->dir;
     my $app = cli();
-    $app->write_cpanfile("requires 'Time::Local', '1.35';\n");
+    $app->write_cpanfile("mirror '$mirror';\nrequires 'Time::Local', '99.0';\n");
     $app->run_ok("install");
-    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Time-Local-1\.35$/m, "the upgrade is in the snapshot";
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Time-Local-99\.0$/m, "the upgrade is in the snapshot";
     $app->run_ok("exec", "perl", "-MTime::Local", "-e", 'print $Time::Local::VERSION');
-    is $app->stdout, "1.35", "exec loads it ahead of core";
+    is $app->stdout, "99.0", "exec loads it ahead of core";
 };
 
 # a requirement core satisfies is left to core: nothing is built or announced for it, even when
@@ -51,11 +58,12 @@ subtest 'a core module this perl has too old' => sub {
 };
 
 # the first install (no snapshot yet) leaves a requirement core satisfies with core, as later
-# installs do, though CPAN's latest is newer than this perl's core (Time::Local 1.35 is newer
-# than core's before perl 5.40): only Carmel takes the latest for it
+# installs do, though CPAN's latest (the stand-in's 99.0) is newer than this perl's core: only
+# Carmel takes the latest for it
 subtest 'core satisfies it: the first install keeps core, not CPAN\'s latest' => sub {
+    local $ENV{CARAVAN_TEST_WEB} = $web->dir;
     my $app = cli();
-    $app->write_cpanfile("requires 'Time::Local';\n");
+    $app->write_cpanfile("mirror '$mirror';\nrequires 'Time::Local';\n");
     $app->run_ok("install");
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Time-Local/, "not in the snapshot";
 };
