@@ -1650,6 +1650,16 @@ fn real_main() -> ExitCode {
             // writes nothing
             if let Some(a) = auto.as_ref().filter(|_| r.dry_run) {
                 println!("{}", a.message(r.write));
+                // --write --dry-run: the block as --write would leave it
+                if r.write && !a.added.is_empty() {
+                    match script::write_preview(&a.script, &a.added) {
+                        Ok(b) => print!("{b}"),
+                        Err(e) => {
+                            print_error(&e);
+                            return ExitCode::from(1);
+                        }
+                    }
+                }
                 return ExitCode::SUCCESS;
             }
             if auto.is_some() || script::wanted(&r, block.as_deref(), find_project().is_some()) {

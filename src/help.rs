@@ -1336,7 +1336,8 @@ with --with. With --write, Caravan writes the guess into the script's
 =for cpanfile list and doesn't run the script, so you can check the list first.
 Then the script runs without --auto. Running --write again adds only modules
 that the list doesn't name yet. With --dry-run, Caravan prints the guess and
-stops: it doesn't install anything, run the script or write to it.
+stops: it doesn't install anything, run the script or write to it. With --write
+and --dry-run, it prints the list as --write would leave it.
 
 --with takes what caravan add takes: a module (Foo, Foo@1.0, 'Foo>=1.0,<2',
 Foo/Bar.pm), or a module from a source (Foo@./dir, Foo@./Foo-1.0.tar.gz,
