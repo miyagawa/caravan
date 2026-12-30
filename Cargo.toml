@@ -1,7 +1,7 @@
 [package]
 # the name `caravan` on crates.io belongs to another project; the command is still `caravan`
 name = "caravan-perl"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.95"
 description = "A fast installer for Perl modules, with the cpanm, cpm, Carton and Carmel commands built in"

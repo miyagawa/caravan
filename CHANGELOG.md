@@ -4,6 +4,8 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 
 ## Unreleased
 
+## 1.0.3 - 2026-12-29
+
 - Added `caravan help env` and `caravan help toml`. They show the environment variables and the `caravan.toml` keys, as `man caravan-env` and `man caravan-toml` do.
 - Added the list of build shortcuts that `CARAVAN_DISABLE` and `install.disable` take, each with what it does, to `caravan help env`, `caravan help toml`, the man pages and the website's command reference.
 - Improved install speed when a distribution takes a long time to compile, such as DBD-SQLite. Caravan now estimates a C build's time from the size of its C sources. If they come to 3 MB or more, the build no longer waits for configure steps. On a Mac with efficiency cores, Caravan also runs its other steps at a lower priority while that build runs, so that the build keeps the faster cores. On an Apple M4, MojoMojo installs about 14% faster (#8).
