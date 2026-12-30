@@ -462,6 +462,8 @@ resolve -> fetch -> unpack -> [configure requires] -> configure -> (read MYMETA)
 
 `CARAVAN_DISABLE` (or `caravan.toml` `install.disable`) accepts `all` or a comma-separated list of build shortcuts to turn off, to isolate build issues. The names and what each turns off are in one table, `reference::DISABLE`, which `caravan-env(7)`, `caravan-toml(5)` and the website's command reference list. If a name isn't in it, `Settings::disable` warns and goes on without it. A unit test checks that the code asks `Settings::disabled` only for names in the table, and for all of them.
 
+`mm-perl` (`engine/steps.rs`): a `Makefile.PL` runs with `PERL=<perl>` first in `PERL_MM_OPT`, the perl's `$^X` as detection recorded it, so MakeMaker's `find_perl` doesn't run a shell and that perl again to check it (`tests/caravan/t/mm_perl.t`). The Makefile's `PERL` is the same either way. MakeMaker splits `PERL_MM_OPT` as a shell would, so Caravan leaves it out when the path has whitespace, a quote or a backslash (so on Windows): an unbalanced quote would make MakeMaker drop the whole variable. A `PERL=` later in `PERL_MM_OPT` or in `configure_args` wins.
+
 ## Project workflow
 
 ### Projects and multiple cpanfiles
