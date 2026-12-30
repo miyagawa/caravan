@@ -34,15 +34,29 @@ Installing Dist::Zilla and its dependencies from scratch took **3.6 seconds** wi
 
 ## Installation
 
-Caravan runs on macOS and Linux. Install it with the install script, Homebrew, or Cargo:
+Caravan runs on macOS and Linux. Install it with the install script, Homebrew, or Cargo.
+
+The install script downloads the prebuilt binary for your machine, checks its SHA-256 checksum, and puts it in `~/.local/bin`:
 
 ```sh
-curl -fsSL https://caravan.cpanmin.us/install.sh | sh    # The install script
-brew install miyagawa/tap/caravan                        # Homebrew
-cargo install caravan-perl                               # From crates.io
+curl -fsSL https://caravan.cpanmin.us/install.sh | sh
 ```
 
-The install script downloads the prebuilt binary for your machine, checks its SHA-256 checksum, and puts it in `~/.local/bin`. If you want to install it somewhere else, pass `--dir DIR`. If you want a specific release, pass `--version VERSION`. For example: `curl -fsSL https://caravan.cpanmin.us/install.sh | sh -s -- --dir /usr/local/bin`. If you use Cargo, you can run `cargo binstall caravan-perl` to download the prebuilt binary instead of building it.
+If you want to install it somewhere else, pass `--dir DIR`. If you want a specific release, pass `--version VERSION`. For example: `curl -fsSL https://caravan.cpanmin.us/install.sh | sh -s -- --dir /usr/local/bin`.
+
+With Homebrew:
+
+```sh
+brew install miyagawa/tap/caravan
+```
+
+With Cargo, from crates.io:
+
+```sh
+cargo install caravan-perl
+```
+
+To download the prebuilt binary instead of building it, run `cargo binstall caravan-perl`.
 
 You can also download the binary yourself from the [GitHub releases page](https://github.com/miyagawa/caravan/releases). Each release includes archives for macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64). The Linux binaries are statically linked, so they run on any Linux distribution. Each archive has a `.sha256` file next to it. Unpack the archive and put `caravan` on your `PATH`.
 
