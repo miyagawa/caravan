@@ -17,6 +17,10 @@ pub struct RunArgs {
     pub refresh: bool,
     /// `--script`: the target is a script file (the `#!/usr/bin/env -S caravan run --script` form)
     pub script: bool,
+    /// `--auto`: the script's `use` and `require` lines name modules too, besides its block
+    pub auto: bool,
+    /// `--write` (with `--auto`): what the scan found goes into the script's `=for cpanfile` block
+    pub write: bool,
     /// `--frozen`: a project's run installs only what cpanfile.snapshot pins, and fails
     /// rather than write it
     pub frozen: bool,
@@ -38,6 +42,8 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
             "--with" => r.with.push(it.next().ok_or("--with needs a module, as in --with Plack or --with 'JSON::PP>=4'")?),
             "--refresh" => r.refresh = true,
             "--script" => r.script = true,
+            "--auto" => r.auto = true,
+            "--write" => r.write = true,
             "--frozen" => r.frozen = true,
             "--test" | "--no-test" => return Err(crate::no_install_tests("run")),
             "-q" | "--quiet" => r.quiet = true,
@@ -57,6 +63,7 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
 /// The script's POD block of modules, if it has one: `=for cpanfile` (a paragraph, up to a blank
 /// line or the next POD command, such as `=cut`, as perl and perldoc end it) or `=begin cpanfile` ... `=end cpanfile`, with compact specs or cpanfile lines.
 pub fn inline_block(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
     let first = lines.find(|l| l.trim_end() == "=begin cpanfile" || l == &"=for cpanfile" || l.starts_with("=for cpanfile "))?;
     let mut raw = vec![];
@@ -232,7 +239,7 @@ fn install_for(ctx: &Ctx, perl: Option<PathBuf>, empty: bool) -> ExitCode {
 
 /// Run `r` in a script environment: the target's block and `--with` modules, installed
 /// when the environment is new (or `--refresh`), then run as `caravan exec` does.
-pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
+pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCode {
     let mut cpanfile = String::from("# caravan run's environment for a script\n");
     if let Some(b) = &block {
         // its relative urls and mirrors are next to the script, not in the environment's
@@ -245,6 +252,17 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     }
     for spec in &r.with {
         match with_line(spec) {
+            Ok(l) => cpanfile.push_str(&l),
+            Err(e) => {
+                crate::print_error(&e);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if let Some(a) = &auto
+        && !a.added.is_empty()
+    {
+        match crate::scan::cpanfile_lines(&a.added) {
             Ok(l) => cpanfile.push_str(&l),
             Err(e) => {
                 crate::print_error(&e);
@@ -280,6 +298,11 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     let recorded = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     if let Some(stale) = crate::project_state::check(&ctx, recorded.as_ref(), true) {
         use crate::project_state::Stale;
+        // a new environment says what --auto guessed, before installing it: a misspelled
+        // module that exists on CPAN would be installed
+        if let Some(a) = &auto {
+            a.print();
+        }
         match &stale {
             Stale::NotInstalled => {}
             Stale::Perl(now, was) => eprintln!("caravan run: the script's environment was built for perl {was}, and this is perl {now}; installing it again"),
@@ -292,7 +315,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
             crate::print_error(e);
             return ExitCode::from(1);
         }
-        let code = install_for(&ctx, perl, block.is_none() && r.with.is_empty());
+        let code = install_for(&ctx, perl, block.is_none() && r.with.is_empty() && auto.as_ref().is_none_or(|a| a.added.is_empty()));
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -315,9 +338,90 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     };
     // a file with a block is a perl script, whatever its name and #! line
     let mut args = vec!["exec".to_string()];
-    args.extend(perl_for(target, r.script || block.is_some()));
+    args.extend(perl_for(target, r.script || block.is_some() || auto.is_some()));
     args.extend(r.rest);
     crate::project::run_from_main_cli(ctx, args)
+}
+
+/// What `--auto` found in a script: the modules it adds to the block
+#[derive(Debug, Default)]
+pub struct AutoFound {
+    pub script: String,
+    pub added: Vec<String>,
+}
+
+impl AutoFound {
+    fn print(&self) {
+        if self.added.is_empty() {
+            eprintln!("caravan run --auto: {} uses no modules beyond perl's own and its block's", self.script);
+        } else {
+            eprintln!("caravan run --auto: {} uses {}", self.script, self.added.join(", "));
+        }
+    }
+}
+
+/// `--auto` for `target`: scan its `use` lines, then add what its block doesn't name
+pub fn auto(r: &RunArgs, block: Option<String>) -> Result<(Option<String>, AutoFound), String> {
+    let target = auto_target(r)?;
+    let perl = crate::scan::perl().ok_or("caravan run --auto: no perl on PATH to check core modules with")?;
+    let added = crate::scan::added(crate::scan::scan(Path::new(target), &perl)?, block.as_deref(), &with_names(r));
+    Ok((block, AutoFound { script: target.clone(), added }))
+}
+
+/// The modules `--with` names: the scan leaves them to `--with`'s version or source
+fn with_names(r: &RunArgs) -> Vec<String> {
+    r.with.iter().filter_map(|w| with_spec(w).ok()).map(|s| s.module).collect()
+}
+
+fn auto_target(r: &RunArgs) -> Result<&String, String> {
+    r.rest.first().filter(|t| Path::new(t).is_file()).ok_or_else(|| "caravan run --auto needs a script file".to_string())
+}
+
+/// `--auto --write`: the guess goes into the script's `=for cpanfile` block, and the script
+/// doesn't run, so the block can be checked first
+pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
+    let target = match auto_target(r) {
+        Ok(t) => t,
+        Err(e) => {
+            crate::print_error(&e);
+            return ExitCode::from(2);
+        }
+    };
+    if r.rest.len() > 1 || !r.with.is_empty() || r.refresh {
+        crate::print_error("caravan run --auto --write only writes the script's =for cpanfile block, and doesn't run it: give it just the script");
+        return ExitCode::from(2);
+    }
+    let result = (|| -> Result<Vec<String>, String> {
+        let perl = crate::scan::perl().ok_or("caravan run --auto: no perl on PATH to check core modules with")?;
+        let added = crate::scan::added(crate::scan::scan(Path::new(target), &perl)?, block, &[]);
+        if added.is_empty() {
+            return Ok(added);
+        }
+        // a symlink's target is the script; a read-only script stays as it is
+        let path = std::fs::canonicalize(target).map_err(|e| format!("{target}: {e}"))?;
+        if std::fs::metadata(&path).map_err(|e| format!("{target}: {e}"))?.permissions().readonly() {
+            return Err(format!("{target} is read-only"));
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{target}: {e}"))?;
+        let new = crate::scan::write_block(&text, &added);
+        crate::atomic::rewrite(&path, new.as_bytes()).map_err(|e| format!("{target}: {e}"))?;
+        Ok(added)
+    })();
+    match result {
+        Ok(added) if added.is_empty() => {
+            eprintln!("caravan run --auto --write: {target} uses no modules beyond perl's own and its block's; nothing to write");
+            ExitCode::SUCCESS
+        }
+        Ok(added) => {
+            eprintln!("caravan run --auto --write: added {} to {target}'s =for cpanfile block", added.join(", "));
+            eprintln!("Check the list (it's a best guess from the use lines), then run it: caravan run {target}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            crate::print_error(&e);
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// `caravan run --with` in a project: one environment of the project's modules and the
