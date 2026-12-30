@@ -29,18 +29,18 @@ Teammates can keep using Carton, Carmel or cpm on the same snapshot. `cpm instal
 
 When one of them changes the snapshot, run `caravan install` and commit the updated `cpanfile.snapshot.sha256`.
 
-## Example: a Carmel app deployed with Kamal
+## Switch a Carmel app that deploys with Docker
 
-[bulknews](https://github.com/miyagawa/bulknews) is a PSGI app that Kamal deploys as a Docker image. It moved from Carmel to Caravan in [one commit](https://github.com/miyagawa/bulknews/commit/03ddde60921a91b4ecdcb13c06a0bf896e0e6364):
+If your app runs `carmel exec` in a Docker image, change these:
 
-- **Dockerfile:** It installs the Caravan release binary, with its SHA-256 checked, in place of `cpanm --dev Carmel`. It copies `cpanfile.snapshot.sha256` and `.perl-version` with the cpanfile and the snapshot, runs `caravan install --frozen` in place of `carmel install`, and starts the server with `caravan exec starman …` in place of `carmel exec starman …`. See [Deploying with Docker](https://caravan.cpanmin.us/guides/docker).
-- **CI:** The workflow sets up Caravan with the setup-caravan action, in place of installing cpanm and Carmel. It runs `caravan install --frozen` and `caravan exec prove -lbr t`. See [Testing in GitHub Actions](https://caravan.cpanmin.us/guides/github-actions).
-- **Kamal:** `config/deploy.yml` no longer sets `PERL_CARMEL_REPO`. Caravan needs no variable for its builds.
-- **Cron:** The crawler's cron job runs under `caravan exec` in place of `carmel exec`.
-- **`.dockerignore`:** It now lists `local`, `.caravan` and `.carmel`, so the machine's installs stay out of the image.
-- **Contributor docs:** The commands to run tests changed from `carmel exec` to `caravan exec`.
+- **Dockerfile:** Install the Caravan release binary, with its SHA-256 checked, in place of `cpanm Carmel`. Copy `cpanfile.snapshot.sha256` and `.perl-version` with the cpanfile and the snapshot. Run `caravan install --frozen` in place of `carmel install`, and start the server with `caravan exec starman …` in place of `carmel exec starman …`. See [Deploying with Docker](https://caravan.cpanmin.us/guides/docker).
+- **CI:** Set up Caravan with the setup-caravan action, in place of installing cpanm and Carmel. Run `caravan install --frozen` and `caravan exec prove -lr t`. See [Testing in GitHub Actions](https://caravan.cpanmin.us/guides/github-actions).
+- **Deploy config:** If it sets `PERL_CARMEL_REPO`, such as in Kamal's `config/deploy.yml`, remove it. Caravan needs no variable for its builds.
+- **Cron jobs and other commands:** Run them under `caravan exec` in place of `carmel exec`.
+- **`.dockerignore`:** List `local`, `.caravan` and `.carmel`, so your machine's installs stay out of the image.
+- **Contributor docs:** Change `carmel exec` to `caravan exec` in the commands that run the tests.
 
-The image's perl, from `perl:5.42.3`, matches the `5.42.3` in `.perl-version`, so Caravan uses it and downloads no perl.
+If the image's perl, such as `perl:5.42.3`, matches the version in `.perl-version`, Caravan uses it and downloads no perl.
 
 ## Familiar commands
 

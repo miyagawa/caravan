@@ -100,8 +100,6 @@ Kamal builds and runs the image as it is, so it needs no Caravan settings. Point
 
 If you used Carmel before, remove `PERL_CARMEL_REPO` from the `env:` section: Caravan keeps its builds in `~/.caravan` in the image, and needs no variable for that.
 
-For a real migration from Carmel, with the Dockerfile, the cron job and the Kamal config, see [this commit to bulknews](https://github.com/miyagawa/bulknews/commit/03ddde60921a91b4ecdcb13c06a0bf896e0e6364).
-
 ## Build without CPAN access
 
 If the image build can't reach CPAN, collect the archives first, on a machine that can:
