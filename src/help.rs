@@ -734,7 +734,7 @@ exit status are Caravan's.
   cpanm -L DIR / -l DIR Plack  caravan lib install -L DIR / -l DIR Plack
   cpanm Plack@1.0 Plack~1.0    caravan lib install Plack@1.0 'Plack>=1.0'
   cpanm -f Plack               caravan lib install --reinstall -t -f Plack
-  cpanm --mirror URL           -i URL (with --mirror-only, or -M URL: --default-index URL)
+  cpanm --mirror URL           -i URL (with --mirror-only, or -M / --from URL: --default-index URL)
   cpanm -v / -q                -vv / -q
   cpanm --installdeps .        caravan install (needs a cpanfile; -L local: --local;
                                --with-develop, --cpanfile FILE). It runs no tests,
@@ -743,7 +743,7 @@ exit status are Caravan's.
   --with-all-features, --with-recommends, --with-suggests: caravan lib install's
   (--with-recommends and --with-suggests don't go with --installdeps)
 
-Targets: modules, PAUSE paths (dist:), paths, archive URLs and git URLs
+Targets: modules, PAUSE paths (AUTHOR/Dist-1.0.tar.gz), paths, archive URLs and git URLs
 (URL.git@REF is git+URL#REF). A bare word is a module even when a file has its
 name. PERL_CPANM_OPT is read, and with no targets they're read from stdin
 (cpan-outdated -p | caravan cpanm). If Caravan reuses a build from
@@ -790,7 +790,8 @@ status are Caravan's.
 update is refused: it would rewrite cpanfile.snapshot by Caravan's rules, so run
 caravan update. carton check and install --cached are refused too: Caravan has
 no check that installs nothing, and Caravan's --cached is offline (caravan
-install --cached --local). Other commands and options are refused (exit 2) with
+install --cached --local), while Carton falls back to CPAN for what
+vendor/cache lacks. Other commands and options are refused (exit 2) with
 what to use instead.
 
 Carton installs every feature: to do the same, pass --all-features. To copy the
@@ -906,7 +907,8 @@ them. When new requirements for that OS appear, run it there again.
 resolves or writes the snapshot. It fails if there's no snapshot, or if the
 cpanfile needs something the snapshot doesn't have. Without
 cpanfile.snapshot.sha256 it warns and doesn't check the archives; with indexes
-besides the default one, it fails instead.
+besides the default one, it needs every archive's checksum there, and fails
+instead.
 
 --cached takes the CPAN archives only from vendor/cache, which caravan package
 writes, and downloads none, for an offline install.
@@ -951,7 +953,8 @@ optional, put the requires lines in a feature.
 
 --pure-perl builds every distribution without a C compiler, for a host with no
 compiler or a fatpacked script. If a distribution compiles XS anyway (it has
-no pure-Perl fallback), it installs as it is, with a warning. caravan add, update,
+no pure-Perl fallback), it installs as it is, with a warning that names the
+compiled extension. caravan add, update,
 remove and run keep the choice; a plain caravan install goes back to
 caravan.toml's pure-perl (or CARAVAN_PURE_PERL). Caravan builds with
 PUREPERL_ONLY=1 (or --pureperl-only for Build.PL) and keeps those builds apart,
@@ -1007,7 +1010,8 @@ cpanm looks at the disk to decide what an argument is. Caravan never does, so
 an argument means the same in every directory, whether or not a file of that
 name exists. A bare word is a module: lib
 is the lib pragma even with a lib/ directory here. Foo/Bar.pm is the module
-Foo::Bar, as perl names its file, and caravan add writes Foo::Bar. A local
+Foo::Bar, as perl names its file (Foo/Bar.pm@1.0 and Foo/Bar.pm@./fork work
+too), and caravan add writes Foo::Bar. A local
 source must be written as a path. If you write vendor/Foo-1.0.tar.gz, Caravan
 stops and suggests ./vendor/Foo-1.0.tar.gz; for AUTHOR/Foo-1.0.tar.gz it also
 suggests dist:AUTHOR/Foo-1.0.tar.gz. For lib/Foo/Bar.pm or ./Foo/Bar.pm, it
@@ -1256,9 +1260,10 @@ sources separately.";
 pub(crate) const EXEC_LONG: &str = "Run a command with the project's perl and modules.
 
 The project's perl and scripts are on PATH and its runtime, test and develop
-modules on @INC, as the last caravan install left them. site_perl, the OS
-vendor directories and the shell's PERL5LIB stay off @INC: to keep PERL5LIB,
-set CARAVAN_KEEP_PERL5LIB=1. caravan exec replaces itself with the command, so
+modules on @INC, as the last caravan install left them. site_perl and the OS
+vendor directories stay off @INC, unless a vendor directory holds one of perl's
+core modules. The shell's PERL5LIB stays off too: to keep it, set
+CARAVAN_KEEP_PERL5LIB=1. caravan exec replaces itself with the command, so
 the command has its PID, gets its signals and sets the exit status. caravan exec never installs or goes online: run
 Caravan install first on a fresh checkout, or use caravan run, which installs
 first.

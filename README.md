@@ -260,8 +260,8 @@ Each command links to its page in the [command reference](https://caravan.cpanmi
 
 - [`caravan init`](https://caravan.cpanmin.us/commands/init): Create a `cpanfile`. Add `--perl` to pin a perl too.
 - [`caravan add`](https://caravan.cpanmin.us/commands/add): Add requirements to the `cpanfile` and install them.
-- [`caravan remove`](https://caravan.cpanmin.us/commands/remove): Remove requirements and reinstall.
-- [`caravan install`](https://caravan.cpanmin.us/commands/install): Install the versions from the snapshot (use `--frozen` for CI, or `--local` for deploys).
+- [`caravan remove`](https://caravan.cpanmin.us/commands/remove) (or `caravan rm`): Remove requirements and reinstall.
+- [`caravan install`](https://caravan.cpanmin.us/commands/install) (or `caravan i`): Install the versions from the snapshot (use `--frozen` for CI, or `--local` for deploys).
 - [`caravan list`](https://caravan.cpanmin.us/commands/list): List the project's distributions. Add `--outdated` to see newer releases.
 - [`caravan update`](https://caravan.cpanmin.us/commands/update): Install the newest versions the `cpanfile` allows.
 - [`caravan diff`](https://caravan.cpanmin.us/commands/diff): Compare snapshots and read their changelogs.
