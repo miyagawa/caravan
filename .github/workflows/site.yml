@@ -6,7 +6,7 @@ name: Site
 on:
   push:
     branches: [master]
-    paths: [site/**, dist/install.sh, README.md, src/**, Cargo.toml, Cargo.lock, .github/workflows/site.yml]
+    paths: [site/**, dist/install.sh, README.md, docs/guides/**, src/**, Cargo.toml, Cargo.lock, .github/workflows/site.yml]
   release:
     types: [published]
   workflow_dispatch:
@@ -54,6 +54,13 @@ jobs:
             echo "::warning::$tag's README has no Getting started section: the pages at / use master's"
             cp README.md "$RUNNER_TEMP/README.md"
           fi
+          # and before docs/guides, master's guides
+          mkdir "$RUNNER_TEMP/guides"
+          if git cat-file -e "$tag:docs/guides" 2>/dev/null; then
+            git archive "$tag" docs/guides | tar -x -C "$RUNNER_TEMP/guides" --strip-components=2
+          else
+            cp docs/guides/*.md "$RUNNER_TEMP/guides/"
+          fi
       - name: Assemble the site
         run: |
           mkdir _site
@@ -62,8 +69,8 @@ jobs:
           cp dist/install.sh _site/install.sh
           sh -n _site/install.sh
           build="uv run --with markdown-it-py==4.0.0 python3 site/build.py"
-          $build --reference "$RUNNER_TEMP/release.json" --readme "$RUNNER_TEMP/README.md" --out _site
-          $build --reference "$RUNNER_TEMP/dev.json" --readme README.md --out _site --base /dev
+          $build --reference "$RUNNER_TEMP/release.json" --readme "$RUNNER_TEMP/README.md" --guides "$RUNNER_TEMP/guides" --out _site
+          $build --reference "$RUNNER_TEMP/dev.json" --readme README.md --guides docs/guides --out _site --base /dev
           python3 site/build.py --check _site
       - uses: actions/upload-pages-artifact@v3
         with:

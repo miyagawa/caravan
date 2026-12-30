@@ -60,7 +60,7 @@ To download the prebuilt binary instead of building it, run `cargo binstall cara
 
 You can also download the binary yourself from the [GitHub releases page](https://github.com/miyagawa/caravan/releases). Each release includes archives for macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64). The Linux binaries are statically linked, so they run on any Linux distribution. Each archive has a `.sha256` file next to it. Unpack the archive and put `caravan` on your `PATH`.
 
-Run `caravan --version` to check the install. If your shell can't find `caravan`, add `~/.local/bin` to your `PATH` (or `~/.cargo/bin` if you used Cargo). If you use GitHub Actions, use the [setup-caravan](#how-do-i-use-caravan-in-github-actions) action.
+Run `caravan --version` to check the install. If your shell can't find `caravan`, add `~/.local/bin` to your `PATH` (or `~/.cargo/bin` if you used Cargo). If you use GitHub Actions, use the setup-caravan action: see the [GitHub Actions guide](https://caravan.cpanmin.us/guides/github-actions).
 
 Then install the man pages by running `caravan generate man DIR` (for example, `caravan generate man ~/.local/share/man`). Caravan writes them into `DIR/man1`, `DIR/man5`, and `DIR/man7`. When you upgrade Caravan, run this command again.
 
@@ -169,13 +169,15 @@ $ caravan exec -- plackup app.psgi
 
 You can do both in one step with `caravan run plackup app.psgi`. When you use `caravan run`, Caravan installs the project first if it isn't installed or is out of date. When you use `caravan exec`, Caravan never installs anything or goes online. When you pull changes, edit `cpanfile`, or change your perl, run `caravan install` again.
 
-In CI, run `caravan install --frozen`. Caravan leaves the snapshot as it is, and it fails if the snapshot is missing or doesn't meet the `cpanfile`'s requirements. If the checksum file is missing, Caravan prints a warning and installs without checking checksums. When you run `caravan install`, Caravan doesn't run your dependencies' tests. To run those tests, use [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps). If you commit `.perl-version` and the perl in CI or a Docker image matches that exact version, Caravan uses that perl (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)).
+In CI, run `caravan install --frozen`. Caravan leaves the snapshot as it is, and it fails if the snapshot is missing or doesn't meet the `cpanfile`'s requirements. If the checksum file is missing, Caravan prints a warning and installs without checking checksums. When you run `caravan install`, Caravan doesn't run your dependencies' tests. To run those tests, use [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps). If you commit `.perl-version` and the perl in CI or a Docker image matches that exact version, Caravan uses that perl (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). For complete workflows, see the [GitHub Actions guide](https://caravan.cpanmin.us/guides/github-actions).
 
 ### Existing project
 
 If your project already has a `cpanfile`, run `caravan install`. Keep your Carton or Carmel snapshot. Caravan uses the versions that still meet the `cpanfile`'s requirements. If you only have a `cpanfile`, Caravan creates the snapshot. Caravan also adds `cpanfile.snapshot.sha256`, which you should commit. Your teammates can keep using Carton, Carmel, or cpm with the same snapshot. When a teammate changes the snapshot, run `caravan install` and commit the updated checksums.
 
 The first time you run `caravan install`, Caravan may rebuild distributions you already have in `~/.carmel`, because Caravan keeps its own builds in `~/.caravan/builds/`. If your project uses forks, local sources, or custom build options, check that each installer supports those `cpanfile` settings.
+
+For the commands you know from Carton, Carmel, cpanm and cpm, what works differently, and a real project's migration, see the [migration guide](https://caravan.cpanmin.us/guides/migrating).
 
 ### Deploy
 
@@ -186,7 +188,7 @@ caravan install --frozen --local
 perl -Ilocal/lib/perl5 local/bin/plackup app.psgi
 ```
 
-Caravan owns `local/`. When your set of modules changes, Caravan replaces all of `local/lib/perl5`. If you want to install modules into another directory, use `caravan lib install -L DIR`. If you are building a Docker image, see the [FAQ](#how-do-i-build-a-docker-image).
+Caravan owns `local/`. When your set of modules changes, Caravan replaces all of `local/lib/perl5`. If you want to install modules into another directory, use `caravan lib install -L DIR`. If you are building a Docker image or deploying with Kamal, see the [Docker and Kamal guide](https://caravan.cpanmin.us/guides/docker).
 
 If you need to build without CPAN access, run `caravan package` after `caravan install`. Caravan copies the CPAN archives (including build dependencies) and an index into `vendor/cache`. Ship `vendor/cache` with the project, and supply any local, URL, or Git sources separately. The host needs the right perl and build tools. On the host, run `caravan install --frozen --cached`, and Caravan installs the recorded versions from those archives. If the host doesn't have Caravan, or if a distribution needs its own `make install` step, use cpanm with the same archives: `cpanm -L local -M file://$PWD/vendor/cache --installdeps .`. If you use Carton, run `carton install --cached`.
 
@@ -311,6 +313,8 @@ Pass `-h` to any main command for short help, or `--help` for full help. If you 
 
 Start with `man caravan` to read the man pages. Each command has its own page (such as `man caravan-install` and `man caravan-lib-install`). Read `man caravan-toml` for the keys in `caravan.toml`, and `man caravan-env` for environment variables. You can also view those two pages with `caravan help toml` and `caravan help env`. The website has the same reference at [caravan.cpanmin.us/commands](https://caravan.cpanmin.us/commands/).
 
+The [guides](https://caravan.cpanmin.us/guides/) walk through [migrating from Carton, Carmel, cpanm and cpm](https://caravan.cpanmin.us/guides/migrating), [testing in GitHub Actions](https://caravan.cpanmin.us/guides/github-actions), and [deploying with Docker and Kamal](https://caravan.cpanmin.us/guides/docker). They're also in [docs/guides](https://github.com/miyagawa/caravan/tree/master/docs/guides).
+
 [docs/DESIGN.md](https://github.com/miyagawa/caravan/blob/master/docs/DESIGN.md) explains how Caravan works inside and how it differs from the Perl tools it follows.
 
 ## Contributing
@@ -358,55 +362,11 @@ That perl still has to meet the `requires 'perl'` requirement in your `cpanfile`
 
 #### How do I use Caravan in GitHub Actions?
 
-The [setup-caravan](https://github.com/marketplace/actions/setup-caravan) action installs Caravan on a Linux or macOS runner and caches its builds between runs:
-
-```yaml
-name: test
-on: [push, pull_request]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: shogo82148/actions-setup-perl@v1
-        with:
-          perl-version: "5.42.3"
-      - uses: miyagawa/setup-caravan@v1
-        with:
-          perl-version: system
-      - run: caravan install --frozen
-      - run: caravan exec prove -lr t
-```
-
-- **Download:** The action downloads the Caravan release for the runner and checks its SHA-256 checksum against the release's `SHA256SUMS`.
-- **Perl:** If you set `perl-version: system`, Caravan uses the perl on `PATH` (here, the one actions-setup-perl installed) no matter what `.perl-version` says. If you give a version instead (`perl-version: "5.42"`), the action downloads that perl with `caravan perl install`, and you can remove actions-setup-perl. If you leave `perl-version` out, Caravan picks the perl itself (see [`caravan perl`](https://caravan.cpanmin.us/commands/perl)).
-- **Cache:** The action caches `~/.caravan/builds` and `~/.caravan/cache`, using `cpanfile.snapshot`, the perl, and the OS as the cache key. When the snapshot changes and you run `caravan install`, Caravan reuses the builds that still match. If you want to turn the cache off, set `cache: false`.
-- **Windows:** Windows isn't supported yet: Caravan doesn't publish a Windows release.
-
-See the [action's README](https://github.com/miyagawa/setup-caravan#readme) for every input and output.
+Use the [setup-caravan](https://github.com/marketplace/actions/setup-caravan) action. It installs Caravan on a Linux or macOS runner and caches its builds between runs. Then run `caravan install --frozen` and `caravan exec prove -lr t`. The [GitHub Actions guide](https://caravan.cpanmin.us/guides/github-actions) has complete workflows, including one in a perl container, and covers choosing the perl, pinning the Caravan release, the cache and build logs.
 
 #### How do I build a Docker image?
 
-If you want to run your app without Caravan, install into `local/` on a machine with the same OS, architecture, and perl, then run plain `perl`:
-
-```dockerfile
-COPY cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 ./
-RUN caravan install --frozen --local
-COPY . .
-CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
-```
-
-When `cpanfile` or `cpanfile.snapshot` changes, Docker runs that step again in a fresh layer without Caravan's build cache, so Caravan builds every module again. If you want to keep the cache between image builds, mount it with BuildKit instead of using the `RUN` line above:
-
-```dockerfile
-RUN --mount=type=cache,target=/root/.caravan/builds \
-    --mount=type=cache,target=/root/.caravan/cache \
-    caravan install --frozen --local
-```
-
-Then Caravan builds only the modules that changed and copies the rest into `local/` from the cache. Because `local/` holds copies rather than links, you can run the image without the cache. Mount only `builds` and `cache`, not all of `~/.caravan`. If Caravan downloads a perl, it puts it in `~/.caravan/perls`, which must stay in the image. If the image runs as another user, use that user's home directory in `target`.
-
-Add `local/` and `.caravan/` to `.dockerignore`. If you commit `.perl-version` and the image's perl matches that exact version, Caravan uses the image's perl. If the versions don't match, add `ENV CARAVAN_PERL=system` (see [above](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). If you want Caravan to copy test or develop modules into `local/` too, add `--with-test` or `--with-develop`. See [`caravan install`](https://caravan.cpanmin.us/commands/install).
+Install Caravan in the image, run `caravan install --frozen`, and start the app with `caravan exec`. Or run `caravan install --frozen --local` and start it with plain `perl -Ilocal/lib/perl5`. The [Docker and Kamal guide](https://caravan.cpanmin.us/guides/docker) has the Dockerfiles, and covers the build cache, the image's perl, `.dockerignore` and deploying with Kamal.
 
 #### How does Caravan relate to cpanm, Carton, Carmel, and cpm?
 

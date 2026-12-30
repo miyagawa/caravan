@@ -1,0 +1,118 @@
+# Deploying with Docker and Kamal
+
+Build an image that has your app's modules, and deploy it with Kamal or any other tool that runs images. There are two ways to run the app in the image: with `caravan exec`, or with plain perl and a `local/` copy of the modules.
+
+## Install Caravan in the image
+
+Caravan is one binary. Download the Linux release for the image's architecture, check its SHA-256, and put it on `PATH`. Each release archive has a `.sha256` file next to it on the [GitHub releases page](https://github.com/miyagawa/caravan/releases):
+
+```dockerfile
+FROM perl:5.42.3
+
+ARG CARAVAN_VERSION=1.0.1
+ARG CARAVAN_SHA256=65696887529a778b8fbb39afc0acc432989a4ebabdffa7865149c75c06d80e9e
+RUN wget -q https://github.com/miyagawa/caravan/releases/download/v${CARAVAN_VERSION}/caravan-x86_64-unknown-linux-musl.tar.gz \
+    -O /tmp/caravan.tar.gz \
+    && echo "${CARAVAN_SHA256}  /tmp/caravan.tar.gz" | sha256sum -c - \
+    && tar xzf /tmp/caravan.tar.gz -C /tmp \
+    && install -m 755 /tmp/caravan-x86_64-unknown-linux-musl/caravan /usr/local/bin/caravan \
+    && rm -rf /tmp/caravan.tar.gz /tmp/caravan-x86_64-unknown-linux-musl
+```
+
+The Linux binaries are statically linked, so they run on any distribution. The image also needs `make`, and a C compiler for XS modules; the official perl images have both.
+
+## Run the app with `caravan exec`
+
+Install the snapshot's versions, then start the app under `caravan exec`:
+
+```dockerfile
+COPY cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 .perl-version ./
+RUN caravan install --frozen
+
+COPY . .
+
+CMD ["caravan", "exec", "starman", "--port", "5000", "app.psgi"]
+```
+
+Here Starman serves the app, so the cpanfile has `requires 'Starman';`. `--frozen` installs exactly the snapshot's versions and never changes the snapshot. It fails if `cpanfile.snapshot` is missing or can't satisfy the cpanfile. `caravan exec` runs the command with the project's perl and modules, from the builds `caravan install` left in the image (`~/.caravan/builds`). It never installs or goes online. Run other commands in the container, such as a cron job, the same way: `cd /app && caravan exec perl -Ilib bin/crawl.pl`.
+
+Copy the dependency files before the rest of the app, as above. Then Docker runs the install step again only when the dependency files change.
+
+## Or run it with plain perl
+
+To run the app without Caravan, install into `local/` instead. Do it on a machine with the same OS, architecture, and perl as the host. In a Dockerfile, that machine is the image itself:
+
+```dockerfile
+COPY cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 ./
+RUN caravan install --frozen --local
+COPY . .
+CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
+```
+
+`--local` copies the runtime modules into `local/`. To copy the test or develop modules too, add `--with-test` or `--with-develop`.
+
+When the set of modules changes, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost. Files you add in `local/bin`, `local/man`, or next to them are kept. If replacing it fails, Caravan puts the old copy back.
+
+## Keep the build cache between builds
+
+When `cpanfile` or `cpanfile.snapshot` changes, Docker runs the install step again in a fresh layer, without Caravan's build cache, so Caravan builds every module again. With `--local`, you can keep the cache between image builds: mount it with BuildKit, in place of the `RUN` line above:
+
+```dockerfile
+RUN --mount=type=cache,target=/root/.caravan/builds \
+    --mount=type=cache,target=/root/.caravan/cache \
+    caravan install --frozen --local
+```
+
+Then Caravan builds only the modules that changed and copies the rest into `local/` from the cache. `local/` holds copies, not links, so the image runs without the cache.
+
+Mount only `builds` and `cache`, not all of `~/.caravan`. If Caravan downloads a perl, it goes in `~/.caravan/perls`, which must stay in the image. If the image runs as another user, use that user's home directory in `target`.
+
+If you run the app with `caravan exec`, don't mount `~/.caravan/builds`: `caravan exec` loads the modules from there, so the builds must stay in the image.
+
+## `.dockerignore`
+
+Keep your machine's installs out of the image:
+
+```
+local
+.caravan
+```
+
+If the project used Carmel before, add `.carmel` too.
+
+## The image's perl
+
+If you commit `.perl-version`, Caravan uses the image's perl when its version is exactly the pinned one, such as `perl:5.42.3` for a `5.42.3` pin. If the versions differ, such as an image with 5.42.2 for a 5.42.3 pin, tell Caravan to use the image's perl anyway:
+
+```dockerfile
+ENV CARAVAN_PERL=system
+```
+
+The perl still has to meet the cpanfile's `requires 'perl'`. Without `.perl-version` or `CARAVAN_PERL`, Caravan uses the perl on `PATH`. If that perl doesn't meet `requires 'perl'`, Caravan downloads one that does, into `~/.caravan/perls`.
+
+## Deploy with Kamal
+
+Kamal builds and runs the image as it is, so it needs no Caravan settings. Point `config/deploy.yml` at the image and the app's port as usual. If another role, such as a cron role, runs a command in the same image, run it under `caravan exec` too.
+
+If you used Carmel before, remove `PERL_CARMEL_REPO` from the `env:` section: Caravan keeps its builds in `~/.caravan` in the image, and needs no variable for that.
+
+For a real migration from Carmel, with the Dockerfile, the cron job and the Kamal config, see [this commit to bulknews](https://github.com/miyagawa/bulknews/commit/03ddde60921a91b4ecdcb13c06a0bf896e0e6364).
+
+## Build without CPAN access
+
+If the image build can't reach CPAN, collect the archives first, on a machine that can:
+
+```sh
+caravan install
+caravan package
+```
+
+`caravan package` copies the CPAN archives, build dependencies included, and an index into `vendor/cache`. Copy `vendor/cache` into the image with the project, and supply local, URL and Git sources separately. Then install from those archives only:
+
+```dockerfile
+RUN caravan install --frozen --cached
+```
+
+## Build on Linux from a Mac
+
+One `cpanfile.snapshot` works on macOS and Linux. If your cpanfile has requirements for one OS only (`if ($^O eq 'linux')`), run `caravan install` on Linux too and commit the pins it adds. Installs and updates on macOS keep them. When new Linux-only requirements appear, run it on Linux again. Otherwise, `--frozen` in the image fails because the snapshot doesn't have those pins.
