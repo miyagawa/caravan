@@ -540,6 +540,16 @@ impl Engine {
     }
 }
 
+/// The variables that tell Module::AutoInstall an installer is running, for make and `make
+/// install` (their `all` target reaches `config`). Its Makefile runs `Makefile.PL
+/// --installdeps` from `config`, and that installs missing prereqs with CPAN.pm unless
+/// PERL5_CPANPLUS_IS_RUNNING is set. With split-deps, make runs while the runtime prereqs
+/// are still installing, so they can be missing then.
+fn installer_running_env() -> [(String, String); 2] {
+    let pid = std::process::id().to_string();
+    [("PERL5_CPAN_IS_RUNNING".to_string(), pid.clone()), ("PERL5_CPANPLUS_IS_RUNNING".to_string(), pid)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,14 +560,4 @@ mod tests {
         assert_eq!(mm_escape_path("/x/my lib"), r#""/x/my\ lib""#);
         assert_eq!(mb_escape_path("/x/my lib"), r#""/x/my lib""#);
     }
-}
-
-/// The variables that tell Module::AutoInstall an installer is running, for make and `make
-/// install` (their `all` target reaches `config`). Its Makefile runs `Makefile.PL
-/// --installdeps` from `config`, and that installs missing prereqs with CPAN.pm unless
-/// PERL5_CPANPLUS_IS_RUNNING is set. With split-deps, make runs while the runtime prereqs
-/// are still installing, so they can be missing then.
-fn installer_running_env() -> [(String, String); 2] {
-    let pid = std::process::id().to_string();
-    [("PERL5_CPAN_IS_RUNNING".to_string(), pid.clone()), ("PERL5_CPANPLUS_IS_RUNNING".to_string(), pid)]
 }
