@@ -251,7 +251,7 @@ struct RunHelp {
     /// With --auto, write the guess into the script's =for cpanfile list, without running it
     #[arg(long)]
     write: bool,
-    /// With --auto, print the guess without installing, running or writing anything
+    /// With --auto, print the guess without installing anything, running the script or writing to it
     #[arg(long)]
     dry_run: bool,
     /// Run with FILE (and FILE.snapshot) instead of the project's cpanfile

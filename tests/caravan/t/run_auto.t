@@ -75,6 +75,13 @@ $app->run("run", "--auto", "-MCwd", "sub/s.pl");
 is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "1\n", "a relative source beside the script, after -MCwd";
 
+# a caravan #! tool with -M before it runs once, as perl's main program, with the module loaded
+$app->write_file("tool.pl", "#!/usr/bin/env -S caravan run --script\nprint \"tool \", (\$INC{'Cwd.pm'} ? 'Cwd' : 'no Cwd'), \" \$0\\n\";\n");
+chmod 0755, $app->dir->child("tool.pl");
+$app->run("run", "--auto", "-MCwd", "./tool.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "tool Cwd ./tool.pl\n", "-M's module, and perl doesn't hand the #! line back";
+
 # a block wins: the scan adds only what it doesn't name
 $app->write_file("block.pl", "=for cpanfile\nTry::Tiny==0.31\n=cut\nuse Try::Tiny;\nuse Class::Tiny;\nprint \"\$Try::Tiny::VERSION\\n\";\n");
 $app->run("run", "--auto", "block.pl");
@@ -97,6 +104,13 @@ like $app->stderr, qr/d\.pl uses Class::Tiny, Try::Tiny$/m, "--write --dry-run s
 unlike $app->dir->child("d.pl")->slurp, qr/cpanfile/, "and doesn't write it";
 $app->run("run", "--dry-run", "d.pl");
 is $app->exit_code, 2, "--dry-run needs --auto";
+$app->run("run", "--auto", "--write", "--dry-run", "--with", "Try::Tiny", "d.pl");
+is $app->exit_code, 2, "--write --dry-run takes what --write takes";
+$app->run("run", "--auto", "--dry-run", "--with", "Try::Tiny=0.31", "d.pl");
+is $app->exit_code, 2, "a bad --with stops a dry run too";
+$app->run("run", "--auto", "--dry-run", "-MClass::Tiny", "nope.pl");
+is $app->exit_code, 2;
+like $app->stderr, qr/nope\.pl isn't a file/, "a missing script, with -M";
 
 # --write: the guess goes into the block, and the script doesn't run
 $app->write_file("w.pl", "#!/usr/bin/env perl\nuse Try::Tiny;\n$probe\n");

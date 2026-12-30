@@ -340,9 +340,11 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         eprintln!("error: caravan run needs a script or a command to run");
         return ExitCode::from(2);
     };
-    // a file with a block is a perl script, whatever its name and #! line
+    // a file with a block is a perl script, whatever its name and #! line; with --auto, the
+    // script can come after perl's switches, and its #! line still counts
+    let script = auto.as_ref().and_then(|_| crate::scan::command_line(&r.rest).script);
     let mut args = vec!["exec".to_string()];
-    args.extend(perl_for(target, r.script || block.is_some() || auto.is_some()));
+    args.extend(perl_for(script.as_deref().unwrap_or(target), r.script || block.is_some() || auto.is_some()));
     args.extend(r.rest);
     crate::project::run_from_main_cli(ctx, args)
 }
@@ -368,7 +370,14 @@ impl AutoFound {
 /// what the block and `--with` don't name
 pub fn auto(r: &RunArgs, block: Option<String>) -> Result<(Option<String>, AutoFound), String> {
     let c = crate::scan::command_line(&r.rest);
-    let script = c.script.clone().filter(|t| Path::new(t).is_file());
+    // perl would stop on a missing script, but only after the install
+    if let Some(t) = c.script.as_ref().filter(|t| !Path::new(t).is_file()) {
+        return Err(format!("caravan run --auto: {t} isn't a file"));
+    }
+    for w in &r.with {
+        with_spec(w)?;
+    }
+    let script = c.script.clone();
     if script.is_none() && c.modules.is_empty() {
         return Err("caravan run --auto needs a script file, or modules on the command line (-MFoo)".into());
     }
@@ -384,24 +393,26 @@ fn with_names(r: &RunArgs) -> Vec<String> {
     r.with.iter().filter_map(|w| with_spec(w).ok()).map(|s| s.module).collect()
 }
 
-fn auto_target(r: &RunArgs) -> Result<&String, String> {
-    r.rest.first().filter(|t| Path::new(t).is_file()).ok_or_else(|| "caravan run --auto --write needs a script file".to_string())
+/// `--write`'s script: just the script, without `--with`, `--refresh` or arguments (also checked
+/// for `--write --dry-run`)
+pub fn write_target(r: &RunArgs) -> Result<&String, String> {
+    let target = r.rest.first().filter(|t| Path::new(t).is_file()).ok_or("caravan run --auto --write needs a script file")?;
+    if r.rest.len() > 1 || !r.with.is_empty() || r.refresh {
+        return Err("caravan run --auto --write only writes the script's =for cpanfile block, and doesn't run it: give it just the script".into());
+    }
+    Ok(target)
 }
 
 /// `--auto --write`: the guess goes into the script's `=for cpanfile` block, and the script
 /// doesn't run, so the block can be checked first
 pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
-    let target = match auto_target(r) {
+    let target = match write_target(r) {
         Ok(t) => t,
         Err(e) => {
             crate::print_error(&e);
             return ExitCode::from(2);
         }
     };
-    if r.rest.len() > 1 || !r.with.is_empty() || r.refresh {
-        crate::print_error("caravan run --auto --write only writes the script's =for cpanfile block, and doesn't run it: give it just the script");
-        return ExitCode::from(2);
-    }
     let result = (|| -> Result<Vec<String>, String> {
         let perl = crate::scan::perl().ok_or("caravan run --auto: no perl on PATH to check core modules with")?;
         let added = crate::scan::added(crate::scan::scan(Some(Path::new(target)), vec![], &[], &perl)?, block, &[]);
@@ -674,7 +685,8 @@ pub(crate) fn perl_for(target: &str, script: bool) -> Vec<String> {
     if !perl {
         vec![]
     } else if file && !perl_shebang(path) {
-        vec!["perl".into(), "-e".into(), RUN_SCRIPT.into()]
+        // `--`: perl's switches before the file (`--auto -MFoo tool`) go to the perl it runs again
+        vec!["perl".into(), "-e".into(), RUN_SCRIPT.into(), "--".into()]
     } else {
         vec!["perl".into()]
     }

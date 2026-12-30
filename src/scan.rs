@@ -70,8 +70,8 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
 }
 
 /// Whether the text after `use NAME [VERSION]` reads as perl: nothing (the list goes on the next
-/// line), `;`, a comment, an import list (`qw(...)`, quotes, `(`, a variable), or a bareword
-/// or `-flag` before `=>`, `,` or `;` (`use constant DEBUG => 0`, `use Mojo::Base -strict`).
+/// line), `;`, a comment, an import list (`qw(...)`, `q{...}`, quotes, `(`, a variable), or a
+/// bareword or `-flag` before `=>`, `,` or `;` (`use constant DEBUG => 0`, `use Mojo::Base -strict;`).
 /// Two words in a row, as in text, don't.
 fn perl_args(r: &str) -> bool {
     let r = r.trim_end();
@@ -85,10 +85,11 @@ fn perl_args(r: &str) -> bool {
         return false;
     }
     let next = r[word.len()..].trim_start();
-    if word == "qw" && next.starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ',' && c != ';' && c != '=') {
+    if matches!(word.as_str(), "qw" | "q" | "qq") && next.starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ',' && c != ';' && c != '=') {
         return true;
     }
-    next.is_empty() || next.starts_with("=>") || next.starts_with([',', ';'])
+    // a word at the end of the line is text ("use the following"), not an argument
+    !word.ends_with(':') && (next.starts_with("=>") || next.starts_with([',', ';']))
 }
 
 /// Whether version `a` is higher than `b`
@@ -321,14 +322,21 @@ pub fn scan(script: Option<&Path>, extra: Vec<Used>, inc: &[String], perl: &Path
 /// module, and a comment (`# requires 'Foo';`) isn't a declaration, so they leave it to the scan.
 pub fn block_modules(block: &str) -> Vec<String> {
     let re = regex::Regex::new(r#"\b(?:requires|test_requires|build_requires|configure_requires)\s*\(?\s*['"]([^'"]+)['"]"#).unwrap();
-    block.lines().flat_map(|l| re.captures_iter(code_part(l)).map(|c| c[1].to_string()).collect::<Vec<_>>()).collect()
+    // comments out, lines kept: a declaration can span lines (`requires(\n 'Foo',\n)`)
+    let code: String = block.lines().map(|l| format!("{}\n", code_part(l))).collect();
+    re.captures_iter(&code).map(|c| c[1].to_string()).collect()
 }
 
 /// A cpanfile line up to its comment: a `#` outside quotes
 fn code_part(line: &str) -> &str {
     let mut quote = None;
+    let mut escaped = false;
     for (i, c) in line.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
         match (quote, c) {
+            (Some(_), '\\') => escaped = true,
             (None, '#') => return &line[..i],
             (None, '\'' | '"') => quote = Some(c),
             (Some(q), _) if c == q => quote = None,
@@ -432,6 +440,7 @@ mod tests {
         assert_eq!(names("use aliased 'Foo::Bar';\nuse autovivification;\nuse constant DEBUG => 0;\nuse Mojo::Base -strict, -signatures;\nuse parent -norequire, 'X';\nuse Exporter\n  qw(import);\nuse POSIX qw/floor/;\nuse Getopt::Long ();\n"),
             vec!["aliased", "autovivification", "constant", "Mojo::Base", "parent", "Exporter", "POSIX", "Getopt::Long"], "lowercase CPAN names, import lists");
         assert_eq!(names("use the --help option\nuse the ssh command like with the remote host use.\nuse pgBadger as follow to exclude\nuse Foo to do this\nuse namespace::autoclean;\n"), vec!["namespace::autoclean"], "text in a string");
+        assert_eq!(names("use the following:\nuse the following\nuse Try::Tiny q{try}, qq{catch};\nuse Foo bar;\n"), vec!["Try::Tiny", "Foo"], "q and qq lists, a bareword before ;");
     }
 
     #[test]
@@ -510,6 +519,7 @@ mod tests {
     fn block_modules_from_cpanfile_lines() {
         assert_eq!(block_modules("requires 'Foo', '1';\nrequires \"Bar\";\nrequires('Baz'); requires 'Two';\non test => sub { requires 'X' };\n"), vec!["Foo", "Bar", "Baz", "Two", "X"]);
         assert_eq!(block_modules("# requires 'Old';\nrequires 'A'; # requires 'B';\nsuggests 'S';\nrecommends 'R';\nconflicts 'C';\nrequires 'H', '== 1'; # '#'\n"), vec!["A", "H"], "comments and declarations that don't install");
+        assert_eq!(block_modules("requires(\n    'Try::Tiny',\n    '== 0.30',\n);\nrequires 'E', 'a\\'#'; requires 'F';\n"), vec!["Try::Tiny", "E", "F"], "across lines, an escaped quote");
         let found = vec!["Foo".into(), "Baz>=1.2".into(), "Qux>=2".into(), "W".into()];
         assert_eq!(added(found, Some("requires 'Foo';\nrequires 'Qux';\n"), &["W".into()]), vec!["Baz>=1.2"]);
     }

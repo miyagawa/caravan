@@ -1629,6 +1629,12 @@ fn real_main() -> ExitCode {
             if r.write && !r.dry_run {
                 return script::write(&r, block.as_deref());
             }
+            if r.write
+                && let Err(e) = script::write_target(&r)
+            {
+                print_error(&e);
+                return ExitCode::from(2);
+            }
             let (block, auto) = if r.auto {
                 match script::auto(&r, block) {
                     Ok((b, a)) => (b, Some(a)),
