@@ -235,11 +235,14 @@ struct State {
     step_ms: [(u64, u64); 3],
 }
 
-/// A dist's build as the slot ranking sees it: whether it compiles C, and which steps it
-/// has left
+/// A dist's build as the slot ranking sees it: whether it compiles C (and how much), and
+/// which steps it has left
 #[derive(Clone, Copy, Default)]
 struct BuildNode {
     xs: bool,
+    /// KB of C sources (`c_source_kb`), for a C build's estimate and for `long_build`; 0 with
+    /// long-first off, so no build is long then and efficiency-cores does nothing either
+    c_kb: u64,
     configured: bool,
     built: bool,
 }
@@ -248,6 +251,15 @@ struct BuildNode {
 /// Makefile.PL ~0.25s, a pure-Perl make ~0.3s, an XS one ~1s and more)
 const STEP_MS_PRIOR: [u64; 3] = [250, 300, 1000];
 
+/// A C build's time grows with its C sources: about 1 ms per KB on an Apple M4 building one
+/// at a time (the 1,000 dists at the top of the CPAN river), so DBD-SQLite's 10 MB of
+/// sqlite3.c takes 10 s where most C builds take a fraction of one
+const C_MS_PER_KB: u64 = 1;
+
+/// A build estimated to take this long goes with the configure steps for a slot (long-first).
+/// At C_MS_PER_KB that is 3 MB of sources, the figure reference::DISABLE and DESIGN.md give
+const LONG_BUILD_MS: u64 = 3000;
+
 impl State {
     /// A step's estimated time, ms: this run's mean for its kind, the prior counted as one sample
     fn step_ms(&self, kind: usize) -> u64 {
@@ -255,12 +267,25 @@ impl State {
         (STEP_MS_PRIOR[kind] + sum) / (1 + n)
     }
 
+    /// Whether `task`'s build is a long one (long-first): C sources whose size alone says
+    /// LONG_BUILD_MS or more. Not the run's mean, which one slow build would raise for all
+    fn long_build(&self, task: TaskId) -> bool {
+        self.builds.get(&task).is_some_and(|b| b.xs && b.c_kb * C_MS_PER_KB >= LONG_BUILD_MS)
+    }
+
+    /// A build step's estimated time, ms: the mean for its kind, or for a C build with more
+    /// sources than usual, what their size says
+    fn build_ms(&self, b: &BuildNode) -> u64 {
+        let mean = self.step_ms(if b.xs { 2 } else { 1 });
+        if b.xs { mean.max(b.c_kb * C_MS_PER_KB) } else { mean }
+    }
+
     /// The estimated time `task` still needs for its own steps; 0 for a task that only waits
     /// for another (a second module of a dist, a pinned source)
     fn remaining_ms(&self, task: TaskId) -> u64 {
         let Some(b) = self.builds.get(&task) else { return 0 };
         let configure = if b.configured { 0 } else { self.step_ms(0) };
-        let build = if b.built { 0 } else { self.step_ms(if b.xs { 2 } else { 1 }) };
+        let build = if b.built { 0 } else { self.build_ms(b) };
         configure + build
     }
 
@@ -395,6 +420,9 @@ pub struct Engine {
     /// work_name (AUTHOR/Foo-1.0.tar.gz) -> its lookahead fetch
     ahead_cells: Mutex<HashMap<String, lookahead::AheadCell>>,
     built_dists: AtomicUsize,
+    /// long builds running now (`long_build`), which the other steps make way for
+    /// (`efficiency-cores`)
+    long_builds: AtomicUsize,
     /// dists that weren't built because their dependencies failed: name => what failed
     bailed: Mutex<BTreeMap<String, Vec<String>>>,
     /// dists whose requirement on perl the perl in use doesn't meet: name => that requirement
@@ -431,6 +459,48 @@ pub struct Paths {
 enum StepKind {
     Configure,
     Build,
+}
+
+thread_local! {
+    /// this thread is running a long build's steps, which don't make way for themselves.
+    /// `run_build` runs its steps (make, test) on the thread that called it, and one thread
+    /// runs one build at a time, so a flag per thread is enough
+    static IN_LONG_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A long build running on this thread, counted in `Engine::long_builds` until dropped
+struct LongBuild<'a>(&'a AtomicUsize);
+
+impl<'a> LongBuild<'a> {
+    fn start(n: &'a AtomicUsize) -> Self {
+        n.fetch_add(1, Ordering::SeqCst);
+        IN_LONG_BUILD.set(true);
+        LongBuild(n)
+    }
+}
+
+impl Drop for LongBuild<'_> {
+    fn drop(&mut self) {
+        IN_LONG_BUILD.set(false);
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// KB of C and C++ sources (.c, .xs, .cc, .cpp; headers left out) in an unpacked dist,
+/// outside blib, t and .git, to 6 directory levels (a bound on the walk; sources aren't
+/// deeper than that)
+fn c_source_kb(dir: &Path) -> u64 {
+    fn walk(d: &Path, depth: usize) -> u64 {
+        let Ok(rd) = std::fs::read_dir(d) else { return 0 };
+        rd.flatten()
+            .map(|e| match e.file_type() {
+                Ok(t) if t.is_dir() && depth > 0 && !matches!(e.file_name().to_str(), Some("blib" | "t" | ".git")) => walk(&e.path(), depth - 1),
+                Ok(t) if t.is_file() && e.path().extension().is_some_and(|x| ["c", "xs", "cc", "cpp"].iter().any(|c| x == *c)) => e.metadata().map_or(0, |m| m.len()),
+                _ => 0,
+            })
+            .sum()
+    }
+    walk(dir, 6) / 1024
 }
 
 /// Whether a dist has C to compile: an .xs or .c file at its top or in xs/ or src/ (where
@@ -611,6 +681,7 @@ impl Engine {
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
             built_dists: AtomicUsize::new(0),
+            long_builds: AtomicUsize::new(0),
             bailed: Mutex::new(BTreeMap::new()),
             perl_needed: Mutex::new(BTreeMap::new()),
             unreachable: Mutex::new(BTreeMap::new()),
@@ -1981,7 +2052,11 @@ impl Engine {
     /// ("Already tried").
     fn build_start(&self, mut w: Box<Work>) -> Next {
         let (Some(dir), id, depth) = (w.dir.clone(), w.id, w.depth) else { return Next::Done(w, DepOutcome::Failed) };
-        self.state.lock().unwrap().builds.insert(id, BuildNode { xs: compiles_c(&dir), ..Default::default() });
+        let xs = compiles_c(&dir);
+        // with long-first off, nothing is measured: C builds are estimated by the mean alone,
+        // and none is long
+        let c_kb = if xs && !self.opts.settings.disabled("long-first") { c_source_kb(&dir) } else { 0 };
+        self.state.lock().unwrap().builds.insert(id, BuildNode { xs, c_kb, ..Default::default() });
         self.queue_requirements(&dir);
         let early = self.opts.notest
             && self.opts.jobs > 1
@@ -2412,6 +2487,8 @@ impl Engine {
     /// build it with
     fn run_build(&self, w: &mut Work) -> Option<bool> {
         let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_ref()) else { return None };
+        // counted while this build runs, so that other steps make way for it (efficiency-cores)
+        let _running = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).long_build(w.id).then(|| LongBuild::start(&self.long_builds));
         let dir = dir.as_path();
         let (job, meta, distname) = (&mut w.job, &b.meta, b.distname.as_str());
         let perl = self.perl.path.to_string_lossy().into_owned();
@@ -2663,31 +2740,36 @@ impl Engine {
     /// A build slot's priority for the next `step` of task `id` in `dir`: its level, and
     /// its rank within the level (the estimated chain of work waiting on the step)
     fn cpu_priority(&self, id: TaskId, urgent: bool, dir: &Path, step: StepKind) -> (usize, u64) {
-        let rank = if self.opts.settings.disabled("chain-first") {
-            0
-        } else {
+        let (rank, long) = {
             let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let own = match (step, st.builds.get(&id)) {
-                (_, None) => 0,
-                (StepKind::Configure, _) => st.remaining_ms(id),
-                (StepKind::Build, Some(b)) => st.step_ms(if b.xs { 2 } else { 1 }),
+            let rank = if self.opts.settings.disabled("chain-first") {
+                0
+            } else {
+                let own = match (step, st.builds.get(&id)) {
+                    (_, None) => 0,
+                    (StepKind::Configure, _) => st.remaining_ms(id),
+                    (StepKind::Build, Some(b)) => st.build_ms(b),
+                };
+                st.chain_ms(id, own)
             };
-            st.chain_ms(id, own)
+            (rank, step == StepKind::Build && st.long_build(id))
         };
         let urgent = !self.opts.settings.disabled("config-first") && (urgent || self.urgent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id));
-        (self.slot_level(urgent, dir, step), rank)
+        (self.slot_level(urgent, long, dir, step), rank)
     }
 
     /// Who gets a free build slot first: what some dist needs before it can
     /// configure; then configure steps, which find the rest of the tree, so a long
-    /// build deep in it starts sooner; then builds that compile C, the longest steps; then
-    /// the rest.
-    fn slot_level(&self, urgent: bool, dir: &Path, step: StepKind) -> usize {
+    /// build deep in it starts sooner, and with them a long C build (long-first), which is
+    /// a chain of its own; then builds that compile C, the longest steps; then the rest.
+    fn slot_level(&self, urgent: bool, long: bool, dir: &Path, step: StepKind) -> usize {
         if urgent {
             return crate::sync::LEVELS - 1;
         }
         match step {
             StepKind::Configure if !self.opts.settings.disabled("discover-first") => 2,
+            // level 2 whether or not discover-first is on
+            StepKind::Build if long => 2,
             StepKind::Build if !self.opts.settings.disabled("xs-first") && compiles_c(dir) => 1,
             _ => 0,
         }
@@ -2935,6 +3017,63 @@ fn upgrade_toolchain(deps: &mut Vec<Dep>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a C build's estimate: the run's mean, or what its sources' size says when that's more;
+    /// a pure-Perl build's is the mean whatever its size
+    #[test]
+    fn build_estimate_from_c_sources() {
+        let st = State::default();
+        let xs_mean = st.step_ms(2);
+        assert_eq!(st.build_ms(&BuildNode { xs: true, c_kb: 10, ..Default::default() }), xs_mean);
+        assert_eq!(st.build_ms(&BuildNode { xs: true, c_kb: 10_000, ..Default::default() }), 10_000 * C_MS_PER_KB);
+        assert_eq!(st.build_ms(&BuildNode { xs: false, c_kb: 10_000, ..Default::default() }), st.step_ms(1));
+        let mut st = State::default();
+        st.builds.insert(1, BuildNode { xs: true, c_kb: 10_000, ..Default::default() });
+        assert_eq!(st.remaining_ms(1), st.step_ms(0) + 10_000 * C_MS_PER_KB, "an unconfigured dist: configure, then its long build");
+    }
+
+    /// a long build is one whose C sources alone say LONG_BUILD_MS: the mean doesn't make one
+    #[test]
+    fn long_build_by_size() {
+        let mut st = State::default();
+        let kb = LONG_BUILD_MS / C_MS_PER_KB;
+        st.builds.insert(1, BuildNode { xs: true, c_kb: kb, ..Default::default() });
+        st.builds.insert(2, BuildNode { xs: true, c_kb: kb - 1, ..Default::default() });
+        st.builds.insert(3, BuildNode { xs: false, c_kb: kb * 10, ..Default::default() });
+        st.step_ms[2] = (20_000, 1);
+        assert!(st.long_build(1));
+        assert!(!st.long_build(2), "just under the threshold, though the mean is above it");
+        assert!(!st.long_build(3), "not a C build");
+        assert!(!st.long_build(4), "no such task");
+    }
+
+    /// the guard counts a long build and marks its thread until dropped
+    #[test]
+    fn long_build_guard() {
+        let n = AtomicUsize::new(0);
+        let g = LongBuild::start(&n);
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        assert!(IN_LONG_BUILD.get());
+        drop(g);
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+        assert!(!IN_LONG_BUILD.get());
+    }
+
+    /// C and C++ sources count, headers and what's under blib, t and .git don't
+    #[test]
+    fn c_source_kb_counts_sources() {
+        let dir = std::env::temp_dir().join(format!("caravan-c-kb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = dir.as_path();
+        for (path, kb) in [("Foo.xs", 2), ("sqlite3.c", 40), ("src/lib/a.cpp", 3), ("src/b.cc", 1), ("sqlite3.h", 50), ("blib/arch/x.c", 50), ("t/fixture.c", 50), (".git/x.c", 50), ("lib/Foo.pm", 50)] {
+            let f = d.join(path);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, vec![b'x'; kb * 1024]).unwrap();
+        }
+        assert_eq!(c_source_kb(d), 46);
+        assert_eq!(c_source_kb(&d.join("missing")), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// two sources with one archive name are two owners; a PAUSE path without an author
     /// stays in `_`
