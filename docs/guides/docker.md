@@ -120,3 +120,5 @@ RUN caravan install --frozen --cached
 ## Build on Linux from a Mac
 
 One `cpanfile.snapshot` works on macOS and Linux. If your cpanfile has requirements for one OS only (`if ($^O eq 'linux')`), run `caravan install` on Linux too and commit the pins it adds. Installs and updates on macOS keep them. When new Linux-only requirements appear, run it on Linux again. Otherwise, `--frozen` in the image fails because the snapshot doesn't have those pins.
+
+The same goes for a module that a dependency requires only on some systems, such as Mozilla::CA, which IO::Socket::SSL requires on macOS. Once you have run `caravan install` on Linux, installs and updates on the Mac keep the Linux pins, even when a dependency moves to a new release. Caravan can't tell such a pin from one that nothing needs any more. To drop the stale ones, run `caravan prune`, then `caravan install` on Linux, and commit the snapshot.

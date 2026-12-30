@@ -2,7 +2,7 @@
 //! `caravan help CMD` (long), and the man pages (`caravan generate man DIR`) all come from the
 //! clap definitions here and in main.rs, libs.rs and tool.rs.
 //!
-//! Some commands parse their own arguments (add, remove, update, diff, test-deps, exec, run,
+//! Some commands parse their own arguments (add, remove, update, prune, diff, test-deps, exec, run,
 //! perl): clap can't say what they take (caravan run's script arguments, add's `--test` that
 //! names a section). Their clap commands take the arguments as they are, and the structs
 //! here describe them for the help and the man pages only (`command`).
@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// The commands of the main CLI that clap only passes arguments to, described here
-const OWN_PARSERS: &[&str] = &["add", "remove", "update", "diff", "test-deps", "exec", "run", "perl"];
+const OWN_PARSERS: &[&str] = &["add", "remove", "update", "prune", "diff", "test-deps", "exec", "run", "perl"];
 
 /// The front ends: no man pages, a short help page each
 pub(crate) const FRONT_ENDS: &[&str] = &["cpanm", "cpm", "carmel", "carton"];
@@ -176,6 +176,21 @@ struct UpdateHelp {
 }
 
 #[derive(Args)]
+#[command(long_about = PRUNE_LONG, after_long_help = PRUNE_EXAMPLES)]
+struct PruneHelp {
+    #[command(flatten)]
+    pure_perl: PurePerlOpts,
+    #[command(flatten)]
+    cooldown: CooldownOpts,
+    #[command(flatten)]
+    index: IndexOpts,
+    #[command(flatten)]
+    cpanfile: CpanfileOpt,
+    #[command(flatten)]
+    output: OutputOpts,
+}
+
+#[derive(Args)]
 #[command(long_about = DIFF_LONG, after_long_help = DIFF_EXAMPLES, override_usage = "caravan diff [OPTIONS] [REF | OLD NEW]")]
 struct DiffHelp {
     /// Leave out the changelog entries
@@ -317,6 +332,7 @@ pub(crate) fn command() -> clap::Command {
                 "add" => AddHelp::augment_args(sub),
                 "remove" => RemoveHelp::augment_args(sub),
                 "update" => UpdateHelp::augment_args(sub),
+                "prune" => PruneHelp::augment_args(sub),
                 "diff" => DiffHelp::augment_args(sub),
                 "test-deps" => TestDepsHelp::augment_args(sub),
                 "exec" => ExecHelp::augment_args(sub),
@@ -832,8 +848,8 @@ build cache (~/.caravan/builds/ by default). Project commands look for a
 cpanfile here or in a parent directory, up to the Git root; --cpanfile FILE
 names another.
 
-The commands that install (install, add, remove, update, test-deps, run, lib
-install) take -q (quiet) and -v / -vv (verbose), before or after the command
+The commands that install (install, add, remove, update, prune, test-deps, run,
+lib install) take -q (quiet) and -v / -vv (verbose), before or after the command
 name: caravan -q install. lib look takes -v.
 For existing scripts, you can symlink cpanm, cpm, carton or carmel to caravan.
 
@@ -903,6 +919,13 @@ requirements for one OS only (if ($^O eq 'linux')), run caravan install on that
 OS too and commit the pins it adds. Installs and updates on other systems keep
 them. When new requirements for that OS appear, run it there again.
 
+The same goes for a module that a dependency requires only on some systems,
+such as Mozilla::CA, which IO::Socket::SSL requires on macOS. Once a Mac has
+pinned it, installs and updates on Linux keep the pin, even when IO::Socket::SSL
+moves to a new release. Caravan can't tell such a pin from one that nothing
+needs any more. To drop the stale ones, run caravan prune, then caravan install
+on each other OS, and commit the snapshot.
+
 --frozen installs the snapshot's versions, for CI and deploys. It never changes
 or writes the snapshot. It fails if there's no snapshot, or if the
 cpanfile needs something the snapshot doesn't have. Without
@@ -957,7 +980,7 @@ optional, put the requires lines in a feature.
 compiler or a fatpacked script. If a distribution compiles XS anyway (it has
 no pure-Perl fallback), it installs as it is, with a warning that names the
 compiled extension. caravan add, update,
-remove and run keep the choice; a plain caravan install goes back to
+prune, remove and run keep the choice; a plain caravan install goes back to
 caravan.toml's pure-perl (or CARAVAN_PURE_PERL). Caravan builds with
 PUREPERL_ONLY=1 (or --pureperl-only for Build.PL) and keeps those builds apart,
 in ~/.caravan/builds/<perl>-<arch>-pp/.
@@ -1065,6 +1088,11 @@ name the module to take the CPAN release. Foo@VERSION takes that exact version, 
 developer (TRIAL) release too. A Git source takes its branch's new commit. To
 change a requirement, use caravan add 'Foo>=2'.
 
+cpanfile.snapshot keeps the pins that another OS needs, such as a module that a
+dependency requires only on macOS, though this machine doesn't install them.
+Caravan can't tell those from pins that nothing needs any more, so a stale pin
+stays until you run caravan prune.
+
 caravan update also checks the new versions for security advisories (see caravan
 audit).";
 
@@ -1075,6 +1103,25 @@ pub(crate) const UPDATE_EXAMPLES: &str = "Examples:
   caravan update --cooldown 3d --cooldown-exempt Plack Plack
                                Take a new Plack, but hold its dependencies back
   caravan diff                 Review the changes since the last commit";
+
+pub(crate) const PRUNE_LONG: &str = "Drop the pins in cpanfile.snapshot that this machine doesn't need, and install the project.
+
+cpanfile.snapshot keeps the pins that another OS needs, such as a module that a
+dependency requires only on macOS, though this machine doesn't install them.
+Caravan can't tell those from pins that nothing needs any more, such as those
+of a removed dependency, so caravan install and caravan update keep them both.
+caravan prune drops them, stale ones and another OS's alike. Like caravan
+install, it keeps the other pins at their versions if the cpanfile allows them.
+With lock-test-deps, it also drops the test-only pins that this machine's tests
+don't need.
+
+It keeps what the cpanfile requires on macOS, Linux and Windows (its $^O
+branches), and a pin whose module your perl has its own copy of. After it, run
+caravan install on each other OS and commit cpanfile.snapshot.";
+
+pub(crate) const PRUNE_EXAMPLES: &str = "Examples:
+  caravan prune                Drop the pins this machine doesn't need
+  caravan diff                 Review what it dropped";
 
 pub(crate) const DIFF_LONG: &str = "Compare cpanfile.snapshot with the last Git commit, or two snapshots, and read what changed.
 
@@ -1110,9 +1157,9 @@ If you set lock-test-deps, Caravan pins one version of each module. If a test
 requirement needs a newer version, Caravan raises the pin. If it conflicts with
 another requirement, the install fails. The test-only modules stay off @INC for
 caravan exec and caravan run, and out of local/. If only another OS's tests
-need a pin, caravan install keeps it; a full caravan update drops it, and that
-OS's next install adds it again. When you turn the setting off, the next
-caravan install drops the test-only pins.
+need a pin, caravan install and caravan update keep it; caravan prune drops it,
+and that OS's next install adds it again. When you turn the setting off, the
+next caravan install drops the test-only pins.
 
 A suite that prints nothing for 30 minutes is stopped: caravan.toml's
 test-timeout sets another limit, and --timeout one for this run.";
@@ -1593,7 +1640,7 @@ mod tests {
         // the public commands, listed here and not taken from the parser, so a command
         // hidden by mistake fails
         let mut want: Vec<String> = ["caravan.1", "caravan-toml.5", "caravan-env.7"].map(String::from).to_vec();
-        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "remove", "run", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
+        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "prune", "remove", "run", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
             want.push(format!("caravan-{c}.1"));
         }
         for (c, subs) in [("lib", &["info", "install", "list", "look", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {

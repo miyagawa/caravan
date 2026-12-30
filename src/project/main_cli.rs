@@ -1,4 +1,4 @@
-//! The main CLI's project commands (caravan install, add, remove, update, list, tree, info,
+//! The main CLI's project commands (caravan install, add, remove, update, prune, list, tree, info,
 //! audit, diff, package, test-deps, exec): their options, the project lock, their errors
 //! and exit codes, on [`App`]'s operations.
 
@@ -31,7 +31,7 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
         _ => crate::event::set_verbosity(crate::event::Verbosity::Normal),
     }
     // CARAVAN_TRACE: the commands that install say how they install, and why, up front
-    if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "reinstall" | "audit")) {
+    if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "prune" | "reinstall" | "audit")) {
         if args[0] != "audit" || args.iter().any(|a| a == "--fix") {
             ctx.warn_caravan_test();
         }
@@ -42,7 +42,7 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
 
 /// The commands that take caravan's -q, -v and -vv (the others' arguments are their own)
 fn takes_verbosity(cmd: &str) -> bool {
-    matches!(cmd, "install" | "add" | "remove" | "update" | "reinstall" | "test-deps")
+    matches!(cmd, "install" | "add" | "remove" | "update" | "prune" | "reinstall" | "test-deps")
 }
 
 /// The main CLI's -q, -v and -vv in one of its commands' arguments (before any `--`), as its
@@ -102,7 +102,7 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     // command that writes the snapshot takes it, and test-deps, which reads it and
     // builds what the suites need, so it never reads a half-written one;
     // audit --fix updates
-    let writes_snapshot = matches!(cmd.as_str(), "install" | "update" | "reinstall" | "add" | "remove" | "test-deps") || cmd == "audit" && args.iter().any(|a| a == "--fix");
+    let writes_snapshot = matches!(cmd.as_str(), "install" | "update" | "prune" | "reinstall" | "add" | "remove" | "test-deps") || cmd == "audit" && args.iter().any(|a| a == "--fix");
     // caravan add's arguments and names, before the lock: a bad one leaves nothing behind, not
     // even .caravan/lock
     if cmd == "add"

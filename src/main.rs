@@ -115,6 +115,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Drop the pins in cpanfile.snapshot that this machine doesn't need
+    #[command(disable_help_flag = true)]
+    Prune {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Compare snapshots and read the changes in each release
     #[command(disable_help_flag = true)]
     Diff {
@@ -828,7 +834,7 @@ fn run_is_help(args: &[String]) -> bool {
 fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), String> {
     let Some(cmd) = argv.get(1).cloned() else { return Ok((argv, None)) };
     let leading = matches!(cmd.as_str(), "exec" | "run");
-    if !leading && !matches!(cmd.as_str(), "add" | "remove" | "rm" | "update" | "diff" | "test-deps") {
+    if !leading && !matches!(cmd.as_str(), "add" | "remove" | "rm" | "update" | "prune" | "diff" | "test-deps") {
         return Ok((argv, None));
     }
     let mut out: Vec<String> = argv[..2].to_vec();
@@ -870,7 +876,7 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
     }
     let cmd = &argv[1 + n..];
     let words = match cmd.first().map(String::as_str) {
-        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "test-deps" | "run") => 1,
+        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "test-deps" | "run") => 1,
         Some("lib") if cmd.get(1).is_some_and(|c| c == "install" || c == "look") => 2,
         _ => return argv,
     };
@@ -883,7 +889,7 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
 
 /// The commands that pick versions and take `--cooldown`
 fn takes_cooldown(argv: &[String]) -> bool {
-    argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "info" | "lib" | "test-deps" | "audit"))
+    argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "list" | "info" | "lib" | "test-deps" | "audit"))
 }
 
 /// Whether the command may pick versions, so the cooldown in effect is checked at startup:
@@ -934,7 +940,7 @@ fn take_cooldown(argv: Vec<String>) -> Result<Vec<String>, String> {
 /// and `--default-index`: not `exec` and `run`, whose arguments are the command's
 fn takes_indexes(argv: &[String]) -> bool {
     match argv.get(1).map(String::as_str) {
-        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "info" | "test-deps" | "audit" | "package" | "diff") => true,
+        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "list" | "info" | "test-deps" | "audit" | "package" | "diff") => true,
         Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade" | "look" | "info")),
         _ => false,
     }
@@ -1555,6 +1561,7 @@ fn real_main() -> ExitCode {
         Command::Add { args } if wants_help(&args) => help::print_for(&["add"], &args),
         Command::Remove { args } if wants_help(&args) => help::print_for(&["remove"], &args),
         Command::Update { args } if wants_help(&args) => help::print_for(&["update"], &args),
+        Command::Prune { args } if wants_help(&args) => help::print_for(&["prune"], &args),
         Command::Add { args } => {
             if let Err(code) = refuse_test("add", &args, false) {
                 return code;
@@ -1575,6 +1582,13 @@ fn real_main() -> ExitCode {
             }
             let (args, pp) = take_pure_perl(args);
             in_project("update", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("update".to_string()).chain(args).collect()))
+        }
+        Command::Prune { args } => {
+            if let Err(code) = refuse_test("prune", &args, true) {
+                return code;
+            }
+            let (args, pp) = take_pure_perl(args);
+            in_project("prune", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("prune".to_string()).chain(args).collect()))
         }
         Command::Exec { args } if is_help(&args) => help::print_for(&["exec"], &args),
         Command::Run { args } if run_is_help(&args) => help::print_for(&["run"], &args),
