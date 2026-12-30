@@ -8,7 +8,7 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
 - Added the list of build shortcuts that `CARAVAN_DISABLE` and `install.disable` take, each with what it does, to `caravan help env`, `caravan help toml`, the man pages and the website's command reference.
 - Improved build speed for distributions with a `Makefile.PL`. Caravan now tells ExtUtils::MakeMaker which perl is running it, so MakeMaker doesn't start that perl again to check it. On an Apple M5 Max, configure steps take about 15% less time, and Dist::Zilla installs about 5% faster. On machines where starting a process is slow, such as Macs with endpoint security software, the gain is larger (#7).
   - To turn it off, set `CARAVAN_DISABLE=mm-perl`.
-- Fixed a bug where `caravan install --frozen` explained a pinned distribution that didn't install by CPAN's latest release, not the release the snapshot pins. The error could name a release that was never built, or say the cooldown held back a release the snapshot pins. Caravan now names the pinned release and why it didn't install (#10).
+- Fixed a bug where `caravan install --frozen` explained a pinned distribution that didn't install by CPAN's latest release, not the release the snapshot pins. The error could name a release that was never built, or say the cooldown held back a release the snapshot pins. Caravan now names the pinned release and why it didn't install (#10, #11).
 - Added a warning when `CARAVAN_DISABLE` or `install.disable` names a build shortcut that Caravan doesn't know, such as a typo. Caravan ignores the name and goes on with the others.
 
 ## 1.0.2 - 2026-12-29
