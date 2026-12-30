@@ -1,0 +1,1 @@
+- Added `CARAVAN_CPANFILE`. If you set it, the project commands use that cpanfile, as `--cpanfile` does, so a shell or a CI job can pick one without passing `--cpanfile` to every command. If you pass `--cpanfile`, it wins.

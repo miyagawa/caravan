@@ -32,18 +32,24 @@ fn absolute_cpanfile(p: &str) -> PathBuf {
     }
 }
 
-/// Set the cpanfile `--cpanfile` named, if any. Called once,
-/// before anything looks the project up. Err: `--cpanfile` named a file that isn't there.
-pub(crate) fn set_named(arg: Option<&str>) -> Result<(), String> {
+/// CARAVAN_CPANFILE, if it's set and not empty
+pub(crate) fn env_cpanfile() -> Option<String> {
+    std::env::var("CARAVAN_CPANFILE").ok().filter(|f| !f.is_empty())
+}
+
+/// Set the cpanfile `--cpanfile` named, else CARAVAN_CPANFILE (`from_env`), if any. Called
+/// once, before anything looks the project up. Err: it named a file that isn't there.
+pub(crate) fn set_named(arg: Option<&str>, from_env: bool) -> Result<(), String> {
+    let what = |a: &str| if from_env { format!("CARAVAN_CPANFILE={a}") } else { format!("--cpanfile {a}") };
     let named = match arg {
         Some("") => return Err("--cpanfile needs a file".into()),
         Some(a) => {
             let p = absolute_cpanfile(a);
             if p.exists() && !p.is_file() {
-                return Err(format!("--cpanfile {a}: {}", crate::cpanfile::NOT_A_FILE));
+                return Err(format!("{}: {}", what(a), crate::cpanfile::NOT_A_FILE));
             }
             if !p.is_file() {
-                return Err(format!("--cpanfile {a}: there's no {}", p.display()));
+                return Err(format!("{}: there's no {}", what(a), p.display()));
             }
             Some(p)
         }
