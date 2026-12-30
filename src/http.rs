@@ -710,6 +710,8 @@ impl Http {
     /// together under a lock on their directory, so two refreshes at once don't leave one's
     /// copy with the other's validators.
     pub fn mirror_checked(&self, url: &str, dest: &Path, check: &dyn Fn(&Path) -> std::result::Result<(), String>) -> Result<bool> {
+        let web = test_web_index(url);
+        let url = web.as_deref().unwrap_or(url);
         if file_url_path(url).is_some() {
             forget_validators(dest);
             return self.download(url, dest);
@@ -884,6 +886,17 @@ pub fn uri_escape(s: &str) -> String {
 }
 
 
+
+/// CARAVAN_TEST_WEB=DIR: a CPAN host's index (`/modules/02packages.details.txt.gz`, of
+/// cpan.metacpan.org, the default mirror) from DIR/public/<host>/modules, when the test wrote
+/// one there (`Caravan::Test::Web->public_index`), so a test can stand in for public CPAN's
+/// 02packages. Without it, the index is fetched as it always is.
+fn test_web_index(url: &str) -> Option<String> {
+    let dir = std::env::var_os("CARAVAN_TEST_WEB").filter(|d| !d.is_empty())?;
+    let (host, rest) = crate::indexes::CPAN_ARCHIVES.iter().find_map(|h| Some((h, url.strip_prefix(h)?.strip_prefix("/modules/")?)))?;
+    let file = Path::new(&dir).join("public").join(host.strip_prefix("https://").unwrap_or(host)).join("modules").join(rest);
+    file.is_file().then(|| file_url(&file))
+}
 
 /// CARAVAN_TEST_WEB=DIR (caravan's tests): each of CPAN's archive hosts (www.cpan.org,
 /// cpan.metacpan.org, backpan) serves DIR/<host>/authors/id, as `cooldown::web` stands DIR in

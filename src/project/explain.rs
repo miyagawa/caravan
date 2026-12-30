@@ -113,14 +113,18 @@ impl App {
         }
         let req = Requirement::parse(req).unwrap_or_default();
         // the main CLI's --frozen: the snapshot says which release it is; no index is asked
-        // to explain it
-        if self.frozen.get() && self.index_set().is_some() {
-            let Some(name) = self.snapshot().ok().flatten().and_then(|s| s.find_module(module).map(|d| d.name.clone())) else {
+        // to explain it, and its latest release and the cooldown don't matter
+        if self.frozen.get() {
+            // the module's version in the pinned release, for the `< V` that skips it
+            let Some((name, version)) = self.snapshot().ok().flatten().and_then(|s| s.find_module(module).map(|d| (d.name.clone(), d.provides.get(module).cloned().flatten().unwrap_or_else(|| d.info().version)))) else {
                 return format!("error: {module} isn't in cpanfile.snapshot, and --frozen installs only what it pins\n");
             };
             if let Some(deps) = self.bailed.borrow().get(&name) {
                 let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
                 if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
+                    return e;
+                }
+                if let Some(e) = self.explain_perl_too_new(&name, module, &version) {
                     return e;
                 }
                 return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
@@ -214,7 +218,8 @@ impl App {
             return vec![];
         }
         let Ok(Some(snapshot)) = self.snapshot() else { return vec![] };
-        deps.iter().filter(|d| snapshot.find_module(d).is_none() && !self.core().contains_key(**d)).map(|d| d.to_string()).collect()
+        // a perl too old for it isn't a module to pin: `explain_perl_too_new` says so
+        deps.iter().filter(|d| **d != "perl" && snapshot.find_module(d).is_none() && !self.core().contains_key(**d)).map(|d| d.to_string()).collect()
     }
 
     /// The main CLI's error for `dist`, which stopped because --frozen couldn't install

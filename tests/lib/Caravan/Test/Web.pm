@@ -39,7 +39,8 @@ sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 # Makefile.PL; abstract => TEXT,
 # resources => { homepage => URL, ... } and optional_features => { NAME => {...} } go into its META;
 # pod => 1 gives the module POD, so a build with man pages makes one; static => 1 opts in to
-# static install (x_static_install); hosts => [...] the CPAN hosts whose authors/id has the
+# static install (x_static_install); dynamic => 1 sets dynamic_config, so what its Makefile.PL
+# requires counts; hosts => [...] the CPAN hosts whose authors/id has the
 # archive (default cpan.metacpan.org, the mirror; www.cpan.org and backpan.perl.org are the
 # others of CPAN's archive chain)
 sub release {
@@ -52,7 +53,7 @@ sub release {
         name => $name, version => $version, abstract => $opt{abstract} || 'test', author => ['test'], license => ['perl_5'],
         $opt{resources} ? (resources => $opt{resources}) : (),
         $opt{optional_features} ? (optional_features => $opt{optional_features}) : (),
-        dynamic_config => 0, release_status => 'stable',
+        dynamic_config => $opt{dynamic} ? 1 : 0, release_status => 'stable',
         'meta-spec' => { version => 2 },
         prereqs => { runtime => { requires => $requires }, $opt{configure_requires} ? (configure => { requires => $opt{configure_requires} }) : (), $opt{test_requires} ? (test => { requires => $opt{test_requires} }) : () },
         $opt{static} ? (x_static_install => 1) : (),
@@ -140,9 +141,20 @@ sub _index {
         $f->spew($history{$pkg});
     }
     my $rows = join "", map { sprintf "%-40s %s  %s\n", @{$latest{$_}} } sort keys %latest;
-    $self->{dir}->child('cpan.metacpan.org/modules')->mkpath;
     my $text = "File: 02packages.details.txt\nLine-Count: " . (keys %latest) . "\n\n$rows";
-    gzip \$text => $self->{dir}->child('cpan.metacpan.org/modules/02packages.details.txt.gz')->stringify or die $GzipError;
+    for my $dir ('cpan.metacpan.org', $self->{public_index} ? 'public/cpan.metacpan.org' : ()) {
+        $self->{dir}->child("$dir/modules")->mkpath;
+        gzip \$text => $self->{dir}->child("$dir/modules/02packages.details.txt.gz")->stringify or die $GzipError;
+    }
+}
+
+# Public CPAN's 02packages (https://cpan.metacpan.org/modules/, read from public/) lists the
+# releases too, as the mirror's does: what a project with no mirror or index looks a module's
+# latest release up in
+sub public_index {
+    my $self = shift;
+    $self->{public_index} = 1;
+    $self->_index;
 }
 
 1;

@@ -10,6 +10,7 @@ Changes to Caravan by release. The newest release is first. Changes not yet rele
   - To turn both off, set `CARAVAN_DISABLE=long-first`. To turn off only the lower priority on Macs, set `CARAVAN_DISABLE=efficiency-cores`.
 - Improved build speed for distributions with a `Makefile.PL`. Caravan now tells ExtUtils::MakeMaker which perl is running it, so MakeMaker doesn't start that perl again to check it. On an Apple M5 Max, configure steps take about 15% less time, and Dist::Zilla installs about 5% faster. On machines where starting a process is slow, such as Macs with endpoint security software, the gain is larger (#7).
   - To turn it off, set `CARAVAN_DISABLE=mm-perl`.
+- Fixed a bug where `caravan install --frozen` showed a wrong error when a module in `cpanfile.snapshot` failed to install. It could say that a newer release failed to build, though Caravan never tried it, or that the cooldown blocked the release in the snapshot. The error now names the release in the snapshot and says why it failed (#10, #11).
 - Added a warning when `CARAVAN_DISABLE` or `install.disable` names a build shortcut that Caravan doesn't know, such as a typo. Caravan ignores the name and goes on with the others.
 
 ## 1.0.2 - 2026-12-29
