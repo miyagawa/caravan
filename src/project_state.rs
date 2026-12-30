@@ -21,6 +21,8 @@ use std::sync::{Mutex, OnceLock};
 static NAMED: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// a script's or a tool's environment: its own cpanfile, not the one named
 static IGNORE_NAMED: AtomicBool = AtomicBool::new(false);
+/// the cpanfile named came from CARAVAN_CPANFILE, not --cpanfile
+static FROM_ENV: AtomicBool = AtomicBool::new(false);
 
 /// A named cpanfile's path, from the invocation directory: its directory resolved (`..` and
 /// links), its own name kept
@@ -49,14 +51,21 @@ pub(crate) fn set_named(arg: Option<&str>, from_env: bool) -> Result<(), String>
                 return Err(format!("{}: {}", what(a), crate::cpanfile::NOT_A_FILE));
             }
             if !p.is_file() {
-                return Err(format!("{}: there's no {}", what(a), p.display()));
+                let hint = if from_env { ". Unset CARAVAN_CPANFILE, or pass --cpanfile FILE" } else { "" };
+                return Err(format!("{}: there's no {}{hint}", what(a), p.display()));
             }
             Some(p)
         }
         None => None,
     };
+    FROM_ENV.store(from_env && named.is_some(), Ordering::Relaxed);
     let _ = NAMED.set(named);
     Ok(())
+}
+
+/// The cpanfile named came from CARAVAN_CPANFILE, and nothing set it aside
+pub(crate) fn named_by_env() -> bool {
+    FROM_ENV.load(Ordering::Relaxed) && named().is_some()
 }
 
 /// The cpanfile named for this run, if one was

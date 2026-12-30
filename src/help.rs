@@ -830,7 +830,7 @@ A project is a directory with a cpanfile. Caravan installs its modules at the
 versions in cpanfile.snapshot, and all projects share the builds in Caravan's
 build cache (~/.caravan/builds/ by default). Project commands look for a
 cpanfile here or in a parent directory, up to the Git root; --cpanfile FILE
-names another.
+(or CARAVAN_CPANFILE) names another.
 
 The commands that install (install, add, remove, update, test-deps, run, lib
 install) take -q (quiet) and -v / -vv (verbose), before or after the command

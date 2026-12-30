@@ -374,7 +374,7 @@ pub(crate) struct ProjectInstallArgs {
 /// arguments first: take_cpanfile)
 #[derive(clap::Args, Default)]
 pub(crate) struct CpanfileArg {
-    /// Use FILE instead of the project's cpanfile
+    /// Use FILE instead of the project's cpanfile (or set CARAVAN_CPANFILE)
     #[arg(long, value_name = "FILE")]
     cpanfile: Option<String>,
 }
