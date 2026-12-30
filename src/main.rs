@@ -1475,11 +1475,21 @@ fn real_main() -> ExitCode {
                 Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Diff { .. } | Command::TestDeps { .. } | Command::List { .. } | Command::Audit { .. } | Command::Tree { .. } | Command::Info { .. } | Command::Look { .. } | Command::Package { .. } | Command::Exec { .. }
             ),
         };
+    // `caravan add --help`: its help, whatever the variable names (exec's and run's arguments
+    // after the command are what they run)
+    let asks_help = !matches!(&cli.command, Command::Exec { .. } | Command::Run { .. }) && argv.iter().skip(2).take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help");
+    let takes = takes && !asks_help;
     let env = named.is_none() && takes;
     let named = named.or_else(|| project_state::env_cpanfile().filter(|_| takes));
     if let Err(e) = project_state::set_named(named.as_deref(), env) {
         print_error(&e);
         return ExitCode::from(2);
+    }
+    if env && matches!(&cli.command, Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Audit { .. } | Command::Package { .. }) {
+        project_state::allow_notice();
+    }
+    if aliased {
+        project_state::set_aliased();
     }
     if matches!(cli.command, Command::Debug { .. }) {
         auto(false);

@@ -26,6 +26,30 @@ my $probe = 'print join(",", map { eval "require $_; 1" ? $_ : () } qw(Try::Tiny
     is $app->stderr, "", "and says nothing";
     $app->run("run", "-e", $probe);
     is $app->stdout, "Class::Tiny\n", "so does run";
+
+    # run's own install says nothing; the notice is the typed command's
+    $app->write_file("cpanfile.dev", "requires 'Class::Tiny';\nrequires 'Try::Tiny';\n");
+    $app->run("run", "-e", $probe);
+    is $app->stdout, "Try::Tiny,Class::Tiny\n", "run installs what changed" or diag $app->stderr;
+    unlike $app->stderr, qr/^Using /m, "... without the notice";
+    $app->write_file("cpanfile.dev", "requires 'Class::Tiny';\n");
+    $app->run("install");
+    is((() = $app->stderr =~ /^Using /mg), 1, "install says it once");
+
+    # add --help shows its help, whatever the variable names
+    {
+        local $ENV{CARAVAN_CPANFILE} = "cpanfile.nope";
+        $app->run("add", "--help");
+        is $app->exit_code, 0, "add --help with a missing file" or diag $app->stderr;
+    }
+
+    # an absolute path outside the current directory is shown whole
+    $app->dir->child('t')->mkpath;
+    {
+        local $ENV{CARAVAN_CPANFILE} = $app->dir->realpath->child('cpanfile.dev')->stringify;
+        $app->run_in_dir("t", "install");
+        like $app->stderr, qr{^Using \S+/cpanfile\.dev \(from CARAVAN_CPANFILE\)$}m, "elsewhere, the notice shows the path" or diag $app->stderr;
+    }
     $app->run("list");
     like $app->stdout, qr/^Class::Tiny /m, "list lists FILE's";
 
@@ -81,6 +105,12 @@ my $probe = 'print join(",", map { eval "require $_; 1" ? $_ : () } qw(Try::Tiny
     $app->run("carmel", "exec", "perl", "-e", $probe);
     is $app->exit_code, 0, "the aliases don't read it" or diag $app->stderr;
     is $app->stdout, "Try::Tiny\n";
+    {
+        local $ENV{CARAVAN_CPANFILE} = "keep-me";
+        local $ENV{PERL_CARMEL_CPANFILE} = "cpanfile.dev";
+        $app->run("carmel", "exec", "perl", "-e", 'print "$ENV{CARAVAN_CPANFILE}\n"');
+        is $app->stdout, "keep-me\n", "nor change it for what they run" or diag $app->stderr;
+    }
 }
 
 done_testing;

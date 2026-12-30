@@ -23,6 +23,13 @@ static NAMED: OnceLock<Option<PathBuf>> = OnceLock::new();
 static IGNORE_NAMED: AtomicBool = AtomicBool::new(false);
 /// the cpanfile named came from CARAVAN_CPANFILE, not --cpanfile
 static FROM_ENV: AtomicBool = AtomicBool::new(false);
+/// the command typed says which cpanfile CARAVAN_CPANFILE named, once: `notice_cpanfile`
+static NOTICE: AtomicBool = AtomicBool::new(false);
+/// how the notice names the cpanfile CARAVAN_CPANFILE named: its file name if it's in the
+/// directory caravan was started in, else its path (decided before a command changes directory)
+static SHOWN: OnceLock<String> = OnceLock::new();
+/// an alias (caravan carton, ...) runs: CARAVAN_CPANFILE is the user's, as it was
+static ALIASED: AtomicBool = AtomicBool::new(false);
 
 /// A named cpanfile's path, from the invocation directory: its directory resolved (`..` and
 /// links), its own name kept
@@ -64,6 +71,14 @@ pub(crate) fn set_named(arg: Option<&str>, from_env: bool) -> Result<(), String>
         None => None,
     };
     FROM_ENV.store(from_env && named.is_some(), Ordering::Relaxed);
+    if from_env && let Some(p) = &named {
+        let here = std::env::current_dir().ok().and_then(|d| std::fs::canonicalize(d).ok());
+        let shown = match (p.parent(), p.file_name()) {
+            (Some(dir), Some(name)) if here.as_deref() == Some(dir) => name.to_string_lossy().into_owned(),
+            _ => p.display().to_string(),
+        };
+        let _ = SHOWN.set(shown);
+    }
     let _ = NAMED.set(named);
     Ok(())
 }
@@ -71,6 +86,27 @@ pub(crate) fn set_named(arg: Option<&str>, from_env: bool) -> Result<(), String>
 /// The cpanfile named came from CARAVAN_CPANFILE, and nothing set it aside
 pub(crate) fn named_by_env() -> bool {
     FROM_ENV.load(Ordering::Relaxed) && named().is_some()
+}
+
+/// The command typed may say which cpanfile CARAVAN_CPANFILE named (`notice_cpanfile`)
+pub(crate) fn allow_notice() {
+    NOTICE.store(true, Ordering::Relaxed);
+}
+
+/// How to name the cpanfile CARAVAN_CPANFILE named, the first time only, and only if
+/// `allow_notice` was called: an install that `caravan run` starts, or a second one, says nothing
+pub(crate) fn notice_cpanfile() -> Option<&'static str> {
+    (NOTICE.swap(false, Ordering::Relaxed) && named_by_env()).then(|| SHOWN.get().map(String::as_str)).flatten()
+}
+
+/// An alias runs (caravan carton, carmel, cpm, cpanm)
+pub(crate) fn set_aliased() {
+    ALIASED.store(true, Ordering::Relaxed);
+}
+
+/// An alias runs: what it starts keeps CARAVAN_CPANFILE as the user set it
+pub(crate) fn aliased() -> bool {
+    ALIASED.load(Ordering::Relaxed)
 }
 
 /// The cpanfile named for this run, if one was
