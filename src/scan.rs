@@ -96,6 +96,60 @@ fn perl_args(r: &str) -> bool {
     !word.ends_with(':') && (next.starts_with("=>") || next.starts_with("->") || next.starts_with([',', ';', '(']))
 }
 
+/// The modules `-e` code's `use` statements name (`-E 'use Path::Tiny; say path(".")'`), and its
+/// `use lib` paths: each statement, split at `;` and new lines outside quotes and comments, as
+/// a script's line
+pub fn code_modules(code: &str) -> (Vec<Used>, Vec<String>) {
+    let (mut used, mut libs) = (vec![], vec![]);
+    for stmt in statements(code) {
+        let (u, l) = scan_text(&format!("{};\n", stmt.trim_start()));
+        for u in u {
+            merge(&mut used, u);
+        }
+        libs.extend(l);
+    }
+    (used, libs)
+}
+
+/// `code` split into statements at `;` and new lines, but not in a quoted string; a comment
+/// runs to the end of its line
+fn statements(code: &str) -> Vec<String> {
+    let (mut out, mut cur) = (vec![], String::new());
+    let (mut quote, mut escaped, mut comment) = (None, false, false);
+    for c in code.chars() {
+        if comment {
+            if c == '\n' {
+                comment = false;
+                out.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            cur.push(c);
+            if std::mem::take(&mut escaped) {
+                continue;
+            }
+            if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                cur.push(c);
+            }
+            '#' => comment = true,
+            ';' | '\n' => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
 /// The heredocs a line opens (`<<EOF`, `<<"EOF"`, `<<'EOF'`, `<<~EOF`), in order. A `<<` before
 /// a space or a number is a shift. A `<<` in a string or a comment counts too: that's rare.
 fn heredoc_tags(line: &str) -> Vec<(String, bool)> {
@@ -205,6 +259,8 @@ pub struct CommandLine {
     pub script: Option<String>,
     pub modules: Vec<Used>,
     pub inc: Vec<String>,
+    /// the code `-e` and `-E` give
+    pub code: Vec<String>,
 }
 
 /// Read perl's switches as perl does: bundled (`-wMFoo`), `-e CODE`, `-I DIR` or `-IDIR`, `-MFoo`,
@@ -245,6 +301,7 @@ pub fn command_line(rest: &[String]) -> CommandLine {
                         c.inc.push(v);
                     } else {
                         code = true;
+                        c.code.push(v);
                     }
                     break;
                 }
@@ -562,6 +619,12 @@ mod tests {
         assert_eq!(v(&["-MFoo", "-", "arg"]).script, None, "- is stdin");
         assert_eq!(v(&["-MFoo", "-M Foo 1.2", "-e", "1"]).modules, vec![Used { module: "Foo".into(), version: Some("1.2".into()) }], "a module twice");
         assert_eq!(v(&["-MJSON::XS 4.0 qw(x)", "-e", "1"]).modules[0].version.as_deref(), Some("4.0"), "a version before imports");
+        assert_eq!(v(&["-le", "print 1", "-E", "say 2"]).code, vec!["print 1", "say 2"], "-e and -E code");
+        let names = |code: &str| code_modules(code).0.into_iter().map(|u| u.module).collect::<Vec<_>>();
+        assert_eq!(names("use Path::Tiny; use JSON::PP 4 qw(decode_json);say path('.')"), vec!["Path::Tiny", "JSON::PP"]);
+        assert_eq!(names("print 'use the force'; my $x = 1;\n  use Foo::Bar;\n"), vec!["Foo::Bar"], "a statement, indented or not; text in a string doesn't start one");
+        assert_eq!(names("say \"use strict; use Path::Tiny;\"; say 'x; use Foo;'; # ; use Bar;\nuse Baz;"), vec!["Baz"], "a ; in a string or a comment");
+        assert_eq!(code_modules("use lib 'local'; use MyApp;").1, vec!["local"]);
     }
 
     #[test]

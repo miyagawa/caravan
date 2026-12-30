@@ -384,11 +384,17 @@ pub fn auto(r: &RunArgs, block: Option<String>) -> Result<(Option<String>, AutoF
         with_spec(w)?;
     }
     let script = c.script.clone();
-    if script.is_none() && c.modules.is_empty() {
-        return Err("caravan run --auto needs a script file, or modules on the command line (-MFoo)".into());
+    if script.is_none() && c.modules.is_empty() && c.code.is_empty() {
+        return Err("caravan run --auto needs a script file, -e code, or modules on the command line (-MFoo)".into());
     }
     let perl = crate::scan::perl().ok_or("caravan run --auto: no perl on PATH to check core modules with")?;
-    let found = crate::scan::scan(script.as_deref().map(Path::new), c.modules, &c.inc, &perl)?;
+    let (mut extra, mut inc) = (c.modules, c.inc);
+    for code in &c.code {
+        let (used, libs) = crate::scan::code_modules(code);
+        extra.extend(used);
+        inc.extend(libs);
+    }
+    let found = crate::scan::scan(script.as_deref().map(Path::new), extra, &inc, &perl)?;
     let added = crate::scan::added(found, block.as_deref(), &with_names(r));
     let label = script.unwrap_or_else(|| "the command line".into());
     Ok((block, AutoFound { script: label, added }))
@@ -403,7 +409,13 @@ fn with_names(r: &RunArgs) -> Vec<String> {
 /// for `--write --dry-run`)
 pub fn write_target(r: &RunArgs) -> Result<&String, String> {
     let target = r.rest.first().filter(|t| Path::new(t).is_file()).ok_or("caravan run --auto --write needs a script file")?;
-    if r.rest.len() > 1 || !r.with.is_empty() || r.refresh {
+    if !r.with.is_empty() {
+        return Err(format!(
+            "caravan run --auto --write writes only what the scan finds, and doesn't take --with: add this to {target}'s =for cpanfile block by hand:\n{}",
+            r.with.iter().map(|w| with_line(w).map(|l| l.trim_end().to_string()).unwrap_or_else(|_| w.clone())).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    if r.rest.len() > 1 || r.refresh {
         return Err("caravan run --auto --write only writes the script's =for cpanfile block, and doesn't run it: give it just the script".into());
     }
     Ok(target)

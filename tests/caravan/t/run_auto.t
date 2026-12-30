@@ -61,6 +61,11 @@ $app->write_file("m.pl", "=for cpanfile\nTry::Tiny==0.30\n=cut\nuse Try::Tiny;\n
 $app->run("run", "--auto", "-MClass::Tiny", "m.pl");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stdout, qr/^0\.30 \d/, "-M's module and the script's block";
+$app->run("run", "--auto", "-e", 'use Class::Tiny; print "$Class::Tiny::VERSION\n"');
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr/^\d/, "-e code's use statements";
+$app->run("run", "--auto", "--dry-run", "-E", 'use Class::Tiny; use Try::Tiny; say 1');
+is $app->stdout, "caravan run --auto: the command line uses Class::Tiny, Try::Tiny\n", "each statement of -E code";
 $app->run("run", "--auto", "-MCwd", "-e", "1");
 is $app->exit_code, 0, "a core -M module installs nothing" or diag $app->stderr;
 
@@ -105,6 +110,7 @@ $app->run("run", "--dry-run", "d.pl");
 is $app->exit_code, 2, "--dry-run needs --auto";
 $app->run("run", "--auto", "--write", "--dry-run", "--with", "Try::Tiny", "d.pl");
 is $app->exit_code, 2, "--write --dry-run takes what --write takes";
+like $app->stderr, qr/add this to d\.pl's =for cpanfile block by hand:\n\s*requires 'Try::Tiny';$/m, "and says what to add to the block";
 $app->run("run", "--auto", "--dry-run", "--with", "Try::Tiny=0.31", "d.pl");
 is $app->exit_code, 2, "a bad --with stops a dry run too";
 $app->run("run", "--auto", "--dry-run", "-MClass::Tiny", "nope.pl");

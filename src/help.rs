@@ -245,10 +245,10 @@ struct RunHelp {
     /// Give the script its own modules, even in a project (for a #! line)
     #[arg(long)]
     script: bool,
-    /// Also install the modules the script's use lines name (a best guess)
+    /// Also install the modules the script's use lines name (a best guess), in the script's own environment
     #[arg(long)]
     auto: bool,
-    /// With --auto, write the guess into the script's =for cpanfile list, without running it
+    /// Write the guess into the script's =for cpanfile list and exit, without running it (with --auto)
     #[arg(long)]
     write: bool,
     /// With --auto, print the guess without installing anything, running the script or writing to it
@@ -1323,9 +1323,11 @@ project, and --with adds to it. Caravan saves its snapshot under
 no list starts with just the core modules.
 
 With --auto, Caravan makes a best guess from the script's use lines and installs
-the modules they name, along with the modules -M and -m name on the command line
-(caravan run --auto -MText::Table::Tiny -e '...'). Only a use at the start of a line counts: an indented one
-is usually optional, inside a block or an eval. Caravan leaves out modules that
+the modules they name, along with the modules that -M and -m and the use
+statements in -e code name (caravan run --auto -MText::Table::Tiny -e '...').
+As with --script, the script gets its own environment: in a project, the
+project's modules aren't in it. Only a use at the start of a line counts: an
+indented one is usually optional, inside a block or an eval. Caravan leaves out modules that
 perl has, modules in the script's lib directory or its use lib paths, and
 modules the POD list names. When Caravan makes the environment, it lists what it
 found, so check that list for misspelled names. If the guess misses a module or
