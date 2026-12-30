@@ -111,7 +111,9 @@ No test installs into the perl running the tests or into your perl library paths
 - Tests that need particular releases on CPAN (`perl_ceiling.t`: a newest release that needs
   perl 5.999) build a stand-in with `Caravan::Test::Web`. With `CARAVAN_TEST_WEB=DIR`, Caravan reads
   MetaCPAN, cpanmetadb and cpan.metacpan.org from `DIR/<host>/<path>` (`src/cooldown.rs`;
-  cpanmetadb's package and history lookups in `src/index.rs` too).
+  cpanmetadb's package and history lookups in `src/index.rs` too). If `DIR/public/<host>/modules`
+  has a 02packages (`$web->public_index`), Caravan reads it as that CPAN host's index, for a
+  project with no mirror or index (`src/http.rs`).
 - Carmel tests work in temp dirs. The Carmel repo, Caravan's cache and cpanm's home go in
   `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
 
