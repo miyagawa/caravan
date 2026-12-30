@@ -4,7 +4,11 @@ Each change that users will notice gets its own file here, instead of an edit to
 
 ## Naming the file
 
-Name the file by the change's GitHub issue number, such as `changes/13.md`. If it has no issue, use the pull request's number. If it has neither, use a short slug of lowercase letters, digits and `-`, such as `changes/help-env.md`.
+Name the file by the change's GitHub issue number, such as `changes/13.md`. If more than one pull request may fix the issue, add a short slug after the number, such as `changes/12-per-os.md` and `changes/12-audit.md`. Then two pull requests don't both add the same file, which git can't merge. If the change has no issue, use a slug alone, such as `changes/help-env.md`. A slug is lowercase letters, digits and `-`.
+
+Don't name the file after its pull request: the number isn't known until the pull request is open. The issue and pull request numbers go in the entry itself (below).
+
+If one pull request's entry already covers the change, edit that file once it's on master instead of adding another.
 
 ## Writing the entry
 
