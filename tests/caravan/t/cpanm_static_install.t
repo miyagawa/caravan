@@ -19,7 +19,7 @@ my $section = sub {
 };
 
 {
-    $app->run("lib", "install", "-v", "-L", "pi", "Acme::Pi");
+    $app->run("lib", "install", "-v", "-L", "pi", 'Acme::Pi@3.14159265');
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->build_log, qr/^Distribution opts in x_static_install: 1$/m, "Acme::Pi opts in";
     unlike $app->build_log, qr/Running (Makefile|Build)\.PL/, "no Makefile.PL or Build.PL ran";
