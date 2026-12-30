@@ -6,10 +6,19 @@ use strict;
 use Test::More;
 use Caravan::Test;
 use Caravan::Test::CLI 'caravan';
+use Caravan::Test::Web;
 use JSON::PP ();
 use Cwd ();
 
 delete $ENV{CARAVAN_PERL};
+
+# a stand-in for public CPAN (Caravan::Test::Web), so the latest Try::Tiny stays 0.32 when CPAN
+# has a newer one
+my $web = Caravan::Test::Web->new;
+$web->release('Try-Tiny', $_) for '0.30', '0.31', '0.32';
+$web->release('Class-Tiny', '1.008');
+$web->public_index;
+local $ENV{CARAVAN_TEST_WEB} = $web->dir;
 
 my $block = sub { "=begin cpanfile\n\n$_[0]\n=end cpanfile\n\n=cut\n\n" };
 my $probe = 'print eval { require Try::Tiny; 1 } ? "Try::Tiny $Try::Tiny::VERSION\n" : "no Try::Tiny\n"; print "perl $]\n";';
