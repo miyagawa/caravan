@@ -14,6 +14,7 @@ my $web = Caravan::Test::Web->new;
 $web->release('Caravan-PR-Lib', '1.0');
 $web->release('Caravan-PR-MacOnly', '1.0', requires => { 'Caravan::PR::MacDep' => 0 });
 $web->release('Caravan-PR-MacDep', '1.0');
+$web->release('Caravan-PR-Here', '1.0');
 local $ENV{CARAVAN_TEST_WEB} = $web->dir;
 my $mirror = $web->mirror;
 
@@ -27,31 +28,33 @@ my $entry = sub {
 
 my $app = cli(clean => 1);
 my $snapfile = $app->dir->child('cpanfile.snapshot');
-$app->write_cpanfile("mirror '$mirror';\nrequires 'perl', '5.008';\nrequires 'Caravan::PR::Lib';\n");
+$app->write_cpanfile("mirror '$mirror';\nrequires 'perl', '5.008';\nrequires 'Caravan::PR::Lib';\nrequires 'Caravan::PR::Here';\n");
 $app->run_ok("install");
-is_deeply $pins->($app), [qw(Caravan-PR-Lib-1.0)], "installed";
+is_deeply $pins->($app), [qw(Caravan-PR-Here-1.0 Caravan-PR-Lib-1.0)], "installed";
 
-# as macOS wrote it: Lib-1.0 requires MacOnly there (and a newer perl), which pins MacDep too
+# as macOS wrote it: Lib-1.0 requires MacOnly there (and a newer perl, and a Here this
+# snapshot's pin doesn't satisfy), which pins MacDep too
 my $snap = $snapfile->slurp . $entry->('Caravan-PR-MacOnly', '1.0', 'Caravan::PR::MacDep' => 0) . $entry->('Caravan-PR-MacDep', '1.0');
-$snap =~ s/^(  Caravan-PR-Lib-1\.0\n(?:    .*\n)*?    requirements:\n)/$1      Caravan::PR::MacOnly 0\n      perl 5.036\n/m or die "no Caravan-PR-Lib requirements";
+$snap =~ s/^(  Caravan-PR-Lib-1\.0\n(?:    .*\n)*?    requirements:\n)/$1      Caravan::PR::Here 2.0\n      Caravan::PR::MacOnly 0\n      perl 5.036\n/m or die "no Caravan-PR-Lib requirements";
 $snapfile->spew($snap);
 
 $web->release('Caravan-PR-Lib', '1.1');
 $app->run_ok("update", "Caravan::PR::Lib");
-is_deeply $pins->($app), [qw(Caravan-PR-Lib-1.1 Caravan-PR-MacDep-1.0 Caravan-PR-MacOnly-1.0)], "a new release keeps the other OS's pins" or diag $app->stderr;
+is_deeply $pins->($app), [qw(Caravan-PR-Here-1.0 Caravan-PR-Lib-1.1 Caravan-PR-MacDep-1.0 Caravan-PR-MacOnly-1.0)], "a new release keeps the other OS's pins" or diag $app->stderr;
 my $lib = ($snapfile->slurp =~ /^(  Caravan-PR-Lib-1\.1\n(?:    .*\n)*)/m)[0];
 like $lib, qr/^      Caravan::PR::MacOnly 0$/m, "and the edge to them";
 unlike $lib, qr/^      perl 5\.036$/m, "but not the old release's requirement on perl";
+unlike $lib, qr/^      Caravan::PR::Here /m, "nor one the snapshot's pin doesn't satisfy";
 $app->run_ok("install", "--frozen");
 
 # a full update keeps them too: nothing here can update the other OS's pins
 $web->release('Caravan-PR-Lib', '1.2');
 $app->run_ok("update");
-is_deeply $pins->($app), [qw(Caravan-PR-Lib-1.2 Caravan-PR-MacDep-1.0 Caravan-PR-MacOnly-1.0)], "a full update keeps them" or diag $app->stderr;
+is_deeply $pins->($app), [qw(Caravan-PR-Here-1.0 Caravan-PR-Lib-1.2 Caravan-PR-MacDep-1.0 Caravan-PR-MacOnly-1.0)], "a full update keeps them" or diag $app->stderr;
 
 # --prune drops what other machines recorded
 $app->run_ok("update", "--prune");
-is_deeply $pins->($app), [qw(Caravan-PR-Lib-1.2)], "update --prune lets them go" or diag $app->stderr;
+is_deeply $pins->($app), [qw(Caravan-PR-Here-1.0 Caravan-PR-Lib-1.2)], "update --prune lets them go" or diag $app->stderr;
 unlike $snapfile->slurp, qr/MacOnly/, "the edge too";
 
 $app->run_fails("update", "--prune", "Caravan::PR::Lib");

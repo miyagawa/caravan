@@ -984,7 +984,8 @@ cpanfile.snapshot keeps the pins that another OS needs, such as a module that a
 dependency requires only on macOS, though this machine doesn't install them.
 Caravan can't tell those from pins that nothing needs any more, so a stale pin
 stays. caravan update --prune updates everything and drops the pins that only
-other machines recorded. Then run caravan install on each other OS and commit
+other machines recorded. It keeps what the cpanfile requires on other OSes (its
+$^O branches). Then run caravan install on each other OS and commit
 cpanfile.snapshot.
 
 caravan update also checks the new versions for security advisories (see caravan

@@ -2314,7 +2314,9 @@ impl App {
             let here: HashMap<String, BTreeMap<String, String>> = snap.dists.iter().map(|n| (n.name.clone(), n.requirements.clone())).collect();
             // a module this machine requires and doesn't pin is left to core: a carried edge
             // doesn't bring its pin back. The cpanfile is evaluated only for such a module.
-            let required: HashSet<&String> = here.values().flat_map(|r| r.keys()).collect();
+            // (with lock-test-deps, what their tests require too)
+            let test_asked = self.test_asked.borrow();
+            let required: HashSet<&String> = here.values().flat_map(|r| r.keys()).chain(test_asked.keys()).collect();
             let cpanfile: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
             let on_core = |m: &String| {
                 snap.find_module(m).is_none()
@@ -2326,11 +2328,13 @@ impl App {
                             })
                             .contains(m))
             };
+            // nor one the new snapshot's pin doesn't satisfy, which would contradict it
+            let fits = |m: &String, r: &str| snap.find_module(m).is_none_or(|p| p.provides.get(m).is_some_and(|v| crate::engine::satisfy_version(v.as_deref().unwrap_or("0"), r)));
+            let old_by_name: HashMap<String, &SnapshotDist> = old.dists.iter().map(|d| (crate::context::dist_name(&d.name), d)).collect();
             let mut carried: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
             for n in snap.dists.iter() {
-                let name = crate::context::dist_name(&n.name);
-                let Some(d) = old.dists.iter().find(|d| d.name != n.name && crate::context::dist_name(&d.name) == name) else { continue };
-                let edges: Vec<(String, String)> = d.requirements.iter().filter(|(m, _)| *m != "perl" && !n.requirements.contains_key(*m) && !on_core(m)).map(|(m, r)| (m.clone(), r.clone())).collect();
+                let Some(d) = old_by_name.get(&crate::context::dist_name(&n.name)).filter(|d| d.name != n.name) else { continue };
+                let edges: Vec<(String, String)> = d.requirements.iter().filter(|(m, r)| *m != "perl" && !n.requirements.contains_key(*m) && fits(m, r) && !on_core(m)).map(|(m, r)| (m.clone(), r.clone())).collect();
                 if !edges.is_empty() {
                     carried.insert(n.name.clone(), edges);
                 }
