@@ -35,9 +35,15 @@ my $probe = 'print join(",", map { eval "require $_; 1" ? $_ : () } qw(Try::Tiny
     $app->run("exec", "--cpanfile", "cpanfile", "perl", "-e", $probe);
     is $app->stdout, "Try::Tiny\n", "--cpanfile wins";
 
-    # what exec starts inherits the variable as it was: --cpanfile doesn't change it
-    $app->run("exec", "--cpanfile", "cpanfile", "perl", "-e", 'print "$ENV{CARAVAN_CPANFILE}\n"');
-    is $app->stdout, "cpanfile.dev\n", "exec --cpanfile leaves the variable as it was";
+    # what exec and run start get the cpanfile the run used, as an absolute path
+    my $child = 'print "$ENV{CARAVAN_CPANFILE}\n"';
+    my $root = $app->dir->realpath;
+    $app->run("exec", "perl", "-e", $child);
+    is $app->stdout, "$root/cpanfile.dev\n", "exec hands the variable on, absolute";
+    $app->run("exec", "--cpanfile", "cpanfile", "perl", "-e", $child);
+    is $app->stdout, "$root/cpanfile\n", "--cpanfile's file when the flag overrides it";
+    $app->run("run", "-e", $child);
+    is $app->stdout, "$root/cpanfile.dev\n", "so does run";
 
     $app->write_file("tool.pl", "print qq{tool\\n};\n");
     $app->run("run", "--script", "tool.pl");
@@ -50,10 +56,22 @@ my $probe = 'print join(",", map { eval "require $_; 1" ? $_ : () } qw(Try::Tiny
     is $app->stdout, "Try::Tiny\n", "an empty value is unset";
 }
 {
+    delete local $ENV{CARAVAN_CPANFILE};
+    $app->run("exec", "--cpanfile", "cpanfile.dev", "perl", "-e", 'print defined $ENV{CARAVAN_CPANFILE} ? "set\n" : "unset\n"');
+    is $app->stdout, "unset\n", "unset, exec --cpanfile doesn't set it";
+}
+{
+    local $ENV{CARAVAN_CPANFILE} = "cpanfile.dev";
+    $app->dir->child('t')->mkpath;
+    $app->run_in_dir("t", "list");
+    is $app->exit_code, 2;
+    like $app->stderr, qr{there's no \S+/t/cpanfile\.dev\. Unset CARAVAN_CPANFILE, or pass --cpanfile FILE\. A relative path is from the current directory: to use it from a subdirectory, export an absolute one, such as CARAVAN_CPANFILE="\$PWD/cpanfile\.dev" in the project$}m, "in a subdirectory, the error says to export an absolute path";
+}
+{
     local $ENV{CARAVAN_CPANFILE} = "cpanfile.nope";
     $app->run("exec", "perl", "-e", $probe);
     is $app->exit_code, 2;
-    like $app->stderr, qr{^error: CARAVAN_CPANFILE=cpanfile\.nope: there's no \S+/cpanfile\.nope\. Unset CARAVAN_CPANFILE, or pass --cpanfile FILE$}m, "a missing file names the variable";
+    like $app->stderr, qr{^error: CARAVAN_CPANFILE=cpanfile\.nope: there's no \S+/cpanfile\.nope\. Unset CARAVAN_CPANFILE, or pass --cpanfile FILE\. A relative path is from the current directory}m, "a missing file names the variable";
     $app->run("run", "--script", "tool.pl");
     is $app->exit_code, 0, "run --script doesn't look at it" or diag $app->stderr;
     $app->write_file("shebang.pl", "#!/usr/bin/env -S caravan run --script\nprint qq{shebang\n};\n");

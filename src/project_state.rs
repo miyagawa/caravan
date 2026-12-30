@@ -51,7 +51,12 @@ pub(crate) fn set_named(arg: Option<&str>, from_env: bool) -> Result<(), String>
                 return Err(format!("{}: {}", what(a), crate::cpanfile::NOT_A_FILE));
             }
             if !p.is_file() {
-                let hint = if from_env { ". Unset CARAVAN_CPANFILE, or pass --cpanfile FILE" } else { "" };
+                let hint = match from_env {
+                    // a relative one is from the current directory: a cd into t/ loses it
+                    true if std::path::Path::new(a).is_relative() => format!(". Unset CARAVAN_CPANFILE, or pass --cpanfile FILE. A relative path is from the current directory: to use it from a subdirectory, export an absolute one, such as CARAVAN_CPANFILE=\"$PWD/{a}\" in the project"),
+                    true => ". Unset CARAVAN_CPANFILE, or pass --cpanfile FILE".to_string(),
+                    false => String::new(),
+                };
                 return Err(format!("{}: there's no {}{hint}", what(a), p.display()));
             }
             Some(p)
