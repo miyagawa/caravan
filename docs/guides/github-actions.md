@@ -53,6 +53,34 @@ jobs:
 
 If the versions differ, such as an image with 5.42.2 for a 5.42.3 pin, set `CARAVAN_PERL: system` in the job's `env:` to use the image's perl anyway. The perl still has to meet the cpanfile's `requires 'perl'`.
 
+## A CPAN module's repository
+
+People who install your module from CPAN never use your snapshot: their installer reads the requirements from the distribution's `META.json`. So you don't have to commit `cpanfile.snapshot`. For when to commit it, see the [FAQ](https://caravan.cpanmin.us/faq#should-i-commit-cpanfilesnapshot-in-my-cpan-modules-repository).
+
+If you don't commit it, run plain `caravan install`, not `caravan install --frozen`, which fails without a snapshot. Caravan then installs the newest releases the `cpanfile` allows, so CI finds out when a new release of a dependency breaks your module. Key the cache on the `cpanfile`:
+
+```yaml
+      - uses: miyagawa/setup-caravan@v1
+        with:
+          cache-dependency-path: cpanfile
+      - run: caravan install
+      - run: caravan exec prove -lr t
+```
+
+If you commit the snapshot, keep `caravan install --frozen` and add a job that runs `caravan update` before the tests. The job tests against the newest releases without changing the committed snapshot:
+
+```yaml
+  latest-deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: miyagawa/setup-caravan@v1
+      - run: caravan update
+      - run: caravan exec prove -lr t
+```
+
+To test your module on several perls, run the job in a matrix with `perl-version: ${{ matrix.perl }}`.
+
 ## Pin the Caravan release
 
 By default, the action installs the latest release and checks its SHA-256 against the release's `SHA256SUMS`. To pin a release and its checksum, as you pin your modules, give `version` and `checksum`: the SHA-256 of the runner's release archive, from its `.sha256` file on the [releases page](https://github.com/miyagawa/caravan/releases).
@@ -68,7 +96,7 @@ By default, the action installs the latest release and checks its SHA-256 agains
 
 The action caches `~/.caravan/builds` and `~/.caravan/cache`, keyed on `cpanfile.snapshot`, the perl and the OS. When the snapshot changes and you run `caravan install`, Caravan reuses the builds that still match. To turn the cache off, set `cache: false`.
 
-If you don't commit `cpanfile.snapshot`, as in a CPAN module's repository, set `cache-dependency-path: cpanfile`: the cache key comes from `cpanfile.snapshot` by default.
+If you don't commit `cpanfile.snapshot`, set `cache-dependency-path: cpanfile`, as in [a CPAN module's repository](#a-cpan-modules-repository): the cache key comes from `cpanfile.snapshot` by default.
 
 ## Build logs
 
