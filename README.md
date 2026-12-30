@@ -188,7 +188,7 @@ caravan install --frozen --local
 perl -Ilocal/lib/perl5 local/bin/plackup app.psgi
 ```
 
-Caravan owns `local/`. When your set of modules changes, Caravan replaces all of `local/lib/perl5`. If you want to install modules into another directory, use `caravan lib install -L DIR`. If you are building a Docker image or deploying with Kamal, see the [Docker and Kamal guide](https://caravan.cpanmin.us/guides/docker).
+Caravan owns `local/`. When your set of modules changes, Caravan replaces all of `local/lib/perl5`. If you want to install modules into another directory, use `caravan lib install -L DIR`. If you are building a Docker image or deploying with Kamal, see the [Docker guide](https://caravan.cpanmin.us/guides/docker).
 
 If you need to build without CPAN access, run `caravan package` after `caravan install`. Caravan copies the CPAN archives (including build dependencies) and an index into `vendor/cache`. Ship `vendor/cache` with the project, and supply any local, URL, or Git sources separately. The host needs the right perl and build tools. On the host, run `caravan install --frozen --cached`, and Caravan installs the recorded versions from those archives. If the host doesn't have Caravan, or if a distribution needs its own `make install` step, use cpanm with the same archives: `cpanm -L local -M file://$PWD/vendor/cache --installdeps .`. If you use Carton, run `carton install --cached`.
 
@@ -313,7 +313,7 @@ Pass `-h` to any main command for short help, or `--help` for full help. If you 
 
 Start with `man caravan` to read the man pages. Each command has its own page (such as `man caravan-install` and `man caravan-lib-install`). Read `man caravan-toml` for the keys in `caravan.toml`, and `man caravan-env` for environment variables. You can also view those two pages with `caravan help toml` and `caravan help env`. The website has the same reference at [caravan.cpanmin.us/commands](https://caravan.cpanmin.us/commands/).
 
-The [guides](https://caravan.cpanmin.us/guides/) walk through [migrating from Carton, Carmel, cpanm and cpm](https://caravan.cpanmin.us/guides/migrating), [testing in GitHub Actions](https://caravan.cpanmin.us/guides/github-actions), and [deploying with Docker and Kamal](https://caravan.cpanmin.us/guides/docker). They're also in [docs/guides](https://github.com/miyagawa/caravan/tree/master/docs/guides).
+The [guides](https://caravan.cpanmin.us/guides/) walk through [migrating from Carton, Carmel, cpanm and cpm](https://caravan.cpanmin.us/guides/migrating), [testing in GitHub Actions](https://caravan.cpanmin.us/guides/github-actions), and [deploying with Docker](https://caravan.cpanmin.us/guides/docker). They're also in [docs/guides](https://github.com/miyagawa/caravan/tree/master/docs/guides).
 
 [docs/DESIGN.md](https://github.com/miyagawa/caravan/blob/master/docs/DESIGN.md) explains how Caravan works inside and how it differs from the Perl tools it follows.
 
@@ -366,7 +366,7 @@ Use the [setup-caravan](https://github.com/marketplace/actions/setup-caravan) ac
 
 #### How do I build a Docker image?
 
-Install Caravan in the image, run `caravan install --frozen`, and start the app with `caravan exec`. Or run `caravan install --frozen --local` and start it with plain `perl -Ilocal/lib/perl5`. The [Docker and Kamal guide](https://caravan.cpanmin.us/guides/docker) has the Dockerfiles, and covers the build cache, the image's perl, `.dockerignore` and deploying with Kamal.
+Install Caravan in the image, run `caravan install --frozen`, and start the app with `caravan exec`. Or run `caravan install --frozen --local` and start it with plain `perl -Ilocal/lib/perl5`. The [Docker guide](https://caravan.cpanmin.us/guides/docker) has the Dockerfiles, and covers the build cache, the image's perl, `.dockerignore` and deploying with Kamal.
 
 #### How does Caravan relate to cpanm, Carton, Carmel, and cpm?
 

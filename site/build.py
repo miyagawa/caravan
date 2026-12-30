@@ -581,7 +581,7 @@ def main():
             f'<tr><th><a href="{args.base}{href}">{label}</a></th><td>{about}</td></tr>'
             for href, label, about in [
                 ("/start", "Getting started", "Install Caravan, run a script, start and deploy a project"),
-                ("/guides/", "Guides", "Migrating from Carton and Carmel, GitHub Actions, Docker and Kamal"),
+                ("/guides/", "Guides", "Migrating from Carton and Carmel, GitHub Actions and Docker"),
                 ("/commands/", "Commands", "Every command, with its options and examples"),
                 ("/faq", "FAQ", "Common questions"),
             ]

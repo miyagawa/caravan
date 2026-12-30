@@ -1,4 +1,4 @@
-# Deploying with Docker and Kamal
+# Deploying with Docker
 
 Build an image that has your app's modules, and deploy it with Kamal or any other tool that runs images. There are two ways to run the app in the image: with `caravan exec`, or with plain perl and a `local/` copy of the modules.
 
@@ -9,8 +9,8 @@ Caravan is one binary. Download the Linux release for the image's architecture, 
 ```dockerfile
 FROM perl:5.42.3
 
-ARG CARAVAN_VERSION=1.0.1
-ARG CARAVAN_SHA256=65696887529a778b8fbb39afc0acc432989a4ebabdffa7865149c75c06d80e9e
+ARG CARAVAN_VERSION=1.0.3
+ARG CARAVAN_SHA256=beecf5bfe78dc0cb16ecc299f00199de6aec5b554b335ec5d4d246b8d516fd1b
 RUN wget -q https://github.com/miyagawa/caravan/releases/download/v${CARAVAN_VERSION}/caravan-x86_64-unknown-linux-musl.tar.gz \
     -O /tmp/caravan.tar.gz \
     && echo "${CARAVAN_SHA256}  /tmp/caravan.tar.gz" | sha256sum -c - \
