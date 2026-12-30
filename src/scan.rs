@@ -22,7 +22,16 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
     let mut used: Vec<Used> = vec![];
     let mut libs = vec![];
     let mut pod = false;
+    // the heredocs a line opens, whose bodies follow it: (terminator, `<<~` indented)
+    let mut heredocs: std::collections::VecDeque<(String, bool)> = Default::default();
     for line in text.lines() {
+        if let Some((tag, indented)) = heredocs.front() {
+            let end = if *indented { line.trim_start() } else { line };
+            if end.trim_end_matches('\r') == tag {
+                heredocs.pop_front();
+            }
+            continue;
+        }
         if line.starts_with('=') && line[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
             pod = !line.starts_with("=cut");
             continue;
@@ -33,6 +42,7 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
         if line.starts_with("__END__") || line.starts_with("__DATA__") {
             break;
         }
+        heredocs.extend(heredoc_tags(line));
         let Some(rest) = line.strip_prefix("use").filter(|r| r.starts_with([' ', '\t'])) else { continue };
         let rest = rest.trim_start();
         if let Some(args) = rest.strip_prefix("lib").filter(|a| a.starts_with([' ', '\t', '(', '\'', '"', '$'])) {
@@ -55,16 +65,7 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
         if !(rest[name.len()..].is_empty() || rest[name.len()..].starts_with([' ', '\t', ';', '(', '\r'])) || !perl_args(list) {
             continue;
         }
-        match used.iter_mut().find(|u| u.module == name) {
-            Some(u) => {
-                if let Some(v) = version
-                    && u.version.as_deref().is_none_or(|old| higher(&v, old))
-                {
-                    u.version = Some(v);
-                }
-            }
-            None => used.push(Used { module: name, version }),
-        }
+        merge(&mut used, Used { module: name, version });
     }
     (used, libs)
 }
@@ -88,8 +89,56 @@ fn perl_args(r: &str) -> bool {
     if matches!(word.as_str(), "qw" | "q" | "qq") && next.starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ',' && c != ';' && c != '=') {
         return true;
     }
+    if matches!(word.as_str(), "sub" | "map" | "grep" | "do") && next.starts_with('{') {
+        return true;
+    }
     // a word at the end of the line is text ("use the following"), not an argument
-    !word.ends_with(':') && (next.starts_with("=>") || next.starts_with([',', ';']))
+    !word.ends_with(':') && (next.starts_with("=>") || next.starts_with("->") || next.starts_with([',', ';', '(']))
+}
+
+/// The heredocs a line opens (`<<EOF`, `<<"EOF"`, `<<'EOF'`, `<<~EOF`), in order. A `<<` before
+/// a space or a number is a shift. A `<<` in a string or a comment counts too: that's rare.
+fn heredoc_tags(line: &str) -> Vec<(String, bool)> {
+    let mut tags = vec![];
+    let mut rest = line;
+    while let Some(i) = rest.find("<<") {
+        let mut r = &rest[i + 2..];
+        let indented = r.starts_with('~');
+        if indented {
+            r = &r[1..];
+        }
+        let tag = match r.chars().next() {
+            Some(q @ ('"' | '\'')) => r[1..].find(q).map(|end| (r[1..1 + end].to_string(), 2 + end)),
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                let t: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                let n = t.len();
+                Some((t, n))
+            }
+            _ => None,
+        };
+        match tag {
+            Some((t, n)) => {
+                tags.push((t, indented));
+                rest = &r[n..];
+            }
+            None => rest = r,
+        }
+    }
+    tags
+}
+
+/// `u` added to `used`: a module already there keeps the higher of the two versions
+fn merge(used: &mut Vec<Used>, u: Used) {
+    match used.iter_mut().find(|x| x.module == u.module) {
+        Some(x) => {
+            if let Some(v) = u.version
+                && x.version.as_deref().is_none_or(|old| higher(&v, old))
+            {
+                x.version = Some(v);
+            }
+        }
+        None => used.push(u),
+    }
 }
 
 /// Whether version `a` is higher than `b`
@@ -171,7 +220,11 @@ pub fn command_line(rest: &[String]) -> CommandLine {
             c.script = rest.get(i + 1).cloned();
             break;
         }
-        if !a.starts_with('-') || a == "-" {
+        // `-`: the program comes from stdin
+        if a == "-" {
+            break;
+        }
+        if !a.starts_with('-') {
             c.script = Some(a.clone());
             break;
         }
@@ -201,9 +254,11 @@ pub fn command_line(rest: &[String]) -> CommandLine {
                         let name: String = v.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect();
                         let after = v[name.len()..].trim_start();
                         let ver: String = after.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '_' || *c == 'v').collect();
-                        let version = Some(ver).filter(|v| v.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit()) && after[v.len()..].trim().is_empty());
-                        if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && !name.ends_with(':') {
-                            c.modules.push(Used { module: name, version });
+                        let version = Some(ver).filter(|v| v.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit()) && after[v.len()..].chars().next().is_none_or(char::is_whitespace));
+                        // -Mv5.36 asks for a perl version
+                        let perl_version = name.starts_with('v') && name[1..].starts_with(|c: char| c.is_ascii_digit());
+                        if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && !name.ends_with(':') && !perl_version {
+                            merge(&mut c.modules, Used { module: name, version });
                         }
                     }
                     break;
@@ -219,8 +274,31 @@ pub fn command_line(rest: &[String]) -> CommandLine {
                         j += 1;
                     }
                 }
+                // -d and -dt take the rest only with a `:` (-d:NYTProf); -de 1 is -d -e 1
+                'd' => {
+                    j += 1;
+                    if chars.get(j) == Some(&'t') {
+                        j += 1;
+                    }
+                    if chars.get(j) == Some(&':') {
+                        break;
+                    }
+                }
+                // -C takes digits or the letters IOEioSDAL (-CSDA), then more switches (-CSe)
+                'C' => {
+                    j += 1;
+                    if chars.get(j).is_some_and(char::is_ascii_digit) {
+                        while chars.get(j).is_some_and(char::is_ascii_digit) {
+                            j += 1;
+                        }
+                    } else {
+                        while chars.get(j).is_some_and(|c| "IOEioSDAL".contains(*c)) {
+                            j += 1;
+                        }
+                    }
+                }
                 // a value of their own, the rest of the argument
-                'i' | 'C' | 'd' | 'D' | 'x' | 'V' | 'F' => break,
+                'i' | 'D' | 'x' | 'V' | 'F' => break,
                 _ => j += 1,
             }
         }
@@ -275,22 +353,16 @@ pub fn perl() -> Option<PathBuf> {
 /// specs (`Foo`, `Foo>=1.2`). A module that asks for a newer version than core's stays: the
 /// install takes it from CPAN.
 pub fn scan(script: Option<&Path>, extra: Vec<Used>, inc: &[String], perl: &Path) -> Result<Vec<String>, String> {
-    let mut used = extra;
+    let mut used = vec![];
+    for u in extra {
+        merge(&mut used, u);
+    }
     let mut dirs: Vec<PathBuf> = inc.iter().filter_map(|d| std::path::absolute(d).ok()).collect();
     if let Some(script) = script {
         let text = std::fs::read(script).map_err(|e| format!("{}: {e}", script.display()))?;
         let (from_script, libs) = scan_text(&String::from_utf8_lossy(&text));
         for u in from_script {
-            match used.iter_mut().find(|x| x.module == u.module) {
-                Some(x) => {
-                    if let Some(v) = u.version
-                        && x.version.as_deref().is_none_or(|old| higher(&v, old))
-                    {
-                        x.version = Some(v);
-                    }
-                }
-                None => used.push(u),
-            }
+            merge(&mut used, u);
         }
         // the directory as given, as FindBin's $Bin has it (and no \\?\ form on Windows)
         let dir = std::path::absolute(script).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
@@ -441,6 +513,13 @@ mod tests {
             vec!["aliased", "autovivification", "constant", "Mojo::Base", "parent", "Exporter", "POSIX", "Getopt::Long"], "lowercase CPAN names, import lists");
         assert_eq!(names("use the --help option\nuse the ssh command like with the remote host use.\nuse pgBadger as follow to exclude\nuse Foo to do this\nuse namespace::autoclean;\n"), vec!["namespace::autoclean"], "text in a string");
         assert_eq!(names("use the following:\nuse the following\nuse Try::Tiny q{try}, qq{catch};\nuse Foo bar;\n"), vec!["Try::Tiny", "Foo"], "q and qq lists, a bareword before ;");
+        assert_eq!(names("use local::lib File::Spec->catdir($Bin, 'local');\nuse Filter::Simple sub { 1 };\nuse Foo path('x');\n"), vec!["local::lib", "Filter::Simple", "Foo"], "calls and blocks");
+    }
+
+    #[test]
+    fn heredocs_left_out() {
+        let s = "print <<'HELP', <<~EOT;\nuse the 'json' format\nHELP\nuse it; otherwise\n  EOT\nuse Foo;\nmy $x = 1 << 2;\nuse Bar;\nprint <<\"X\" . 1;\nuse this, or that\nX\nuse Baz;\n";
+        assert_eq!(names(s), vec!["Foo", "Bar", "Baz"]);
     }
 
     #[test]
@@ -474,6 +553,15 @@ mod tests {
         assert_eq!(v(&["-l0MFoo", "x.pl"]).modules.len(), 1, "-l's digits, then -M");
         assert_eq!(v(&["-lane", "print"]).script, None);
         assert_eq!(v(&["-i.bak", "-p", "--", "-x.pl"]).script, Some("-x.pl".into()));
+        assert_eq!(mods(&v(&["-Mv5.36", "-MFoo", "-e", "1"])), vec!["Foo"], "-Mv5.36 is a perl version");
+        assert_eq!(v(&["-MFoo", "-de", "1"]).script, None, "-de is -d -e");
+        assert_eq!(mods(&v(&["-dMFoo", "x.pl"])), vec!["Foo"]);
+        assert_eq!(v(&["-d:NYTProf", "x.pl"]).script, Some("x.pl".into()));
+        assert_eq!(v(&["-MFoo", "-CSe", "1"]).script, None, "-CS, then -e");
+        assert_eq!(mods(&v(&["-CSDAMFoo", "x.pl"])), vec!["Foo"]);
+        assert_eq!(v(&["-MFoo", "-", "arg"]).script, None, "- is stdin");
+        assert_eq!(v(&["-MFoo", "-M Foo 1.2", "-e", "1"]).modules, vec![Used { module: "Foo".into(), version: Some("1.2".into()) }], "a module twice");
+        assert_eq!(v(&["-MJSON::XS 4.0 qw(x)", "-e", "1"]).modules[0].version.as_deref(), Some("4.0"), "a version before imports");
     }
 
     #[test]

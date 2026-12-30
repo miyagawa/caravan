@@ -357,11 +357,17 @@ pub struct AutoFound {
 }
 
 impl AutoFound {
-    pub fn print(&self) {
-        if self.added.is_empty() {
-            eprintln!("caravan run --auto: found no modules to install for {}", self.script);
-        } else {
-            eprintln!("caravan run --auto: {} uses {}", self.script, self.added.join(", "));
+    fn print(&self) {
+        eprintln!("{}", self.message(false));
+    }
+
+    /// What the scan found; `write`: for `--write`, what it would add to the block
+    pub fn message(&self, write: bool) -> String {
+        match (self.added.is_empty(), write) {
+            (true, false) => format!("caravan run --auto: found no modules to install for {}", self.script),
+            (true, true) => format!("caravan run --auto --write: found no modules to add to {}", self.script),
+            (false, false) => format!("caravan run --auto: {} uses {}", self.script, self.added.join(", ")),
+            (false, true) => format!("caravan run --auto --write: would add {} to {}'s =for cpanfile block", self.added.join(", "), self.script),
         }
     }
 }

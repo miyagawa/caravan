@@ -1646,9 +1646,10 @@ fn real_main() -> ExitCode {
             } else {
                 (block, None)
             };
-            // --dry-run shows the guess, and installs, runs and writes nothing
+            // --dry-run shows the guess on stdout (no script runs), and installs, runs and
+            // writes nothing
             if let Some(a) = auto.as_ref().filter(|_| r.dry_run) {
-                a.print();
+                println!("{}", a.message(r.write));
                 return ExitCode::SUCCESS;
             }
             if auto.is_some() || script::wanted(&r, block.as_deref(), find_project().is_some()) {
