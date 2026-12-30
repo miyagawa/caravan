@@ -411,12 +411,12 @@ caravan lib uninstall Plack                 # Remove its files (not its dependen
 
 ### Install CPAN commands on your PATH (`tool`)
 
-Use `caravan tool` to install standalone CLI tools (`ack`, `perltidy`, `dzil`, `sqitch`). Each tool gets its own environment under `~/.caravan/tools/<Dist>/` and a launcher in `~/.local/bin` by default (`CARAVAN_TOOL_BIN_DIR` names another; see `man caravan-tool-install`), isolated from your projects and `PERL5LIB`.
+Use `caravan tool` to install standalone CLI tools (`ack`, `perltidy`, `uni`, `sqitch`). Each tool gets its own environment under `~/.caravan/tools/<Dist>/` and a launcher in `~/.local/bin` by default (`CARAVAN_TOOL_BIN_DIR` names another; see `man caravan-tool-install`), isolated from your projects and `PERL5LIB`.
 
 ```sh
 caravan tool install App::Ack                     # Installs ack
 caravan tool install Perl::Tidy                   # Installs perltidy
-caravan tool install --perl 5.44 Dist::Zilla      # Installs dzil on perl 5.44
+caravan tool install --perl 5.44 App::Uni         # Installs uni on perl 5.44
 caravan tool install App::Sqitch --with DBD::Pg   # Installs sqitch with an extra module
 caravan tool list                                 # List installed tools, commands, and perls
 caravan tool upgrade --all                        # Upgrade all tools

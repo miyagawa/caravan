@@ -1381,9 +1381,9 @@ local::lib).";
 pub(crate) const TOOL_INSTALL_EXAMPLES: &str = "Examples:
   caravan tool install App::Ack                      ack
   caravan tool install Perl::Tidy                    perltidy
-  caravan tool install --perl 5.44 Dist::Zilla       dzil, on a perl caravan downloaded
+  caravan tool install --perl 5.44 App::Uni          uni, on a perl caravan downloaded
   caravan tool install App::Sqitch --with DBD::Pg    sqitch, with a database driver
-  caravan tool install --pure-perl App::cpm          cpm, with no compiled XS";
+  caravan tool install --pure-perl Perl::Critic      perlcritic, with no compiled XS";
 
 pub(crate) const TOOL_UPGRADE_LONG: &str = "Install the newest releases the tools allow, and switch their commands over.
 
