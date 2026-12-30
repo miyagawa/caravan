@@ -19,7 +19,7 @@ name=caravan-$target
 stage=target/dist-stage/$name
 rm -rf "target/dist-stage/$name"
 mkdir -p "$stage" "$out"
-cp "target/$target/release/caravan" README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+cp "target/$target/release/caravan" README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md "$stage/"
 # the builder's account names and macOS's extended attributes stay out of the archive
 # (GNU tar warns about the attributes' headers on extraction)
 set -- --numeric-owner

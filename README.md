@@ -869,4 +869,4 @@ Caravan looks up releases on [MetaCPAN](https://metacpan.org) and [cpanmetadb](h
 
 Copyright (c) 2026 Tatsuhiko Miyagawa.
 
-Licensed under either of the [MIT License](https://github.com/miyagawa/caravan/blob/master/LICENSE-MIT) or the [Apache License, Version 2.0](https://github.com/miyagawa/caravan/blob/master/LICENSE-APACHE), at your option. The test suites adapted from cpanm, Carton, Carmel and cpm keep those distributions' terms, the same as Perl itself: see [tests/LICENSE.md](https://github.com/miyagawa/caravan/blob/master/tests/LICENSE.md).
+Licensed under either of the [MIT License](https://github.com/miyagawa/caravan/blob/master/LICENSE-MIT) or the [Apache License, Version 2.0](https://github.com/miyagawa/caravan/blob/master/LICENSE-APACHE), at your option. Two parts come from other projects and keep their terms, the same as Perl itself: the embedded copy of [Parse::PMFile](https://metacpan.org/pod/Parse::PMFile) by Andreas König and Kenichi Ishigaki, and the test suites adapted from cpanm, Carton, Carmel and cpm. See [THIRD-PARTY.md](https://github.com/miyagawa/caravan/blob/master/THIRD-PARTY.md).
