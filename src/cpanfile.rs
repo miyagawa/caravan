@@ -57,6 +57,9 @@ pub struct CpanFile {
     pub features: Vec<Feature>,
     pub options: BTreeMap<String, ModuleOptions>,
     pub mirrors: Vec<String>,
+    /// The requirements of the `osname` blocks for other platforms, with the names each
+    /// block gives: what the cpanfile requires elsewhere, whatever the platform
+    pub elsewhere: Vec<(Vec<String>, Prereqs)>,
 }
 
 impl CpanFile {
@@ -394,7 +397,7 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     # nothing is recorded
     local $r{options} = {};
     local $r{option_at} = {};
-    local $feature = { prereqs => {} };
+    local $feature = { prereqs => {}, dropped => 1 };
     local $phase = $p;
     $code->();
 };
@@ -444,12 +447,15 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     local $scoped = 1;
     local $in_osname = 1;
     return $code->() if $here;
-    # another platform's block: run into a throwaway feature, so its mistakes are found on
+    # another platform's block: run into a feature of its own, so its mistakes are found on
     # every platform (as Module::CPANfile, which reads every block, finds them) and its
-    # requirements aren't recorded. Its options are: a module has one source on every
+    # requirements aren't this platform's. They're recorded apart, as what another platform
+    # requires. Its options are recorded as usual: a module has one source on every
     # platform, so a source given there applies here too, and a different one is an error.
-    local $feature = { prereqs => {} };
+    my $dropped = $feature && $feature->{dropped};
+    local $feature = { prereqs => {}, dropped => $dropped };
     $code->();
+    push @{$r{elsewhere}}, { osname => [@n], prereqs => $feature->{prereqs} } unless $dropped;
     return;
 };
 package main;
@@ -462,7 +468,7 @@ my $code = do { open my $fh, "<", $file or do { print $result $json->encode({ er
 # errors name the file and line, and the code ends in a newline, so a last comment without
 # one (or __END__) ends there; it failed when $@ is set, whatever the code returned
 sub run {
-    %r = (prereqs => {}, features => [], options => {}, option_at => {}, mirrors => []);
+    %r = (prereqs => {}, features => [], options => {}, option_at => {}, mirrors => [], elsewhere => []);
     @decls = @ons = ();
     my $err;
     {
@@ -574,6 +580,10 @@ pub(crate) fn from_json(v: &serde_json::Value) -> Result<CpanFile> {
                 env,
             },
         );
+    }
+    for b in v["elsewhere"].as_array().into_iter().flatten() {
+        let names = b["osname"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect();
+        cf.elsewhere.push((names, prereqs_from(&b["prereqs"])?));
     }
     cf.mirrors = v["mirrors"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
     Ok(cf)
@@ -810,6 +820,20 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         assert_eq!(mods(1, "runtime"), Vec::<String>::new(), "linux");
         assert_eq!(mods(2, "runtime"), ["NL", "W"], "MSWin32");
         assert_eq!((mods(0, "test"), mods(1, "test"), mods(2, "test")), (vec!["U".to_string()], vec!["U".to_string()], vec![]));
+        // the blocks for other platforms are recorded apart, each with its names
+        let other: Vec<(Vec<String>, Vec<String>)> = r[0].1.elsewhere.iter().map(|(n, p)| (n.clone(), p.map.values().flat_map(|m| m.keys().cloned()).collect())).collect();
+        assert_eq!(other, [(vec!["MSWin32".to_string()], vec!["W".to_string()])], "darwin's evaluation: the MSWin32 block");
+        let other: Vec<Vec<String>> = r[1].1.elsewhere.iter().map(|(n, _)| n.clone()).collect();
+        assert_eq!(other, [vec!["MSWin32".to_string()], vec!["darwin".to_string(), "freebsd".to_string()], vec!["!linux".to_string()]], "linux's");
+        // in a feature, an on block, or a mirror block, too; not in an unknown phase's
+        let cf = eval("feature 'f' => sub { osname 'NoSuchOS' => sub { requires 'A' } };
+on test => sub { osname 'NoSuchOS' => sub { requires 'B' } };
+mirror 'https://d/' => sub { osname 'NoSuchOS' => sub { requires 'C' } };
+on bogus => sub { osname 'NoSuchOS' => sub { requires 'D' } };
+").unwrap();
+        let got: Vec<(String, String)> = cf.elsewhere.iter().flat_map(|(_, p)| p.map.iter().flat_map(|((ph, _), m)| m.keys().map(move |k| (ph.clone(), k.clone())))).collect();
+        assert_eq!(got, [("runtime".into(), "A".into()), ("test".into(), "B".into()), ("runtime".into(), "C".into())]);
+        assert!(cf.prereqs.get("runtime", "requires").is_none_or(|m| m.is_empty()));
         for (text, want) in [
             ("osname 'darwin', 'linux' => sub { requires 'A' };", "osname takes a name or an array reference of names, and a code reference"),
             ("osname ['darwin', '!linux'] => sub { requires 'A' };", "names with and without ! can't be mixed"),
