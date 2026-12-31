@@ -44,7 +44,7 @@ README_PAGES = [
 # The guides, in the order /guides lists them: docs/guides/NAME.md. Every file there must
 # be listed, so a new guide fails the build until it has a place here; a listed guide the
 # directory lacks (an older release's) is left out.
-GUIDES = ["migrating", "github-actions", "docker"]
+GUIDES = ["migrating", "github-actions", "docker", "how-it-works"]
 
 # Pages that moved: the old address sends the reader to the new one
 MOVED = [("compatibility", "/guides/migrating")]

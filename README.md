@@ -326,7 +326,7 @@ Pass `-h` to any main command for short help, or `--help` for full help. If you 
 
 Start with `man caravan` to read the man pages. Each command has its own page (such as `man caravan-install` and `man caravan-lib-install`). Read `man caravan-toml` for the keys in `caravan.toml`, and `man caravan-env` for environment variables. You can also view those two pages with `caravan help toml` and `caravan help env`. The website has the same reference at [caravan.cpanmin.us/commands](https://caravan.cpanmin.us/commands/).
 
-The [guides](https://caravan.cpanmin.us/guides/) walk through [migrating from Carton, Carmel, cpanm and cpm](https://caravan.cpanmin.us/guides/migrating), [testing in GitHub Actions](https://caravan.cpanmin.us/guides/github-actions), and [deploying with Docker](https://caravan.cpanmin.us/guides/docker). They're also in [docs/guides](https://github.com/miyagawa/caravan/tree/master/docs/guides).
+The [guides](https://caravan.cpanmin.us/guides/) walk through [migrating from Carton, Carmel, cpanm and cpm](https://caravan.cpanmin.us/guides/migrating), [testing in GitHub Actions](https://caravan.cpanmin.us/guides/github-actions), [deploying with Docker](https://caravan.cpanmin.us/guides/docker), and [how Caravan builds and runs your dependencies](https://caravan.cpanmin.us/guides/how-it-works). They're also in [docs/guides](https://github.com/miyagawa/caravan/tree/master/docs/guides).
 
 [docs/DESIGN.md](https://github.com/miyagawa/caravan/blob/master/docs/DESIGN.md) explains how Caravan works inside and how it differs from the Perl tools it follows.
 
