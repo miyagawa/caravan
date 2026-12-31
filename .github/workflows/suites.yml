@@ -152,6 +152,9 @@ jobs:
       - name: tests/bin/prove caravan
         if: ${{ !cancelled() }}
         run: tests/bin/prove caravan -- -j4 -r t
+        env:
+          # macOS makes and removes files in parallel much faster on a RAM disk (tests/README.md)
+          CARAVAN_TEST_RAMDISK: ${{ startsWith(inputs.os, 'macos') && '2048' || '0' }}
       - name: build logs of failed installs
         if: failure()
         uses: actions/upload-artifact@v4
