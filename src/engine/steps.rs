@@ -539,7 +539,7 @@ impl Engine {
                 crate::static_guess::build_mm(dir, plan, &fixin, &mut real_fixin)
             }
             _ => crate::static_install::build(dir, meta, &self.perl.path, &Some(self.perl.cfg("startperl").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#!{}", self.perl.path.display())))
-                .and_then(|_| if guess.is_some() { crate::static_guess::mbt_modes(dir) } else { Ok(()) }),
+                .and_then(|_| if guess.is_some() { crate::static_guess::mbt_modes(dir, &meta.name) } else { Ok(()) }),
         };
         if let Err(e) = r {
             job.fail(&format!("Static build failed: {e}"), true);

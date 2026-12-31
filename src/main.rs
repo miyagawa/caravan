@@ -1935,7 +1935,7 @@ fn debug_main(args: &[String]) -> ExitCode {
                     Err(e) => Err(std::io::Error::other(format!("no guess: {e}"))),
                     Ok(static_guess::Guess::Mbt) => {
                         static_guess::write_mymeta_mbt(dir);
-                        static_install::build(dir, &meta, &perl.path, perl.cfg("startperl")).and_then(|_| static_guess::mbt_modes(dir))
+                        static_install::build(dir, &meta, &perl.path, perl.cfg("startperl")).and_then(|_| static_guess::mbt_modes(dir, &meta.name))
                     }
                     Ok(static_guess::Guess::MakeMaker(plan)) => {
                         static_guess::write_mymeta_mm(dir, &plan);

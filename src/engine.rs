@@ -834,10 +834,10 @@ impl Engine {
 
     /// For static-guess: the ExtUtils::MakeMaker a Makefile.PL would run with is
     /// one the guess follows (PERL5LIB's directories first, then the perl's @INC)
-    fn guess_eumm_ok(&self, required: &Option<String>) -> bool {
+    fn guess_eumm_ok(&self) -> bool {
         let mut dirs: Vec<PathBuf> = self.env_get("PERL5LIB").unwrap_or_default().split(path_sep()).filter(|s| !s.is_empty()).map(PathBuf::from).collect();
         dirs.extend(self.perl.inc.iter().map(PathBuf::from));
-        crate::static_guess::eumm_ok(crate::static_guess::eumm_version(&dirs).as_deref(), required.as_deref())
+        crate::static_guess::eumm_ok(crate::static_guess::eumm_version(&dirs).as_deref())
     }
 
     fn env_get(&self, key: &str) -> Option<String> {
@@ -2158,9 +2158,15 @@ impl Engine {
         // the experiment: a dist whose Makefile.PL/Build.PL could only copy files, unless
         // PERL_MM_OPT/PERL_MB_OPT or --configure-args would change what they build
         let guess = if can_static && !static_install && self.opts.settings.enabled("static-guess") && cfg!(unix) && crate::static_guess::install_opts_only(self.env_get("PERL_MM_OPT").as_deref(), self.env_get("PERL_MB_OPT").as_deref()) && job.configure_args.is_none() {
+            // make's own variables could change what the Makefile would have done
+            let make_env = ["MAKEFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MFLAGS", "MAKEOVERRIDES"].into_iter().find(|k| self.env_get(k).is_some_and(|v| !v.is_empty()));
             match crate::static_guess::guess(dir, &meta) {
-                Ok(crate::static_guess::Guess::MakeMaker(_)) if !self.guess_eumm_ok(&config_deps_for_guess(&meta, &features, &self.opts.install_types)) => {
-                    job.chat("No static guess: ExtUtils::MakeMaker older than the guess follows\n");
+                Ok(crate::static_guess::Guess::MakeMaker(_)) if make_env.is_some() => {
+                    job.chat(&format!("No static guess: {} is set\n", make_env.unwrap_or_default()));
+                    None
+                }
+                Ok(crate::static_guess::Guess::MakeMaker(_)) if !self.guess_eumm_ok() => {
+                    job.chat("No static guess: ExtUtils::MakeMaker older than 7.44\n");
                     None
                 }
                 Ok(g) => Some(g),
@@ -2587,7 +2593,7 @@ impl Engine {
         let stuff = w.module.clone();
         let stuff = stuff.as_str();
         let job = &mut w.job;
-        let Build { config_deps, provides, meta_name, meta_version, distname, built, .. } = *b;
+        let Build { config_deps, provides, meta_name, meta_version, distname, built, guess, .. } = *b;
         let Some(installed) = built else {
             crate::trace::mark(|| format!("done {}", trace_name(dir)));
             return Next::Done(w, DepOutcome::Failed);
@@ -2598,7 +2604,12 @@ impl Engine {
             self.named_check(stuff, &after.1, found, vec![dir.join("blib/lib"), dir.join("blib/arch")]);
         }
         let outcome = if installed {
-            let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
+            // a guessed MakeMaker build has no Makefile to read NAME from
+            let guessed_name = match guess {
+                Some(crate::static_guess::Guess::MakeMaker(plan)) => Some(plan.name),
+                _ => None,
+            };
+            let module_name = guessed_name.or_else(|| crate::pmfile::find_module_name(dir)).unwrap_or_else(|| meta_name.replace('-', "::"));
             let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(if d.version.is_empty() { "0" } else { d.version.as_str() }))).collect();
             // said once it's stored (the artifact moved into the repository, its meta
             // written), so an interrupt can't lose a dist reported installed (Carmel #6)
@@ -3056,12 +3067,6 @@ fn unsatisfy_how(ver: &str, want: &str) -> String {
 }
 
 /// M::B 0.38 and EUMM 6.58 for MYMETA, EU::Install 1.46 for local::lib
-/// The dist's configure requirement on ExtUtils::MakeMaker, for the static guess
-fn config_deps_for_guess(meta: &Meta, features: &[String], types: &[String]) -> Option<String> {
-    let p = meta.effective_prereqs(features).ok()?;
-    deps_from_prereqs(&p, &["configure"], types).ok()?.into_iter().find(|d| d.module == "ExtUtils::MakeMaker").map(|d| d.version)
-}
-
 fn upgrade_toolchain(deps: &mut Vec<Dep>) {
     let mut reqs = Requirements::default();
     reqs.add("Module::Build", "0.38");

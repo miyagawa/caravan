@@ -74,17 +74,12 @@ pub fn eumm_version(dirs: &[PathBuf]) -> Option<String> {
     None
 }
 
-/// Whether the MakeMaker that would run this Makefile.PL is one the guess follows: the
-/// installed one, or, if the configure requirements want a newer one than that, the newest
-/// on CPAN, which caravan would install first
-pub fn eumm_ok(installed: Option<&str>, required: Option<&str>) -> bool {
+/// Whether the installed MakeMaker, which would run this Makefile.PL, is one the guess
+/// follows (7.44 or newer)
+pub fn eumm_ok(installed: Option<&str>) -> bool {
     use crate::version::Version;
     let min = Version::parse(MIN_EUMM).unwrap();
-    let Some(have) = installed.and_then(Version::parse) else { return false };
-    if have >= min {
-        return true;
-    }
-    required.and_then(Version::parse).is_some_and(|r| r > have)
+    installed.and_then(Version::parse).is_some_and(|have| have >= min)
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +92,8 @@ pub enum Guess {
 
 #[derive(Debug, Clone, Default)]
 pub struct MmPlan {
+    /// NAME, the main module ([MakeMaker]'s main_module can make it differ from the dist name)
+    pub name: String,
     /// (source, blib target), both relative to the dist
     pub pm: Vec<(PathBuf, PathBuf)>,
     /// EXE_FILES, relative to the dist
@@ -206,6 +203,10 @@ fn dynamic_files(dir: &Path) -> Option<String> {
                 ));
             }
             if ft.is_dir() {
+                // MakeMaker's init_dirscan runs a Makefile.PL in any top-level directory but t
+                if d == top && name != "t" && p.join("Makefile.PL").exists() {
+                    return Some(format!("{name}/Makefile.PL"));
+                }
                 if d == top
                     && matches!(
                         name.as_str(),
@@ -220,9 +221,6 @@ fn dynamic_files(dir: &Path) -> Option<String> {
                     )
                 {
                     continue;
-                }
-                if d == top && p.join("Makefile.PL").exists() {
-                    return Some(format!("{name}/Makefile.PL"));
                 }
                 if let Some(w) = walk(&p, top) {
                     return Some(w);
@@ -628,6 +626,15 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
                 .to_string(),
         ),
     };
+    if let Some(t) = &tests
+        && let Some(g) = t.split_whitespace().find(|g| !glob_supported(g))
+    {
+        return Err(format!("TESTS pattern {g}"));
+    }
+    // MakeMaker's test target also runs a top-level test.pl
+    if dir.join("test.pl").exists() {
+        return Err("test.pl".into());
+    }
     if let Some(v) = get(&args, "MIN_PERL_VERSION")
         && numify(v.str().unwrap_or("")).is_none()
     {
@@ -648,6 +655,7 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
         }
     }
     Ok(MmPlan {
+        name: name.to_string(),
         pm,
         exe,
         tests,
@@ -755,7 +763,6 @@ pub fn build_mm(
     fixin: &Fixin,
     real_fixin: &mut dyn FnMut(&[PathBuf]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     for d in ["blib/lib", "blib/arch", "blib/script", "blib/bin"] {
         std::fs::create_dir_all(dir.join(d))?;
     }
@@ -770,12 +777,12 @@ pub fn build_mm(
         let md = std::fs::metadata(&from)?;
         let ft = filetime_of(&md);
         set_times(&to, ft)?;
-        let x = if md.permissions().mode() & 0o111 != 0 {
+        let x = if crate::platform::mode(&md) & 0o111 != 0 {
             0o111
         } else {
             0
         };
-        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o444 | x))?;
+        crate::platform::set_mode(&to, 0o444 | x)?;
     }
     let mut others = vec![];
     for s in &plan.exe {
@@ -798,7 +805,7 @@ pub fn build_mm(
     }
     for s in &plan.exe {
         let to = dir.join("blib/script").join(s.file_name().unwrap());
-        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))?;
+        crate::platform::set_mode(&to, 0o755)?;
     }
     Ok(())
 }
@@ -1020,30 +1027,44 @@ pub fn write_mymeta_mbt(dir: &Path) -> bool {
 
 /// After the static build of a Module::Build::Tiny dist: the modes its pm_to_blib and
 /// make_executable leave (0444, x kept, for modules; 0555 for scripts)
-pub fn mbt_modes(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+pub fn mbt_modes(dir: &Path, dist_name: &str) -> std::io::Result<()> {
+    // pm_to_blib keeps the source's times, as std::fs::copy doesn't on Linux
+    for (src, dest) in [("lib", dir.join("blib/lib")), ("share", dir.join("blib/lib/auto/share/dist").join(dist_name)), ("module-share", dir.join("blib/lib/auto/share/module"))] {
+        let src = dir.join(src);
+        let mut files = vec![];
+        find(&src, &mut files);
+        for f in files {
+            let to = dest.join(f.strip_prefix(&src).unwrap());
+            if to.is_file() {
+                set_times(&to, filetime_of(&std::fs::metadata(&f)?))?;
+            }
+        }
+    }
     let mut files = vec![];
     find(&dir.join("blib/lib"), &mut files);
     for f in files {
-        let m = std::fs::metadata(&f)?.permissions().mode();
-        std::fs::set_permissions(
-            &f,
-            std::fs::Permissions::from_mode(0o444 | if m & 0o111 != 0 { 0o111 } else { 0 }),
-        )?;
+        let m = crate::platform::mode(&std::fs::metadata(&f)?);
+        crate::platform::set_mode(&f, 0o444 | if m & 0o111 != 0 { 0o111 } else { 0 })?;
     }
     let mut scripts = vec![];
     find(&dir.join("blib/script"), &mut scripts);
     for f in scripts {
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o555))?;
+        crate::platform::set_mode(&f, 0o555)?;
     }
     Ok(())
+}
+
+/// Whether `glob` expands `pattern` as perl's glob would: wildcards only as `*` in the last part
+fn glob_supported(pattern: &str) -> bool {
+    let (d, f) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+    !(d.contains(['*', '?', '[', '{', '~']) || f.contains(['?', '[', '{', '~']) || f.matches('*').count() > 1)
 }
 
 /// The test files a MakeMaker `TESTS` glob such as `t/*.t` or `t/sub/*.t` names (only
 /// `*` in the last part)
 pub fn glob(dir: &Path, pattern: &str) -> Vec<String> {
     let (d, f) = pattern.rsplit_once('/').unwrap_or(("", pattern));
-    if d.contains(['*', '?', '[', '{']) || f.contains(['?', '[', '{']) {
+    if !glob_supported(pattern) {
         return vec![];
     }
     let (pre, post) = f.split_once('*').unwrap_or((f, ""));
@@ -1152,10 +1173,10 @@ WriteMakefile(%WriteMakefileArgs);
         assert_eq!(dotted_normal("v1.02.3").as_deref(), Some("v1.2.3"));
         assert_eq!(dotted_normal("1.2"), None);
         assert_eq!(dotted_normal("1.2_3"), None);
-        assert!(eumm_ok(Some("7.70"), None));
-        assert!(!eumm_ok(Some("7.1002"), Some("6.58")));
-        assert!(eumm_ok(Some("7.1002"), Some("7.64")));
-        assert!(!eumm_ok(None, Some("7.64")));
+        assert!(eumm_ok(Some("7.70")));
+        assert!(eumm_ok(Some("7.44")));
+        assert!(!eumm_ok(Some("7.1002")));
+        assert!(!eumm_ok(None));
     }
 
     #[test]
