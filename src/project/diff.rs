@@ -230,10 +230,25 @@ impl SnapshotChange {
         match (&self.old, &self.new) {
             (None, Some(n)) => format!("{} {} ({})", color(33, "A"), self.dist, color(32, &n.version)),
             (Some(o), None) => format!("{} {} ({})", color(33, "D"), self.dist, color(31, &o.version)),
-            (Some(o), Some(n)) => format!("{} {} ({})", color(32, "M"), self.dist, self.span_with(o, n, &color(31, &o.version), &color(32, &n.version))),
+            (Some(o), Some(n)) => {
+                let uploader = match (pause_author(&o.pathname), pause_author(&n.pathname)) {
+                    (Some(a), Some(b)) if a != b => format!(", uploader {a} -> {b}"),
+                    _ => String::new(),
+                };
+                format!("{} {} ({}{uploader})", color(32, "M"), self.dist, self.span_with(o, n, &color(31, &o.version), &color(32, &n.version)))
+            }
             _ => String::new(),
         }
     }
+}
+
+/// The PAUSE ID a pathname's archive is in: "ETHER" for E/ET/ETHER/Try-Tiny-0.32.tar.gz.
+/// None for a pathname not laid out as PAUSE's author directories are.
+pub(super) fn pause_author(pathname: &str) -> Option<&str> {
+    let mut it = pathname.split('/');
+    let (a, b, id) = (it.next()?, it.next()?, it.next()?);
+    it.next()?;
+    (a.len() == 1 && b.len() == 2 && id.len() >= 2 && id.starts_with(b) && b.starts_with(a)).then_some(id)
 }
 
 /// (distvname, version, pathname, git commit)

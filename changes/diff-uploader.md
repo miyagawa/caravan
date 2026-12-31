@@ -1,0 +1,1 @@
+- Added the uploader to `caravan diff`. If a distribution's new release was uploaded by another PAUSE ID than the old release, its line names both, as in `M Net-Server (2.014 -> 2.015, uploader RHANDOM -> BBB)`. A new uploader can be a maintainer handing over or an adoption, and it's worth a look before you commit the update.

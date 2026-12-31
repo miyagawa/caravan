@@ -79,6 +79,30 @@ unlike $out, qr/^  0\.(30|29|28) /m, "not the entries older than both";
     like $app->stderr, qr/needs a project/;
 }
 
+# a release by another PAUSE ID than the old one: the line names both uploaders
+{
+    my $tmp = File::Temp::tempdir(CLEANUP => 1);
+    my $snap = sub {
+        my ($file, @dists) = @_;
+        my $text = "# carton snapshot format: version 1.0\nDISTRIBUTIONS\n";
+        for (@dists) {
+            my ($name, $path, $pkg, $v) = @$_;
+            $text .= "  $name\n    pathname: $path\n    provides:\n      $pkg $v\n    requirements:\n      ExtUtils::MakeMaker 0\n";
+        }
+        Path::Tiny::path("$tmp/$file")->spew($text);
+        "$tmp/$file";
+    };
+    my $o = $snap->("old.snapshot",
+        ["Net-Server-2.014", "R/RH/RHANDOM/Net-Server-2.014.tar.gz", "Net::Server", "2.014"],
+        ["Try-Tiny-0.30", "E/ET/ETHER/Try-Tiny-0.30.tar.gz", "Try::Tiny", "0.30"]);
+    my $n = $snap->("new.snapshot",
+        ["Net-Server-2.015", "B/BB/BBB/Net-Server-2.015.tar.gz", "Net::Server", "2.015"],
+        ["Try-Tiny-0.32", "E/ET/ETHER/Try-Tiny-0.32.tar.gz", "Try::Tiny", "0.32"]);
+    $app->run_ok("diff", "--no-changes", $o, $n);
+    like $app->stdout, qr/^M Net-Server \(2\.014 -> 2\.015, uploader RHANDOM -> BBB\)$/m, "a new uploader";
+    like $app->stdout, qr/^M Try-Tiny \(0\.30 -> 0\.32\)$/m, "the same uploader: nothing more";
+}
+
 # from Carmel's t/diff.t: no Git yet, then what `caravan update` changed, from the root and from
 # a subdirectory
 {
