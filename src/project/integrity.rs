@@ -268,3 +268,25 @@ pub(super) fn parse_integrity(text: &str) -> Result<HashMap<String, String>, Str
     }
     Ok(m)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integrity_lines() {
+        let h = "a".repeat(64);
+        let ok = parse_integrity(&format!("{h}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n\n{h}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n")).unwrap();
+        assert_eq!(ok.get("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), Some(&h));
+        assert!(parse_integrity("not a hash line\n").unwrap_err().contains("line 1"));
+        assert!(parse_integrity(&format!("{}  X/Foo-1.tar.gz\n", "z".repeat(64))).is_err());
+        let two = format!("{h}  X/Foo-1.tar.gz\n{}  X/Foo-1.tar.gz\n", "b".repeat(64));
+        assert!(parse_integrity(&two).unwrap_err().contains("listed twice"));
+        // a short PAUSE path is the same archive: keyed by the full one, and a second
+        // spelling with another hash is a conflict
+        let short = parse_integrity(&format!("{h}  ETHER/Try-Tiny-0.32.tar.gz\n")).unwrap();
+        assert_eq!(short.get("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), Some(&h));
+        let both = format!("{h}  ETHER/Try-Tiny-0.32.tar.gz\n{}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n", "b".repeat(64));
+        assert!(parse_integrity(&both).unwrap_err().contains("listed twice"));
+    }
+}

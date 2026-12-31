@@ -148,7 +148,7 @@ cpanfile.rs             cpanfile evaluation via embedded pure-Perl shim and --li
 cpanfile_edit.rs        surgical cpanfile edits for caravan add / remove / audit fix, with verification
 target.rs               the main CLI's target grammar (modules, paths, dist:, git+, URLs, Foo@SOURCE) and the aliases' (`legacy`), typed
 snapshot.rs             cpanfile.snapshot parser and emitter (Carton/Carmel format + git commit pathnames)
-project.rs              App: project operations (resolve, build, snapshot, add/remove/update, list, tree)
+project.rs              App: a project command's state, its requirements, and the resolver over them
 project/command.rs      ProjectCommand: the project commands, typed, and the arguments of the ones that parse their own
 project/main_cli.rs     running a ProjectCommand: locking, errors, and exit codes
 project/diff.rs         caravan diff (dist, uploader, Changes, and source diffs)
@@ -156,6 +156,16 @@ project/exec.rs         caravan exec/run environment setup and plenv shim bypass
 project/explain.rs      why a resolve failed: where a module was looked for, frozen pins, the perl ceiling
 project/integrity.rs    cpanfile.snapshot.sha256 generation and verification
 project/outdated.rs     caravan list --outdated [--dev] and caravan audit [fix | ack]
+project/install.rs      caravan install and prune: resolve, build, write the project's files
+project/update.rs       caravan update: which releases it asks for
+project/edit.rs         caravan add and remove: the cpanfile's edit, and undoing it
+project/build.rs        the resolve-and-build loop, and the engine, Picker and indexes it uses
+project/features.rs     the cpanfile features installed
+project/core.rs         what's left to the perl's core modules
+project/git.rs          the commits the cpanfile's git sources build
+project/pins.rs         the old snapshot's pins an install keeps
+project/publish.rs      the snapshot, env.json and Caravan/Setup.pm, staged and written together
+project/tree.rs         caravan list, tree and look
 project/info.rs         caravan info: a module's pin, requirements and requirers
 project/package.rs      caravan package, vendor/cache archives and its 02packages index
 project/rollout.rs      the copy into local/: marks, takeover check, atomic swap, recovery
@@ -263,7 +273,7 @@ Where Caravan does in Rust what a Perl library does for cpanm, Carton, Carmel or
 | `index.rs` | `02packages` and MetaDB readers | Simple formats, hot path | Unit tests, integration suites | Compiles `02packages` to a sorted mmap'd text table |
 | `snapshot.rs` | `Carton::Snapshot` parser and emitter | Core lockfile format | Unit round-trips, `tests/carton`, `tests/carmel` | Follows `Carton::Snapshot::Emitter` ordering; normalizes requirements via `requirements.rs`, as Carton reads them through CMR |
 | `unpack.rs` | `Archive::Tar` / `tar`, `Archive::Zip` | No external `tar` needed; parallel extraction | Unit tests, suites, `tests/diff` | Sanitises paths (logging skipped entries); wraps rootless archives; `CARAVAN_DISABLE=par-unpack` |
-| `store.rs` (`Layout`), `project.rs` (`setup_pm_text`, `.caravan/Caravan/Setup.pm`), `project/exec.rs` | `local::lib` paths/env | Core runtime setup | Integration suites | |
+| `store.rs` (`Layout`), `project/publish.rs` (`setup_pm_text`, `.caravan/Caravan/Setup.pm`), `project/exec.rs` | `local::lib` paths/env | Core runtime setup | Integration suites | |
 | `libs.rs` (`caravan lib list`/`uninstall`) | `ExtUtils::Packlist`, `ExtUtils::Installed`, `cpanm -U`'s packlist-based removal | Reads plain files directly without `perl` | Unit tests, `tests/caravan/t/lib.t` | Reads only the target lib's `.meta/*/install.json` and `auto/**/.packlist`, not all of `@INC`. A packlist line's `relocate_as=` attribute (a relocatable perl's) wins over the recorded path and resolves against the packlist's directory. Verifies paths stay inside the target, keeps files another packlist lists, and removes emptied directories only up to the target's own |
 | `distroprefs.rs` | `CPAN::Distroprefs` matching and `CPAN::Distribution` patching | Reads CPAN.pm prefs without `CPAN.pm` or `YAML.pm` | Unit tests, `tests/caravan/t/distroprefs.t`, `distroprefs_patch.t` | Uses Rust regexes (a document with look-around or backreferences is reported and skipped). `module` matches the dist's main module, taken from the dist name, so prefs apply before download. Picks `-p0` when every file the patch names exists as written, else `-p1`, as CPAN.pm guesses it, ignoring a context diff's hunk headers. Local patch files only |
 

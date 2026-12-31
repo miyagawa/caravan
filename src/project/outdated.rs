@@ -587,3 +587,70 @@ pub(super) fn advisory_changes(data: &crate::audit::Data, changes: &[SnapshotCha
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outdated_hints() {
+        let row = |cpanfile: bool, cooldown: bool| Outdated {
+            dist: "Plack".into(),
+            current: "1.0030".into(),
+            latest: "1.0057".into(),
+            pkg: "Plack".into(),
+            blockers: [cpanfile.then(|| "the cpanfile's Plack < 1.0050".to_string()), cooldown.then(|| "the cooldown (2d old; cooldown 7d)".to_string())].into_iter().flatten().collect(),
+            by_cpanfile: cpanfile,
+            by_cooldown: cooldown,
+        };
+        assert_eq!(row(false, false).hint(), "`caravan update Plack` takes it");
+        assert_eq!(row(false, true).hint(), "held back by the cooldown (2d old; cooldown 7d); `caravan update --cooldown-exempt Plack Plack` to take it");
+        assert_eq!(
+            row(true, true).hint(),
+            "held back by the cpanfile's Plack < 1.0050, the cooldown (2d old; cooldown 7d); `caravan add 'Plack>=1.0057'` and `caravan update --cooldown-exempt Plack Plack` to take it"
+        );
+        let adv = |id: &str, affected: &str, severity: Option<&str>| crate::audit::Advisory {
+            id: id.into(),
+            dist: "Plack".into(),
+            cves: vec![],
+            severity: severity.map(String::from),
+            description: String::new(),
+            reported: None,
+            affected: vec![affected.into()],
+            fixed: vec![],
+            references: vec![],
+            source: "release",
+        };
+        let data = crate::audit::Data {
+            advisories: [("Plack".to_string(), vec![adv("A", "<1.0034", None), adv("B", "<=1.0053", Some("critical")), adv("C", ">0", Some("high"))])].into_iter().collect(),
+            release_date: None,
+            ..Default::default()
+        };
+        let now = data.affecting("Plack", "1.0030");
+        assert_eq!(advisories_then(&data, "Plack", "1.0030", &now, "1.0057"), "3 advisories (1 critical, 1 high, 1 unrated) affect 1.0030; 1.0057 fixes 2 of them");
+        let now = data.affecting("Plack", "1.0055");
+        assert_eq!(advisories_then(&data, "Plack", "1.0055", &now, "1.0057"), "1 advisory (1 high) affects 1.0055; 1.0057 is affected too");
+
+        // after an update: a line for a dist whose newer release fixes some, or is affected
+        // too while a fix is known; one line for the rest
+        let mut data = data;
+        data.advisories.insert("Baz".into(), vec![adv("D", "<2.0", None)]);
+        data.advisories.insert("Bar".into(), vec![adv("E", "<2.0", None)]);
+        let hit = |dist: &str, version: &str| crate::audit::Hit { dist: dist.into(), version: version.into(), pathname: String::new(), advisories: data.affecting(dist, version) };
+        let baz = Outdated { dist: "Baz".into(), current: "1.0".into(), latest: "1.5".into(), pkg: "Baz".into(), blockers: vec![], by_cpanfile: false, by_cooldown: false };
+        let rows = [row(false, false), baz];
+        let (lines, stuck) = still_affected(&data, &[hit("Plack", "1.0030"), hit("Baz", "1.0"), hit("Bar", "1.0")], &rows);
+        assert_eq!(
+            lines,
+            ["  Plack 1.0030: 3 advisories (1 critical, 1 high, 1 unrated); 1.0057 fixes 2 of them: `caravan update Plack` takes it", "  Baz 1.0: 1 advisory (1 unrated); 1.5 is affected too"]
+        );
+        assert_eq!(stuck, ["Bar 1.0"], "Bar has no newer release");
+        let (lines, stuck) = still_affected(&data, &[hit("Plack", "1.0055"), hit("Bar", "1.0")], &rows);
+        assert!(lines.is_empty(), "C has no fixed release, Bar no newer one: {lines:?}");
+        assert_eq!(stuck, ["Plack 1.0055", "Bar 1.0"]);
+        let s = |v: &[&str]| v.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        assert_eq!(no_fix_line(&s(&["Net-Server 2.018"])), "! Net-Server 2.018 has advisories with no fixed release yet (see `caravan audit`)");
+        assert_eq!(no_fix_line(&s(&["Bar 1.0", "Foo 2.1"])), "! 2 dists have advisories with no fixed release yet: Bar 1.0, Foo 2.1 (see `caravan audit`)");
+        assert_eq!(no_fix_line(&s(&["A 1", "B 1", "C 1", "D 1", "E 1"])), "! 5 dists have advisories with no fixed release yet: A 1, B 1, C 1 and 2 more (see `caravan audit`)");
+    }
+}

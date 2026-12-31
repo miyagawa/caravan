@@ -355,3 +355,51 @@ pub(super) fn starts_entry_any(line: &str) -> bool {
             w.contains('.') && w.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_')
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_names_a_new_uploader() {
+        assert_eq!(diff::pause_author("E/ET/ETHER/Try-Tiny-0.32.tar.gz").as_deref(), Some("ETHER"));
+        assert_eq!(diff::pause_author("E/ET/ETHER/sub/Try-Tiny-0.32.tar.gz").as_deref(), Some("ETHER"));
+        assert_eq!(diff::pause_author("ETHER/Try-Tiny-0.32.tar.gz").as_deref(), Some("ETHER"));
+        assert_eq!(diff::pause_author(""), None);
+        let side = |v: &str, p: &str| diff::ChangeSide { version: v.into(), pathname: p.into(), commit: None, provides: vec![] };
+        let change = |o: &str, n: &str| diff::SnapshotChange { kind: 'M', dist: "Net-Server".into(), old: Some(side("2.014", o)), new: Some(side("2.015", n)) };
+        let moved = change("R/RH/RHANDOM/Net-Server-2.014.tar.gz", "B/BB/BBB/Net-Server-2.015.tar.gz");
+        assert!(moved.summary().ends_with(", uploader RHANDOM -> BBB)"), "{}", moved.summary());
+        let short = change("RHANDOM/Net-Server-2.014.tar.gz", "B/BB/BBB/Net-Server-2.015.tar.gz");
+        assert!(short.summary().ends_with(", uploader RHANDOM -> BBB)"), "{}", short.summary());
+        let same = change("R/RH/RHANDOM/Net-Server-2.014.tar.gz", "R/RH/RHANDOM/Net-Server-2.015.tar.gz");
+        assert!(!same.summary().contains("uploader"));
+        let local = change("", "B/BB/BBB/Net-Server-2.015.tar.gz");
+        assert!(!local.summary().contains("uploader"));
+    }
+
+    #[test]
+    fn changelog_newest_first() {
+        let old = "Revision history for Foo\n\n0.30  2017-01-01\n  - old thing\n";
+        let new = "Revision history for Foo\n\n0.32  2024-08-16\n  - newest\n\n0.31  2021-11-23\n  - newer\n\n0.30  2017-01-01\n  - old thing\n";
+        assert_eq!(changelog_added(old, new, "0.30", "0.32"), vec!["0.32  2024-08-16", "  - newest", "", "0.31  2021-11-23", "  - newer"]);
+        // markdown headings, v-prefixed versions
+        let md = "# Changes\n\n## [v2.0] - 2024\n- big\n\n## [v1.9] - 2023\n- small\n";
+        assert_eq!(changelog_added("", md, "1.9", "2.0"), vec!["## [v2.0] - 2024", "- big"]);
+    }
+
+    #[test]
+    fn changelog_newest_last() {
+        let old = "1.0 first\n  - a\n";
+        let new = "1.0 first\n  - a\n1.1 second\n  - b\n";
+        assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["1.1 second", "  - b"]);
+    }
+
+    #[test]
+    fn changelog_without_versions() {
+        // no line starts an entry: the text that's new, up to where the old text goes on
+        let old = "Changes\n\n* fixed x\n* fixed y\n* fixed z\n";
+        let new = "Changes\n\n* added w\n\n* fixed x\n* fixed y\n* fixed z\n";
+        assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["* added w"]);
+    }
+}

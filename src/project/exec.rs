@@ -407,3 +407,51 @@ pub(crate) fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf>
     }
     Ok(dir)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perl_commands() {
+        for p in ["perl", "/usr/bin/perl", "perl5", "perl5.34.1", "/opt/perl/bin/perl5.40"] {
+            assert!(is_perl(p), "{p}");
+        }
+        for p in ["perldoc", "perlbrew", "prove", "/usr/bin/perl-x", "sh"] {
+            assert!(!is_perl(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn perl_cmdlines() {
+        let parse = |a: &[&str]| {
+            let v: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            let l = PerlCmdline::parse(&v);
+            (l.taint, l.x, l.script.map(String::from))
+        };
+        assert_eq!(parse(&["-MFoo", "-e", "1"]), (None, false, None));
+        assert_eq!(parse(&["-wT", "app.pl", "-T"]), (Some('T'), false, Some("app.pl".into())));
+        assert_eq!(parse(&["-t", "-Ilib", "app.pl"]), (Some('t'), false, Some("app.pl".into())));
+        assert_eq!(parse(&["-I", "-T", "app.pl"]), (None, false, Some("app.pl".into())), "-I's dir");
+        assert_eq!(parse(&["-Mstrict", "-d", "app.pl"]), (None, false, Some("app.pl".into())), "-Mstrict isn't -t");
+        assert_eq!(parse(&["-eprint 1", "x.pl"]), (None, false, None), "after -e, arguments");
+        assert_eq!(parse(&["-x", "--", "app"]), (None, true, Some("app".into())));
+        assert_eq!(parse(&["-", "app.pl"]), (None, false, None), "stdin");
+    }
+
+    #[test]
+    fn shebang_taints() {
+        let dir = crate::testutil::TempDir::new("shebang");
+        let check = |text: &str| {
+            let f = dir.join("s");
+            std::fs::write(&f, text).unwrap();
+            shebang_taint(&f)
+        };
+        assert_eq!(check("#!/usr/bin/perl -wT\n1;\n"), Some('T'));
+        assert_eq!(check("#!/usr/bin/env perl -t\n"), Some('t'));
+        assert_eq!(check("#!/usr/bin/perl -Mstrict\n"), None);
+        assert_eq!(check("#!/usr/bin/perl\n# -T\n"), None);
+        assert_eq!(check("#!/bin/sh -T\n"), None);
+        assert_eq!(check("print 1;\n"), None);
+    }
+}

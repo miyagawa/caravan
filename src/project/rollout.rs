@@ -295,7 +295,7 @@ impl App {
     /// The main CLI's "Copied N dists into local/" a rollout held back
     pub(super) fn report_copied(&self) {
         if let Some((into, done)) = self.copied.borrow_mut().take() {
-            self.report(&crate::event::Event::RolledOut { into: &into, dists: &done, lines: crate::event::RolloutLines::Count });
+            crate::event::report(&crate::event::Event::RolledOut { into: &into, dists: &done, lines: crate::event::RolloutLines::Count });
         }
     }
 
@@ -360,7 +360,7 @@ impl App {
                 Err(e) => {
                     // the dists installed before it are still listed
                     if lines == RolloutLines::Each {
-                        self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
+                        crate::event::report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
                     }
                     // nothing of the half-made lib stays next to local/
                     let _ = std::fs::remove_dir_all(&tmp);
@@ -382,7 +382,7 @@ impl App {
         if lines == RolloutLines::Count {
             *self.copied.borrow_mut() = Some((base.clone(), done));
         } else {
-            self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
+            crate::event::report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
         }
         // what's in bin/ and man/ that no artifact of the last rollout installed is kept
         // (Carton #248): linked into the new lib unless the new one writes the same path.
