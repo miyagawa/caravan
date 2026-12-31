@@ -38,6 +38,7 @@ GROUPS = [
 # The README's sections that become pages: (page, title, lead, the H2 sections)
 README_PAGES = [
     ("start", "Getting started", "Install Caravan, run a script, start a project, share it with your team and deploy it.", ["Installation", "Getting started"]),
+    ("how-it-works", "How it works", "How Caravan builds your dependencies, schedules the builds, and runs your code with them.", ["How it works"]),
     ("faq", "FAQ", "Short answers to common questions about Caravan.", ["FAQ"]),
 ]
 
