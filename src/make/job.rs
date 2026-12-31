@@ -267,10 +267,14 @@ impl Ctx {
         }
     }
 
-    /// Whether a command line has `$(MAKE)` in it, as a word or the end of a path
+    /// Whether a command line has `$(MAKE)` in it, as a word or the end of a path. A recipe
+    /// may also name a make itself, whatever the Makefile's MAKE is (mm-make makes that gmake
+    /// or gnumake), so a line with `make`, `gmake` or `gnumake` counts too.
     pub fn names_make(&self, text: &str) -> bool {
         let part = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
-        text.match_indices(self.make_value.as_str()).any(|(i, m)| !text[..i].chars().next_back().is_some_and(part) && !text[i + m.len()..].chars().next().is_some_and(|c| part(c) || c == '/'))
+        [self.make_value.as_str(), "make", "gmake", "gnumake"].iter().any(|name| {
+            text.match_indices(name).any(|(i, m)| !text[..i].chars().next_back().is_some_and(part) && !text[i + m.len()..].chars().next().is_some_and(|c| part(c) || c == '/'))
+        })
     }
 
     /// Whether a `$(MAKE)` line that can't run in this process is a reason to leave the

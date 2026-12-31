@@ -843,6 +843,9 @@ mod tests {
         assert!(ahead("builtin-rule", "all: a foo.o\na:\n\t@echo a\n", &["foo.c"], &[]).contains("built-in rule"));
         assert!(ahead("cycle", "all: a b\na:\n\t@echo a\nb: c\nc: b\n\t@echo c\n", &[], &[]).contains("circular"));
         assert!(ahead("sub-make", "all: a b\na:\n\t@echo a\nb:\n\t$(MAKE) -f other.mk > log\n", &[], &["-j2"]).contains("$(MAKE)"));
+        // a make that a recipe names itself, whatever the Makefile's MAKE is
+        assert!(ahead("make-by-name", "MAKE = gnumake\nall: a b\na:\n\t@echo a\nb:\n\tcd lib && make all > log\n", &[], &["-j2"]).contains("$(MAKE)"));
+        assert!(ahead("gmake-by-name", "all: a b\na:\n\t@echo a\nb:\n\tcd lib && gmake all > log\n", &[], &["-j2"]).contains("$(MAKE)"));
         let (out, outcome) = make("no-dir", "all:\n\t@echo no\n", &[], &["-C", "missing"]);
         assert!(matches!(outcome, Outcome::Done(2)) && out.contains("*** missing: No such file or directory.  Stop."), "{out}");
     }

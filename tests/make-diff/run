@@ -7,6 +7,7 @@
 #     --jobs N         dists at a time (default 4)
 #     --make-jobs N    also build with -jN on both sides
 #     --install        also `make install DESTDIR=...` and compare the installed trees
+#     --configure-make NAME  run Makefile.PL with MAKE=NAME (gmake, gnumake), as Caravan's mm-make does
 #     --keep DIR       keep the trees and logs of dists that differ under DIR
 #     --verbose        one line per dist, not only the ones that differ
 # For each dist: unpack, run Makefile.PL once (man pages on), then make two copies of the
@@ -29,10 +30,10 @@ use File::Temp qw(tempdir); use File::Find; use File::Basename; use Cwd qw(abs_p
 use Digest::MD5; use Getopt::Long; use POSIX ();
 
 my $caravan = 'target/release/caravan';
-my ($perl, $lib, $jobs, $mjobs, $install, $keep, $verbose) = ($^X, undef, 4, 0, 0, undef, 0);
+my ($perl, $lib, $jobs, $mjobs, $install, $keep, $verbose, $configure_make) = ($^X, undef, 4, 0, 0, undef, 0, undef);
 chomp($perl = `sh -c 'command -v perl'`);
 GetOptions('caravan=s' => \$caravan, 'perl=s' => \$perl, 'lib=s' => \$lib, 'jobs=i' => \$jobs, 'make-jobs=i' => \$mjobs,
-  'install' => \$install, 'keep=s' => \$keep, 'verbose' => \$verbose) or die "see the head of $0\n";
+  'install' => \$install, 'configure-make=s' => \$configure_make, 'keep=s' => \$keep, 'verbose' => \$verbose) or die "see the head of $0\n";
 $caravan = abs_path($caravan) or die "no caravan binary (cargo build --release)\n";
 my @dists = map { abs_path($_) // die "no $_\n" } (@ARGV ? @ARGV : map { chomp; $_ } <STDIN>);
 chomp(my $make = `sh -c 'command -v make'`); $make or die "no system make to compare with\n";
@@ -88,8 +89,8 @@ sub tree_diff {
 sub norm {
   my ($text, $root) = @_;
   my @l = split /\n/, $text;
-  @l = grep { !/^(caravan )?make\[\d+\]: (Entering|Leaving) directory/ } @l;
-  for (@l) { s/\Q$caravan\E make\b/make/g; s/^caravan make((?:\[\d+\])?):/make$1:/; s/^make((?:\[\d+\])?): ((?:\*\*\* )?)\[[^\]]*?([^\]: ]+)\] Error/make$1: $2\[$3] Error/; s/`/'/g; s/\Q$root\E/ROOT/g; s/^\s+//; s/\s+$// }
+  @l = grep { !/^(caravan |g|gnu)?make\[\d+\]: (Entering|Leaving) directory/ } @l;
+  for (@l) { s/\Q$caravan\E make\b/make/g; s/^(?:caravan |g|gnu)make((?:\[\d+\])?):/make$1:/; s/^make((?:\[\d+\])?): ((?:\*\*\* )?)\[[^\]]*?([^\]: ]+)\] Error/make$1: $2\[$3] Error/; s/`/'/g; s/\Q$root\E/ROOT/g; s/^\s+//; s/\s+$// }
   join "\n", sort @l;
 }
 
@@ -105,7 +106,7 @@ sub one {
   return "skip: no Makefile.PL" unless -f "$tmp/pristine/Makefile.PL";
   # configured at the path both builds will run at
   rename "$tmp/pristine", $w;
-  my $rc = sh($w, "$tmp/configure.log", $perl, 'Makefile.PL');
+  my $rc = do { local $ENV{MAKE} = $configure_make if $configure_make; sh($w, "$tmp/configure.log", $perl, 'Makefile.PL') };
   return "skip: Makefile.PL failed" if $rc || !-f "$w/Makefile";
   rename $w, "$tmp/pristine";
   my $before = time; sleep 1 while time == $before; $before = time;
