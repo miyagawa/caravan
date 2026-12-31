@@ -18,6 +18,32 @@ pub(super) fn mb_escape_path(path: &str) -> String {
     format!("\"{}\"", path.replace('\\', "\\\\"))
 }
 
+/// The names MakeMaker knows a GNU make by, `gmake` first: Debian and Ubuntu have that one, macOS
+/// has gnumake
+const GNU_MAKES: [&str; 2] = ["gmake", "gnumake"];
+
+/// `make` and `GNU_MAKES`, each where a step's PATH has it
+type Makes = [Option<PathBuf>; 3];
+
+fn makes_in(path: &std::ffi::OsStr) -> Makes {
+    ["make", GNU_MAKES[0], GNU_MAKES[1]].map(|name| std::env::split_paths(path).find_map(|dir| crate::platform::runnable_in(&dir, name.as_ref())))
+}
+
+/// The first of `GNU_MAKES` that is the same GNU make as `make`. Homebrew's gmake is newer than
+/// macOS's `make`, so the two have to say the same for -v.
+fn gnu_make_name(makes: &Makes) -> Option<&'static str> {
+    let version = |make: &Path| {
+        let out = std::process::Command::new(make).arg("-v").stdin(std::process::Stdio::null()).output().ok()?;
+        (out.status.success() && out.stdout.starts_with(b"GNU Make ")).then_some(out.stdout)
+    };
+    let [make, others @ ..] = makes;
+    if others.iter().all(Option::is_none) {
+        return None;
+    }
+    let make = version(make.as_ref()?)?;
+    GNU_MAKES.into_iter().zip(others).find(|(_, p)| p.as_ref().is_some_and(|p| version(p).as_ref() == Some(&make))).map(|(name, _)| name)
+}
+
 impl Engine {
     /// Find out in the background whether this perl can build XS, the way ExtUtils::CBuilder
     /// does (compile and link a loadable object), once per perl and compiler; when it can,
@@ -194,7 +220,8 @@ impl Engine {
         }
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
-            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
+            let mut spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
+            self.name_gnu_make(&mut spec);
             match self.run_step(&spec, self.opts.settings.timeouts().configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
                 Outcome::TimedOut => self.timed_out(job, self.opts.settings.timeouts().configure),
@@ -206,6 +233,27 @@ impl Engine {
             st.configured = true;
         }
         st
+    }
+
+    /// MAKE=gmake (or gnumake) for a Makefile.PL (`mm-make`): MakeMaker knows a GNU make by
+    /// that name, and for one called `make` runs `make -v` through a shell for each kind of
+    /// make it asks about. The name goes into the Makefile, whose `$(MAKE)` lines then run it,
+    /// so it has to be the same make on the step's PATH, which has the perl's directory first.
+    /// A MAKE somebody set stays.
+    fn name_gnu_make(&self, spec: &mut Spec) {
+        if !cfg!(unix) || self.make != "make" || self.opts.settings.disabled("mm-make") {
+            return;
+        }
+        if std::env::var_os("MAKE").is_some() || spec.env.iter().any(|(k, _)| k == "MAKE") {
+            return;
+        }
+        let path = spec.env.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| v.into()).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+        let makes = makes_in(&path);
+        // the lock is held while the makes run, so the steps that wait don't run them again
+        let name = *self.gnu_makes.lock().unwrap().entry(makes).or_insert_with_key(gnu_make_name);
+        if let Some(name) = name {
+            spec.env.push(("MAKE".into(), name.into()));
+        }
     }
 
     /// A configure step's spec with Caravan::HasCompiler loaded, once the probe found a compiler.
@@ -559,6 +607,35 @@ fn installer_running_env() -> [(String, String); 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn gnu_make_is_the_steps_make() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("caravan-gnu-make-{}", std::process::id()));
+        let make = |dir: &str, name: &str, version: &str| {
+            let p = root.join(dir).join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        make("new", "make", "GNU Make 4.4.1");
+        make("new", "gmake", "GNU Make 4.4.1");
+        make("old", "make", "GNU Make 3.81");
+        make("old", "gnumake", "GNU Make 3.81");
+        make("bsd", "make", "a make");
+        make("bsd", "gmake", "a make");
+        make("plain", "make", "GNU Make 3.81");
+        let name = |dirs: &[&str]| gnu_make_name(&makes_in(&std::env::join_paths(dirs.iter().map(|d| root.join(d))).unwrap()));
+        assert_eq!(name(&["new", "old"]), Some("gmake"));
+        // `make` is the old one: gmake, further along, isn't the same make
+        assert_eq!(name(&["old", "new"]), Some("gnumake"));
+        assert_eq!(name(&["plain", "new"]), None);
+        assert_eq!(name(&["bsd"]), None);
+        assert_eq!(name(&["plain"]), None);
+        assert_eq!(name(&[]), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
 
     #[test]
     fn install_base_escaped_as_local_lib_does() {

@@ -132,6 +132,7 @@ pub(crate) const DISABLE: &[(&str, &str)] = &[
     ("mm-dirs", "If a Makefile's rules for the blib directories are exactly MakeMaker's, Caravan makes the directories and their .exists files before make."),
     ("mm-noop", "If a Makefile uses $(NOOP) only as a recipe line of its own, Caravan passes NOOP= to make."),
     ("mm-perl", "Caravan tells MakeMaker which perl runs Makefile.PL (PERL= in PERL_MM_OPT), so that it doesn't start that perl again to check it."),
+    ("mm-make", "If gmake or gnumake is the same version of GNU make as make, Caravan runs Makefile.PL with MAKE set to that name, so that MakeMaker doesn't run make -v to find out which make it is. Unix only."),
     ("quiet-cc", "Caravan hides clang's repeated warnings about perl's own headers."),
     ("par-unpack", "Caravan writes an archive's files in parallel when it unpacks it."),
     ("par-rollout", "Caravan copies builds into the install directory in parallel."),
