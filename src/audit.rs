@@ -456,9 +456,10 @@ impl Data {
         found
     }
 
-    /// caravan.toml's acknowledgement of advisory `a`, while in effect (before its `until`)
+    /// caravan.toml's acknowledgement of advisory `a`, while in effect (before its `until`):
+    /// of several, the one that lasts longest (no `until` first)
     pub fn acknowledged(&self, a: &Advisory) -> Option<&Ack> {
-        self.acks.iter().find(|k| k.names(a) && k.until.as_ref().is_none_or(|u| self.today < *u))
+        self.acks.iter().filter(|k| k.names(a) && k.until.as_ref().is_none_or(|u| self.today < *u)).max_by_key(|k| (k.until.is_none(), k.until.clone()))
     }
 
     /// caravan.toml's acknowledgement of advisory `a`, once its `until` has come (none while

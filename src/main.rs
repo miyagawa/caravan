@@ -172,13 +172,13 @@ enum Command {
         #[arg(long, requires = "fix")]
         force: bool,
         /// Acknowledge an advisory in caravan.toml, by its id or CVE (* matches any text)
-        #[arg(long, value_name = "ID", requires = "reason", conflicts_with_all = ["fix", "json", "short"])]
+        #[arg(long, value_name = "ID", requires = "reason", conflicts_with_all = ["fix", "force", "json", "short"])]
         ack: Option<String>,
         /// With --ack, why the advisory doesn't apply (required)
-        #[arg(long, value_name = "TEXT", requires = "ack")]
+        #[arg(long, value_name = "TEXT", requires = "ack", conflicts_with_all = ["fix", "force", "json", "short"])]
         reason: Option<String>,
         /// With --ack, the date (YYYY-MM-DD, after today) to report the advisory again from
-        #[arg(long, value_name = "DATE", requires = "ack")]
+        #[arg(long, value_name = "DATE", requires = "ack", conflicts_with_all = ["fix", "force", "json", "short"])]
         until: Option<String>,
         /// Not taken: caravan audit --fix doesn't run dependencies' tests (caravan test-deps does)
         #[arg(long = "test", short = 't', hide = true)]

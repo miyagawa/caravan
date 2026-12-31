@@ -281,7 +281,20 @@ impl App {
                 bail!("--until {u} isn't after today ({today} UTC): the advisory would be reported again at once\n");
             }
         }
-        let data = self.advisory_data(if offline { crate::audit::Fetch::CachedOnly } else { crate::audit::Fetch::Refresh })?;
+        let mut data = self.advisory_data(if offline { crate::audit::Fetch::CachedOnly } else { crate::audit::Fetch::Refresh })?;
+        for m in &data.missing {
+            eprintln!("! {m}: checking with the other source only");
+        }
+        // caravan.toml as it is now, under the project lock: another --ack may have written it
+        let Some(config) = self.ctx.toml() else { bail!("caravan audit --ack needs a project\n") };
+        let path = config.path.clone();
+        let old = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8(b).map_err(|_| anyhow!("{} isn't UTF-8, so it's left as it is\n", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => bail!("{}: {e}\n", path.display()),
+        };
+        let now = crate::caravan_toml::parse(&path, &old).map_err(|e| anyhow!("{e}\n"))?;
+        data.acks = now.audit_ignore.iter().map(|i| crate::audit::Ack { id: i.id.clone(), reason: i.reason.clone(), until: i.until.clone(), at: now.at(i.line) }).collect();
         let named = data.named_in(snapshot, id);
         if named.is_empty() {
             let maybe = if data.partial || !data.missing.is_empty() { " (an advisory feed couldn't be read, so it may be in that one)" } else { "" };
@@ -290,26 +303,27 @@ impl App {
         // a CVE of a bundled library can name advisories of several dists: the ones no entry
         // names yet
         let open: Vec<_> = named.iter().filter(|(a, _, _)| !data.acks.iter().any(|k| k.names(a))).collect();
+        if open.is_empty() && id.contains('*') {
+            bail!("caravan.toml acknowledges every advisory {id} matches already ({} of them)\n", named.len());
+        }
         if open.is_empty() {
-            let k = data.acks.iter().find(|k| named.iter().any(|(a, _, _)| k.names(a))).expect("an entry names it");
-            let expired = k.until.as_deref().filter(|u| *u <= today.as_str()).map(|u| format!(", and it expired on {u}: change its until there")).unwrap_or_default();
+            // the entry in effect, else the expired one
+            let a = named[0].0;
+            let (k, expired) = match (data.acknowledged(a), data.expired(a)) {
+                (Some(k), _) => (k, String::new()),
+                (None, Some(k)) => (k, format!(", and it expired on {}: change its until there", k.until.as_deref().unwrap_or_default())),
+                (None, None) => unreachable!("an entry names it"),
+            };
             bail!("{} is acknowledged already, at {}{expired}\n", k.id, k.at);
         }
-        // a pattern writes each advisory's id; a CVE more than one has stays as it is
-        let ids: std::collections::BTreeSet<&str> = open.iter().map(|(a, _, _)| a.id.as_str()).collect();
-        let written: Vec<&str> = if id.contains('*') || ids.len() == 1 { ids.into_iter().collect() } else { vec![id] };
-        let Some(config) = self.ctx.toml() else { bail!("caravan audit --ack needs a project\n") };
-        let path = config.path.clone();
-        let old = match std::fs::read(&path) {
-            Ok(b) => String::from_utf8(b).map_err(|_| anyhow!("{} isn't UTF-8, so it's left as it is\n", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => bail!("{}: {e}\n", path.display()),
-        };
+        // each advisory's own id, never the CVE or pattern given: a CVE several advisories
+        // share would also cover the ones it wasn't written for
+        let written: Vec<&str> = open.iter().map(|(a, _, _)| a.id.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let new = crate::audit::with_acks(&old, &written, reason, until);
         crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan audit --ack would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
         crate::atomic::write_atomic(&path, &new, false).map_err(|e| anyhow!("{}: {e}\n", path.display()))?;
         let mut what: Vec<String> = vec![];
-        if written != [id] && !id.contains('*') {
+        if !written.contains(&id) && !id.contains('*') {
             what.push(id.to_string());
         }
         for (_, dist, version) in &open {

@@ -127,7 +127,8 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         None
     };
     // a recipe file that doesn't parse: stop, rather than build without its recipes
-    if writes_snapshot && let Err(e) = app.check_prefs() {
+    // (audit --ack builds nothing)
+    if writes_snapshot && !(cmd == "audit" && args.first().is_some_and(|a| a == "--ack")) && let Err(e) = app.check_prefs() {
         return die(e);
     }
     if cmd == "run" {
