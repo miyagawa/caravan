@@ -21,6 +21,15 @@ use std::sync::{Mutex, OnceLock};
 static NAMED: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// a script's or a tool's environment: its own cpanfile, not the one named
 static IGNORE_NAMED: AtomicBool = AtomicBool::new(false);
+/// the cpanfile named came from CARAVAN_CPANFILE, not --cpanfile
+static FROM_ENV: AtomicBool = AtomicBool::new(false);
+/// the command typed says which cpanfile CARAVAN_CPANFILE named, once: `notice_cpanfile`
+static NOTICE: AtomicBool = AtomicBool::new(false);
+/// how the notice names the cpanfile CARAVAN_CPANFILE named: its file name if it's in the
+/// directory caravan was started in, else its path (decided before a command changes directory)
+static SHOWN: OnceLock<String> = OnceLock::new();
+/// an alias (caravan carton, ...) runs: CARAVAN_CPANFILE is the user's, as it was
+static ALIASED: AtomicBool = AtomicBool::new(false);
 
 /// A named cpanfile's path, from the invocation directory: its directory resolved (`..` and
 /// links), its own name kept
@@ -32,25 +41,72 @@ fn absolute_cpanfile(p: &str) -> PathBuf {
     }
 }
 
-/// Set the cpanfile `--cpanfile` named, if any. Called once,
-/// before anything looks the project up. Err: `--cpanfile` named a file that isn't there.
-pub(crate) fn set_named(arg: Option<&str>) -> Result<(), String> {
+/// CARAVAN_CPANFILE, if it's set and not empty
+pub(crate) fn env_cpanfile() -> Option<String> {
+    std::env::var("CARAVAN_CPANFILE").ok().filter(|f| !f.is_empty())
+}
+
+/// Set the cpanfile `--cpanfile` named, else CARAVAN_CPANFILE (`from_env`), if any. Called
+/// once, before anything looks the project up. Err: it named a file that isn't there.
+pub(crate) fn set_named(arg: Option<&str>, from_env: bool) -> Result<(), String> {
+    let what = |a: &str| if from_env { format!("CARAVAN_CPANFILE={a}") } else { format!("--cpanfile {a}") };
     let named = match arg {
         Some("") => return Err("--cpanfile needs a file".into()),
         Some(a) => {
             let p = absolute_cpanfile(a);
             if p.exists() && !p.is_file() {
-                return Err(format!("--cpanfile {a}: {}", crate::cpanfile::NOT_A_FILE));
+                return Err(format!("{}: {}", what(a), crate::cpanfile::NOT_A_FILE));
             }
             if !p.is_file() {
-                return Err(format!("--cpanfile {a}: there's no {}", p.display()));
+                let hint = match from_env {
+                    // a relative one is from the current directory: a cd into t/ loses it
+                    true if std::path::Path::new(a).is_relative() => format!(". Unset CARAVAN_CPANFILE, or pass --cpanfile FILE. A relative path is from the current directory: to use it from a subdirectory, export an absolute one, such as CARAVAN_CPANFILE=\"$PWD/{a}\" in the project"),
+                    true => ". Unset CARAVAN_CPANFILE, or pass --cpanfile FILE".to_string(),
+                    false => String::new(),
+                };
+                return Err(format!("{}: there's no {}{hint}", what(a), p.display()));
             }
             Some(p)
         }
         None => None,
     };
+    FROM_ENV.store(from_env && named.is_some(), Ordering::Relaxed);
+    if from_env && let Some(p) = &named {
+        let here = std::env::current_dir().ok().and_then(|d| std::fs::canonicalize(d).ok());
+        let shown = match (p.parent(), p.file_name()) {
+            (Some(dir), Some(name)) if here.as_deref() == Some(dir) => name.to_string_lossy().into_owned(),
+            _ => p.display().to_string(),
+        };
+        let _ = SHOWN.set(shown);
+    }
     let _ = NAMED.set(named);
     Ok(())
+}
+
+/// The cpanfile named came from CARAVAN_CPANFILE, and nothing set it aside
+pub(crate) fn named_by_env() -> bool {
+    FROM_ENV.load(Ordering::Relaxed) && named().is_some()
+}
+
+/// The command typed may say which cpanfile CARAVAN_CPANFILE named (`notice_cpanfile`)
+pub(crate) fn allow_notice() {
+    NOTICE.store(true, Ordering::Relaxed);
+}
+
+/// How to name the cpanfile CARAVAN_CPANFILE named, the first time only, and only if
+/// `allow_notice` was called: an install that `caravan run` starts, or a second one, says nothing
+pub(crate) fn notice_cpanfile() -> Option<&'static str> {
+    (NOTICE.swap(false, Ordering::Relaxed) && named_by_env()).then(|| SHOWN.get().map(String::as_str)).flatten()
+}
+
+/// An alias runs (caravan carton, carmel, cpm, cpanm)
+pub(crate) fn set_aliased() {
+    ALIASED.store(true, Ordering::Relaxed);
+}
+
+/// An alias runs: what it starts keeps CARAVAN_CPANFILE as the user set it
+pub(crate) fn aliased() -> bool {
+    ALIASED.load(Ordering::Relaxed)
 }
 
 /// The cpanfile named for this run, if one was

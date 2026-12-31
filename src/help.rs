@@ -839,7 +839,7 @@ A project is a directory with a cpanfile. Caravan installs its modules at the
 versions in cpanfile.snapshot, and all projects share the builds in Caravan's
 build cache (~/.caravan/builds/ by default). Project commands look for a
 cpanfile here or in a parent directory, up to the Git root; --cpanfile FILE
-names another.
+(or CARAVAN_CPANFILE) names another.
 
 The commands that install (install, add, remove, update, test-deps, run, lib
 install) take -q (quiet) and -v / -vv (verbose), before or after the command
@@ -999,6 +999,16 @@ for it, keeps a separate install, and shares the build cache. Pass the same
 
   caravan install --cpanfile cpanfile.worker
   caravan exec --cpanfile cpanfile.worker -- perl worker.pl
+
+To use one for every project command in a shell or a CI job, such as a
+cpanfile for each OS, export CARAVAN_CPANFILE instead. If you pass --cpanfile,
+it wins. When the cpanfile comes from the variable, Caravan says which one it
+uses when it installs or changes the project. Export an absolute path, so that
+commands work from a subdirectory too (see caravan-env(7)):
+
+  export CARAVAN_CPANFILE=\"$PWD/cpanfile.worker\"
+  caravan install
+  caravan exec -- perl worker.pl
 
 To give one distribution build flags, add configure_args or env to its requires
 line in the cpanfile. Caravan also applies CPAN.pm distroprefs (YAML) from

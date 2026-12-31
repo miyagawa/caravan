@@ -377,7 +377,7 @@ pub(crate) struct ProjectInstallArgs {
 /// arguments first: take_cpanfile)
 #[derive(clap::Args, Default)]
 pub(crate) struct CpanfileArg {
-    /// Use FILE instead of the project's cpanfile
+    /// Use FILE instead of the project's cpanfile (or set CARAVAN_CPANFILE)
     #[arg(long, value_name = "FILE")]
     cpanfile: Option<String>,
 }
@@ -1391,6 +1391,7 @@ fn real_main() -> ExitCode {
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
     // the front ends' names are aliases: their arguments become a main-CLI command line,
     // run as if it had been typed
+    let aliased = alias::named(&prog, &argv).is_some();
     if let Some((tool, args)) = alias::named(&prog, &argv).map(|(t, a)| (t.to_string(), a.to_vec())) {
         match alias::translate(&tool, &args) {
             Ok(a) => argv = std::iter::once(NAME.to_string()).chain(a).collect(),
@@ -1467,9 +1468,31 @@ fn real_main() -> ExitCode {
         Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Info { cf, .. } | Command::Look { cf, .. } | Command::Package { cf, .. } => cf.cpanfile.clone(),
         _ => None,
     });
-    if let Err(e) = project_state::set_named(named.as_deref()) {
+    // else CARAVAN_CPANFILE, for the main CLI's commands that take --cpanfile (not the aliases:
+    // the tools they stand for don't read it), and not for a script's own environment
+    let takes = !aliased
+        && match &cli.command {
+            Command::Run { args } => script::parse(args.clone()).map_or(true, |r| !r.script && r.rest.first().and_then(|t| script::caravan_shebang(std::path::Path::new(t))) != Some(true)),
+            c => matches!(
+                c,
+                Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Diff { .. } | Command::TestDeps { .. } | Command::List { .. } | Command::Audit { .. } | Command::Tree { .. } | Command::Info { .. } | Command::Look { .. } | Command::Package { .. } | Command::Exec { .. }
+            ),
+        };
+    // `caravan add --help`: its help, whatever the variable names (exec's and run's arguments
+    // after the command are what they run)
+    let asks_help = !matches!(&cli.command, Command::Exec { .. } | Command::Run { .. }) && argv.iter().skip(2).take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help");
+    let takes = takes && !asks_help;
+    let env = named.is_none() && takes;
+    let named = named.or_else(|| project_state::env_cpanfile().filter(|_| takes));
+    if let Err(e) = project_state::set_named(named.as_deref(), env) {
         print_error(&e);
         return ExitCode::from(2);
+    }
+    if env && matches!(&cli.command, Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Audit { .. } | Command::Package { .. }) {
+        project_state::allow_notice();
+    }
+    if aliased {
+        project_state::set_aliased();
     }
     if matches!(cli.command, Command::Debug { .. }) {
         auto(false);

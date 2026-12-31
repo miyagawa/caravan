@@ -30,6 +30,14 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
         // `caravan run` installs what's missing first: quietly, as it does
         _ => crate::event::set_verbosity(crate::event::Verbosity::Normal),
     }
+    // a cpanfile from CARAVAN_CPANFILE, which a shell profile can leave set: the commands that
+    // change or report on the project say so (not exec, run, or what's piped, as list's output)
+    // its name when it's in the directory caravan started in, else its path
+    if let Some(shown) = crate::project_state::notice_cpanfile()
+        && crate::event::verbosity() != Some(crate::event::Verbosity::Quiet)
+    {
+        eprintln!("Using {shown} (from CARAVAN_CPANFILE)");
+    }
     // CARAVAN_TRACE: the commands that install say how they install, and why, up front
     if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "reinstall" | "audit")) {
         if args[0] != "audit" || args.iter().any(|a| a == "--fix") {

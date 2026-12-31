@@ -194,6 +194,15 @@ impl Runner {
         for (k, v) in self.env_for(true) {
             c.env(k, v);
         }
+        // CARAVAN_CPANFILE, when the shell set it, as this run's cpanfile: absolute, so a
+        // caravan the command runs after a cd finds it, and --cpanfile's file when the flag
+        // overrode it. Unset, it stays unset: a caravan in a fixture project finds its own.
+        if crate::project_state::env_cpanfile().is_some()
+            && !crate::project_state::aliased()
+            && let Some(p) = crate::project_state::named()
+        {
+            c.env("CARAVAN_CPANFILE", p);
+        }
         Some(c)
     }
 
