@@ -1166,7 +1166,8 @@ pub(crate) const PRUNE_EXAMPLES: &str = "Examples:
 pub(crate) const DIFF_LONG: &str = "Compare cpanfile.snapshot with the last Git commit, or two snapshots, and read what changed.
 
 caravan diff lists the distributions that changed, the security advisories that
-changed, and what's new in each updated distribution's changelog.";
+changed, and what's new in each updated distribution's changelog. If a new
+release's uploader (its PAUSE ID) isn't the old release's, the line names both.";
 
 pub(crate) const DIFF_EXAMPLES: &str = "Examples:
   caravan diff                          Compare with the last Git commit (HEAD)

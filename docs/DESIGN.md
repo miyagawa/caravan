@@ -138,7 +138,7 @@ target.rs               the main CLI's target grammar (modules, paths, dist:, gi
 snapshot.rs             cpanfile.snapshot parser and emitter (Carton/Carmel format + git commit pathnames)
 project.rs              App: project operations (resolve, build, snapshot, add/remove/update, list, tree)
 project/main_cli.rs     main CLI project command dispatch, locking, errors, and exit codes
-project/diff.rs         caravan diff (dist, Changes, and source diffs)
+project/diff.rs         caravan diff (dist, uploader, Changes, and source diffs)
 project/exec.rs         caravan exec/run environment setup and plenv shim bypass
 project/explain.rs      why a resolve failed: where a module was looked for, frozen pins, the perl ceiling
 project/integrity.rs    cpanfile.snapshot.sha256 generation and verification
