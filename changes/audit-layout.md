@@ -1,3 +1,0 @@
-- Improved the layout of `caravan audit`. The totals come first, then each affected distribution with its advisory count by severity, then its advisories, each starting with its severity, such as `[critical]`. The worst distributions and advisories come first. In a terminal, severities are coloured: critical bold red, high red, medium yellow.
-  - The report no longer prints a reference URL for each advisory, because it was often a link to a source file. The CPANSA and CVE IDs remain, and `caravan audit --json` keeps every reference.
-  - To turn the colour off, set `NO_COLOR=1`.

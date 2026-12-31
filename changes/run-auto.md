@@ -1,3 +1,0 @@
-- Added `caravan run --auto`. It guesses the modules a script needs from its `use` lines and installs them, along with the script's `=for cpanfile` list. It leaves out modules that perl has and modules in the script's `lib` directory. It lists what it found the first time, so you can spot a misspelled name. If the guess is wrong, use `--with` or a `=for cpanfile` list (#13).
-  - Modules that `-M` and `-m` load on the command line, and the `use` statements in `-e` code, count too, as in `caravan run --auto -MText::Table::Tiny -e '...'`.
-  - `--write` writes the guess into the script's `=for cpanfile` list instead of running the script. `--dry-run` only prints what `--auto` or `--write` would do.

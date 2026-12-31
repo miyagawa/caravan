@@ -1,1 +1,0 @@
-- Improved the command help and man pages. They now have the details the README used to hold, such as how Caravan picks a perl, the sources you can write in a cpanfile, and `.netrc` logins and proxies in `caravan help env`. `caravan help toml` no longer says that the aliases ignore `caravan.toml`: they read it when they run a project command (#21).

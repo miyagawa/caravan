@@ -1,4 +1,0 @@
-- Added the `verify-pause-signatures` setting, which protects against a compromised CPAN server too. Set `verify-pause-signatures = true` under `[install]` in `caravan.toml`, or `CARAVAN_VERIFY_PAUSE_SIGNATURES=1`. Caravan then installs a new archive from public CPAN only if a `CHECKSUMS` file signed by PAUSE lists it (#5).
-  - PAUSE changes its signing key about once a year, so update Caravan regularly if you use this. Until you do, newly signed archives are errors.
-  - Releases deleted from CPAN are errors too, unless their checksum is already recorded.
-  - `caravan audit` also checks the checksums recorded before, and exits 1 if one is wrong or isn't signed.

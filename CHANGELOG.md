@@ -6,6 +6,24 @@ Changes to Caravan by release. The newest release is first.
 
 Changes not yet released are in [changes/](changes/), one file per change. They move here when Caravan is released.
 
+## 1.1.0 - 2026-12-31
+
+- Added `caravan audit --short`, which prints one line for each affected distribution, for CI logs and pull request bodies (#24).
+- Added Caravan's own make, which is off by default. If you set `CARAVAN_ENABLE=caravan-make`, Caravan runs a `Makefile` that ExtUtils::MakeMaker wrote itself, in place of `make`, and starts far fewer processes. Dist::Zilla installs about 10% faster, and about 24% faster on Macs with endpoint security software (#19).
+- Added `CARAVAN_ENABLE` and `install.enable` in `caravan.toml`. They turn on build shortcuts that are off by default (#19).
+- Added a check of each archive downloaded from public CPAN against its author's `CHECKSUMS` file, as CPAN.pm does. If the checksum is different, Caravan stops before running any of the archive's code (#5).
+- Added `CARAVAN_CPANFILE`. If you set it, the project commands use that cpanfile, so you don't need to pass `--cpanfile` to each one (#18).
+- Added `caravan run --auto`. It guesses a script's modules from its `use` lines and installs them. `--write` saves the guess in the script's `=for cpanfile` list (#13).
+- Added the `verify-pause-signatures` setting. If you turn it on, Caravan installs a new archive from public CPAN only if a `CHECKSUMS` file signed by PAUSE lists it, so you're protected even if a CPAN server is compromised (#5).
+  - PAUSE changes its signing key about once a year, so update Caravan regularly if you use this.
+- Improved the `caravan audit` report. The totals and the worst distributions come first, and severities are coloured in a terminal. It no longer prints a URL for each advisory, but `caravan audit --json` still has them (#24).
+- Improved the command help and man pages. They now have the details the README used to hold (#21).
+- Improved build speed for distributions with a `Makefile.PL` when GNU make is also installed as `gmake` or `gnumake` (#22).
+  - To turn it off, set `CARAVAN_DISABLE=mm-make`.
+- Improved the "advisories with no fixed release yet" line. It now names the distributions (#24).
+- Fixed a bug where `cpanfile.snapshot` lost the pins that only another OS needs, such as Mozilla::CA on macOS after an update on Linux. Caravan now keeps them, and the new `caravan prune` drops the ones nothing needs (#9, #20).
+- Fixed a bug on Linux where `caravan lib install --use-install-command` could fail with "make install failed" for a local directory (#23).
+
 ## 1.0.3 - 2026-12-29
 
 - Added `caravan help env` and `caravan help toml`. They show the environment variables and the `caravan.toml` keys, as `man caravan-env` and `man caravan-toml` do.
