@@ -113,4 +113,28 @@ like $app->stdout, qr/^Acknowledged CPANSA-Test-Fatal-9100 \(CVE-2026-5000, Test
 $app->run("audit", "--ack", "CVE-2026-5000", "--reason", "again");
 like $app->stderr, qr/^error: CPANSA-Try-Tiny-9003 is acknowledged already/m, "then all are";
 
+
+# a pattern: one entry for each advisory it names that no entry names yet
+$feeds->child('release.json')->spew(<<'JSON');
+{"meta": {"date": "2026-01-03"}, "dists": {
+  "Try-Tiny": {"advisories": [
+    {"id": "CPANSA-Try-Tiny-2026-1", "affected_versions": [">0"], "severity": "high", "description": "one"},
+    {"id": "CPANSA-Try-Tiny-2026-2", "affected_versions": [">0"], "severity": "high", "description": "two"},
+    {"id": "CPANSA-Try-Tiny-2026-3", "affected_versions": [">0"], "severity": "high", "description": "three"},
+    {"id": "CPANSA-Try-Tiny-2020-9", "affected_versions": ["<0.01"], "severity": "high", "description": "not this version"}]},
+  "Test-Fatal": {"advisories": [{"id": "CPANSA-Test-Fatal-2026-1", "affected_versions": [">0"], "severity": "high", "description": "other dist"}]}
+}}
+JSON
+$toml->spew(qq{[[audit.ignore]]\nid = "CPANSA-Try-Tiny-2026-2"\nreason = "r"\n});
+$app->run("audit", "--ack", "CPANSA-Try-Tiny-*", "--reason", "sandboxed");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "Acknowledged 2 advisories (Try-Tiny 0.31) in caravan.toml\n";
+is $toml->slurp, qq{[[audit.ignore]]\nid = "CPANSA-Try-Tiny-2026-2"\nreason = "r"\n\n[[audit.ignore]]\nid = "CPANSA-Try-Tiny-2026-1"\nreason = "sandboxed"\n\n[[audit.ignore]]\nid = "CPANSA-Try-Tiny-2026-3"\nreason = "sandboxed"\n};
+$app->run("audit");
+like $app->stdout, qr/^- \[\w+\] CPANSA-Test-Fatal-2026-1/m, "another dist's advisory is still reported";
+$app->run("audit", "--ack", "CPANSA-Try-Tiny-*", "--reason", "again");
+like $app->stderr, qr/^error: CPANSA-Try-Tiny-2026-\d is acknowledged already/m, "then all are";
+$app->run("audit", "--ack", "CPANSA-Nope-*", "--reason", "r");
+like $app->stderr, qr/^error: CPANSA-Nope-\* isn't an advisory affecting/m, "a pattern that names nothing";
+
 done_testing;

@@ -1236,13 +1236,16 @@ caravan audit still runs. An [[audit.ignore]] entry in caravan.toml (id, reason,
 until) acknowledges one advisory (see caravan-toml(5)). --ack ID --reason TEXT
 adds one for an advisory affecting the snapshot, and exits 0 once it's written.
 If you give it a CVE that only one advisory has, Caravan writes that advisory's
-own id. --until DATE must be after today (UTC).";
+own id. If the ID has a *, such as CPANSA-Net-Server-*, Caravan writes an entry
+for each advisory it matches, so advisories published later are still reported.
+--until DATE must be after today (UTC).";
 
 pub(crate) const AUDIT_EXAMPLES: &str = "Examples:
   caravan audit
   caravan audit --short         One line for each affected distribution
   caravan audit --fix           Install fixes and report what still needs attention
-  caravan audit --ack CPANSA-Foo-2024-01 --reason \"we never call Foo::parse\"";
+  caravan audit --ack CPANSA-Foo-2024-01 --reason \"we never call Foo::parse\"
+  caravan audit --ack 'CPANSA-Net-Server-*' --reason \"not exposed\"";
 
 pub(crate) const TREE_LONG: &str = "Show which modules the project needs and what they depend on.
 

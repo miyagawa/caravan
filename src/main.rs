@@ -171,7 +171,7 @@ enum Command {
         /// With --fix, also change cpanfile requirements that block a fix
         #[arg(long, requires = "fix")]
         force: bool,
-        /// Acknowledge an advisory in caravan.toml, by its id or CVE
+        /// Acknowledge an advisory in caravan.toml, by its id or CVE (* matches any text)
         #[arg(long, value_name = "ID", requires = "reason", conflicts_with_all = ["fix", "json", "short"])]
         ack: Option<String>,
         /// With --ack, why the advisory doesn't apply (required)

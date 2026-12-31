@@ -295,8 +295,9 @@ impl App {
             let expired = k.until.as_deref().filter(|u| *u <= today.as_str()).map(|u| format!(", and it expired on {u}: change its until there")).unwrap_or_default();
             bail!("{} is acknowledged already, at {}{expired}\n", k.id, k.at);
         }
+        // a pattern writes each advisory's id; a CVE more than one has stays as it is
         let ids: std::collections::BTreeSet<&str> = open.iter().map(|(a, _, _)| a.id.as_str()).collect();
-        let written = if ids.len() == 1 { ids.first().copied().unwrap_or(id) } else { id };
+        let written: Vec<&str> = if id.contains('*') || ids.len() == 1 { ids.into_iter().collect() } else { vec![id] };
         let Some(config) = self.ctx.toml() else { bail!("caravan audit --ack needs a project\n") };
         let path = config.path.clone();
         let old = match std::fs::read(&path) {
@@ -304,11 +305,11 @@ impl App {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => bail!("{}: {e}\n", path.display()),
         };
-        let new = crate::audit::with_ack(&old, written, reason, until);
+        let new = crate::audit::with_acks(&old, &written, reason, until);
         crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan audit --ack would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
         crate::atomic::write_atomic(&path, &new, false).map_err(|e| anyhow!("{}: {e}\n", path.display()))?;
         let mut what: Vec<String> = vec![];
-        if written != id {
+        if written != [id] && !id.contains('*') {
             what.push(id.to_string());
         }
         for (_, dist, version) in &open {
@@ -318,7 +319,11 @@ impl App {
             }
         }
         let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        println!("Acknowledged {written} ({}) in {name}", what.join(", "));
+        let shown = match written.as_slice() {
+            [one] => one.to_string(),
+            many => format!("{} advisories", many.len()),
+        };
+        println!("Acknowledged {shown} ({}) in {name}", what.join(", "));
         Ok(())
     }
 

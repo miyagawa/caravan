@@ -471,8 +471,9 @@ impl Data {
         self.acks.iter().filter(|k| k.names(a) && k.until.as_ref().is_some_and(|u| self.today >= *u)).max_by(|x, y| x.until.cmp(&y.until))
     }
 
-    /// The advisories affecting a snapshot dist that `id` names (an advisory id or a CVE),
-    /// with the dist's name and version
+    /// The advisories affecting a snapshot dist that `id` names (an advisory id or a CVE, or
+    /// a pattern of one where `*` is any text: `CPANSA-Net-Server-*`), with the dist's name and
+    /// version
     pub fn named_in<'a>(&'a self, snapshot: &crate::snapshot::Snapshot, id: &str) -> Vec<(&'a Advisory, String, String)> {
         let mut out = vec![];
         for d in &snapshot.dists {
@@ -481,7 +482,7 @@ impl Data {
                 continue;
             }
             for a in self.affecting_all(&dist, &version) {
-                if a.id == id || a.cves.iter().any(|c| c == id) {
+                if id_matches(id, &a.id) || a.cves.iter().any(|c| id_matches(id, c)) {
                     out.push((a, dist.clone(), version.clone()));
                 }
             }
@@ -540,15 +541,35 @@ pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot, id
     Some(format!("{line}: {}", ids.join(", ")))
 }
 
-/// caravan.toml's text `old` with an `[[audit.ignore]]` entry added at its end
-pub fn with_ack(old: &str, id: &str, reason: &str, until: Option<&str>) -> String {
-    let s = crate::indexes::toml_string;
-    let mut entry = format!("[[audit.ignore]]\nid = {}\nreason = {}\n", s(id), s(reason));
-    if let Some(u) = until {
-        entry.push_str(&format!("until = {}\n", s(u)));
+/// `id` is `pattern`, where a `*` in the pattern is any text
+pub fn id_matches(pattern: &str, id: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = id.strip_prefix(first) else { return false };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else { return rest.is_empty() };
+    for p in middle {
+        match rest.find(p) {
+            Some(i) => rest = &rest[i + p.len()..],
+            None => return false,
+        }
     }
-    let gap = if old.is_empty() || old.ends_with("\n\n") { "" } else if old.ends_with('\n') { "\n" } else { "\n\n" };
-    format!("{old}{gap}{entry}")
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+/// caravan.toml's text `old` with an `[[audit.ignore]]` entry for each of `ids` added at its
+/// end, a blank line before each
+pub fn with_acks(old: &str, ids: &[&str], reason: &str, until: Option<&str>) -> String {
+    let s = crate::indexes::toml_string;
+    let mut text = old.to_string();
+    for id in ids {
+        text.push_str(if text.is_empty() || text.ends_with("\n\n") { "" } else if text.ends_with('\n') { "\n" } else { "\n\n" });
+        text.push_str(&format!("[[audit.ignore]]\nid = {}\nreason = {}\n", s(id), s(reason)));
+        if let Some(u) = until {
+            text.push_str(&format!("until = {}\n", s(u)));
+        }
+    }
+    text
 }
 
 /// A snapshot dist's name and version (`SnapshotDist::info`)
@@ -968,11 +989,21 @@ mod tests {
     }
 
     #[test]
+    fn id_patterns() {
+        assert!(id_matches("CPANSA-Net-Server-*", "CPANSA-Net-Server-2026-124290"));
+        assert!(!id_matches("CPANSA-Net-Server-*", "CPANSA-Net-Server2-2026-1") && !id_matches("CPANSA-Net-*", "CVE-2026-1"));
+        assert!(id_matches("CVE-2026-1242*", "CVE-2026-124290") && id_matches("*-124290", "CVE-2026-124290"));
+        assert!(id_matches("C*-2026-*0", "CVE-2026-124290") && !id_matches("C*-2026-*1", "CVE-2026-124290"));
+        assert!(id_matches("CVE-1", "CVE-1") && !id_matches("CVE-1", "CVE-12") && !id_matches("A*A", "A"));
+        assert_eq!(with_acks("", &["A", "B"], "r", None), "[[audit.ignore]]\nid = \"A\"\nreason = \"r\"\n\n[[audit.ignore]]\nid = \"B\"\nreason = \"r\"\n");
+    }
+
+    #[test]
     fn ack_entry_text() {
         let e = "[[audit.ignore]]\nid = \"CPANSA-Foo-1\"\nreason = \"say \\\"no\\\"\"\n";
-        assert_eq!(with_ack("", "CPANSA-Foo-1", "say \"no\"", None), e);
-        assert_eq!(with_ack("[perl]\ndownload = false", "CPANSA-Foo-1", "say \"no\"", None), format!("[perl]\ndownload = false\n\n{e}"));
-        assert_eq!(with_ack("# c\n", "CPANSA-Foo-1", "say \"no\"", None), format!("# c\n\n{e}"));
-        assert_eq!(with_ack("# c\n\n", "X", "r", Some("2027-06-30")), "# c\n\n[[audit.ignore]]\nid = \"X\"\nreason = \"r\"\nuntil = \"2027-06-30\"\n");
+        assert_eq!(with_acks("", &["CPANSA-Foo-1"], "say \"no\"", None), e);
+        assert_eq!(with_acks("[perl]\ndownload = false", &["CPANSA-Foo-1"], "say \"no\"", None), format!("[perl]\ndownload = false\n\n{e}"));
+        assert_eq!(with_acks("# c\n", &["CPANSA-Foo-1"], "say \"no\"", None), format!("# c\n\n{e}"));
+        assert_eq!(with_acks("# c\n\n", &["X"], "r", Some("2027-06-30")), "# c\n\n[[audit.ignore]]\nid = \"X\"\nreason = \"r\"\nuntil = \"2027-06-30\"\n");
     }
 }
