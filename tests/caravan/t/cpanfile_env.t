@@ -35,6 +35,10 @@ my $probe = 'print join(",", map { eval "require $_; 1" ? $_ : () } qw(Try::Tiny
     $app->write_file("cpanfile.dev", "requires 'Class::Tiny';\n");
     $app->run("install");
     is((() = $app->stderr =~ /^Using /mg), 1, "install says it once");
+    $app->run("prune");
+    is $app->exit_code, 0, "prune prunes FILE.snapshot" or diag $app->stderr;
+    like $app->stderr, qr/^Using cpanfile\.dev \(from CARAVAN_CPANFILE\)$/m, "... and says which cpanfile";
+    ok !$app->dir->child('cpanfile.snapshot')->exists, "... not cpanfile.snapshot";
 
     # add --help shows its help, whatever the variable names
     {
