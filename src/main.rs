@@ -46,6 +46,7 @@ mod reference;
 mod requirements;
 mod resolve;
 mod runner;
+mod scan;
 mod script;
 mod settings;
 mod snapshot;
@@ -816,7 +817,7 @@ fn run_is_help(args: &[String]) -> bool {
             "--with" => {
                 it.next();
             }
-            "-q" | "--quiet" | "-v" | "--verbose" | "-vv" | "--refresh" | "--script" | "--frozen" | "--test" | "--no-test" => {}
+            "-q" | "--quiet" | "-v" | "--verbose" | "-vv" | "--refresh" | "--script" | "--auto" | "--write" | "--dry-run" | "--frozen" | "--test" | "--no-test" => {}
             s if s.starts_with("--with=") => {}
             _ => return false,
         }
@@ -846,7 +847,7 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
             continue;
         }
         // exec: --cpanfile comes first; run: among its own options, before what it runs
-        let run_opt = cmd == "run" && (matches!(a.as_str(), "--with" | "--refresh" | "--script" | "--frozen" | "--test" | "--no-test" | "-q" | "--quiet" | "-v" | "--verbose" | "-vv") || a.starts_with("--with="));
+        let run_opt = cmd == "run" && (matches!(a.as_str(), "--with" | "--refresh" | "--script" | "--auto" | "--write" | "--dry-run" | "--frozen" | "--test" | "--no-test" | "-q" | "--quiet" | "-v" | "--verbose" | "-vv") || a.starts_with("--with="));
         let done = a == "--" || (leading && !run_opt);
         let with = a == "--with" && run_opt;
         out.push(a);
@@ -1595,7 +1596,9 @@ fn real_main() -> ExitCode {
             };
             script::set_run_verbosity(&r);
             // the script's own environment, as uv run gives a script with inline metadata
-            let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
+            // with --auto, the script can come after perl's switches (-MFoo script.pl)
+            let target = if r.auto { scan::command_line(&r.rest).script } else { r.rest.first().cloned() };
+            let block = target.filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
             // --cpanfile names the project's environment: a script's own isn't it (--with adds
             // to the project's)
             if project_state::named().is_some() && r.script {
@@ -1608,13 +1611,66 @@ fn real_main() -> ExitCode {
             if project_state::named().is_none() && r.rest.first().and_then(|t| script::caravan_shebang(std::path::Path::new(t))) == Some(true) {
                 r.script = true;
             }
-            if script::wanted(&r, block.as_deref(), find_project().is_some()) {
+            if r.write && !r.auto {
+                print_error("caravan run --write writes what --auto finds: caravan run --auto --write SCRIPT");
+                return ExitCode::from(2);
+            }
+            if r.dry_run && !r.auto {
+                print_error("caravan run --dry-run prints what --auto finds: caravan run --auto --dry-run SCRIPT");
+                return ExitCode::from(2);
+            }
+            if r.auto && project_state::named().is_some() {
+                print_error("caravan run --auto gives a script its own environment; --cpanfile runs with a project's");
+                return ExitCode::from(2);
+            }
+            if r.auto && r.frozen {
+                print_error("caravan run --frozen is for a project's cpanfile.snapshot, not a script's own modules");
+                return ExitCode::from(2);
+            }
+            // --write edits the script's block and stops: it doesn't run the script
+            if r.write && !r.dry_run {
+                return script::write(&r, block.as_deref());
+            }
+            if r.write
+                && let Err(e) = script::write_target(&r)
+            {
+                print_error(&e);
+                return ExitCode::from(2);
+            }
+            let (block, auto) = if r.auto {
+                match script::auto(&r, block) {
+                    Ok((b, a)) => (b, Some(a)),
+                    Err(e) => {
+                        print_error(&e);
+                        return ExitCode::from(2);
+                    }
+                }
+            } else {
+                (block, None)
+            };
+            // --dry-run shows the guess on stdout (no script runs), and installs, runs and
+            // writes nothing
+            if let Some(a) = auto.as_ref().filter(|_| r.dry_run) {
+                println!("{}", a.message(r.write));
+                // --write --dry-run: the block as --write would leave it
+                if r.write && !a.added.is_empty() {
+                    match script::write_preview(&a.script, &a.added) {
+                        Ok(b) => print!("{b}"),
+                        Err(e) => {
+                            print_error(&e);
+                            return ExitCode::from(1);
+                        }
+                    }
+                }
+                return ExitCode::SUCCESS;
+            }
+            if auto.is_some() || script::wanted(&r, block.as_deref(), find_project().is_some()) {
                 if r.frozen {
                     eprintln!("error: caravan run --frozen is for a project's cpanfile.snapshot, not a script's own modules");
                     return ExitCode::from(2);
                 }
                 project_state::ignore_named();
-                return script::run(r, block);
+                return script::run(r, block, auto);
             }
             let ctx = match enter_project("run", false) {
                 Ok(c) => c,
