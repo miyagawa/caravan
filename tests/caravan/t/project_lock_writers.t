@@ -32,7 +32,7 @@ sub hold_lock {
     $pid;
 }
 
-for my $cmd (["test-deps"], ["audit", "--fix", "--offline"]) {
+for my $cmd (["test-deps"], ["audit", "fix"], ["audit", "ack", "CPANSA-Nope-1", "--reason", "r", "--offline"]) {
     my $pid = hold_lock(2);
     my $t = time;
     $app->run(@$cmd);
@@ -45,7 +45,7 @@ for my $cmd (["test-deps"], ["audit", "--fix", "--offline"]) {
 {
     my $pid = hold_lock(2);
     $app->run("audit", "--offline");
-    unlike $app->stderr, qr/waiting for another caravan/, "caravan audit (no --fix) doesn't wait";
+    unlike $app->stderr, qr/waiting for another caravan/, "caravan audit (no fix) doesn't wait";
     kill 'TERM', $pid;
     waitpid $pid, 0;
 }

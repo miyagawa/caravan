@@ -264,7 +264,7 @@ impl App {
         Ok(())
     }
 
-    /// `caravan audit --ack ID --reason TEXT [--until DATE] [--offline]`: an `[[audit.ignore]]`
+    /// `caravan audit ack ID --reason TEXT [--until DATE] [--offline]`: an `[[audit.ignore]]`
     /// entry added to caravan.toml for an advisory affecting the snapshot. A CVE id is written
     /// as the advisory's own id, unless it names more than one advisory.
     fn cmd_audit_ack(&self, snapshot: &Snapshot, id: &str, reason: &str, until: Option<&str>, offline: bool) -> Result<()> {
@@ -286,7 +286,7 @@ impl App {
             eprintln!("! {m}: checking with the other source only");
         }
         // caravan.toml as it is now, under the project lock: another --ack may have written it
-        let Some(config) = self.ctx.toml() else { bail!("caravan audit --ack needs a project\n") };
+        let Some(config) = self.ctx.toml() else { bail!("caravan audit ack needs a project\n") };
         let path = config.path.clone();
         let old = match std::fs::read(&path) {
             Ok(b) => String::from_utf8(b).map_err(|_| anyhow!("{} isn't UTF-8, so it's left as it is\n", path.display()))?,
@@ -330,7 +330,7 @@ impl App {
         // share would also cover the ones it wasn't written for
         let written: Vec<&str> = open.iter().map(|(a, _, _)| a.id.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let new = crate::audit::with_acks(&old, &written, reason, until);
-        crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan audit --ack would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
+        crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan audit ack would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
         crate::atomic::write_atomic(&path, &new, false).map_err(|e| anyhow!("{}: {e}\n", path.display()))?;
         let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let dist_of = |w: &str| open.iter().find(|(a, _, _)| a.id == w).map(|(_, d, v)| format!("{d} {v}")).unwrap_or_default();
@@ -360,7 +360,7 @@ impl App {
         Ok(())
     }
 
-    /// `caravan audit --fix [--force]`: `caravan update` for the affected dists whose
+    /// `caravan audit fix [--force]`: `caravan update` for the affected dists whose
     /// newer release fixes their advisories, as `npm audit fix` does. One the cpanfile caps
     /// below the fix is `caravan add 'Foo>=FIXED'` with --force, else a hint; one the cooldown
     /// holds back gets the --cooldown-exempt hint; one another dist caps, or with no fixed

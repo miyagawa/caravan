@@ -1353,7 +1353,7 @@ impl App {
         App::new(false, self.ctx.clone()).check_add_names(&a.specs)
     }
 
-    /// `caravan add`'s edit and install, for the specs given (`caravan audit --fix` widens ranges
+    /// `caravan add`'s edit and install, for the specs given (`caravan audit fix` widens ranges
     /// with it). `save_indexes`: the command line's indexes are saved to caravan.toml.
     pub(super) fn add_specs(&self, a: AddArgs, save_indexes: bool) -> Result<()> {
         let path = self.cpanfile_path();

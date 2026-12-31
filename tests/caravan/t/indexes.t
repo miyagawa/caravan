@@ -937,7 +937,7 @@ subtest "caravan tool upgrade --all passes -i on to each tool's upgrade" => sub 
     like $app->stderr, qr/^Upgraded Caravan-Test-Tool$_ 1\.0 -> 1\.1/m, "Tool$_" or diag $app->stderr for 'One', 'Two';
 };
 
-subtest "caravan audit --fix --force keeps a requirement's mirror => on the line it widens" => sub {
+subtest "caravan audit fix --force keeps a requirement's mirror => on the line it widens" => sub {
     my $vuln = Caravan::Test::Web->new;
     $vuln->release('Caravan-Test-Vuln', '1.0');
     my $url = $vuln->mirror . "/";
@@ -952,7 +952,7 @@ subtest "caravan audit --fix --force keeps a requirement's mirror => on the line
     local $ENV{CARAVAN_AUDIT_RELEASE_URL} = "file://" . $feeds->child('release.json');
     local $ENV{CARAVAN_AUDIT_FEED_URL} = "file://" . $feeds->child('live.json');
     delete local $ENV{CARAVAN_NO_AUDIT};
-    $app->run("audit", "--fix", "--force");
+    $app->run("audit", "fix", "--force");
     is $app->exit_code, 0, "fixed" or diag $app->stdout . $app->stderr;
     my $cf = $app->dir->child('cpanfile')->slurp;
     unlike $cf, qr/== 1\.0/, "the range is widened";

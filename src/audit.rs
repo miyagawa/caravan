@@ -2,7 +2,7 @@
 //! advisories.
 //!
 //! Two feeds, both the CPAN Security Group's, each cached in caravan's cache dir. `caravan audit`,
-//! `audit --fix`, `update` and `list --outdated` ask for each again on every run, with the
+//! `audit fix`, `update` and `list --outdated` ask for each again on every run, with the
 //! validators the server sent (a 304 costs a tenth of a second or so); `caravan diff` and
 //! `audit --offline` read the cache only. `CARAVAN_NO_AUDIT=1` turns off the checks other
 //! commands make on the side (update, list --outdated, diff); `caravan audit` still runs.
@@ -27,12 +27,12 @@
 //! caught by an open range.
 //!
 //! A project's caravan.toml acknowledges single advisories (`[[audit.ignore]]`): an
-//! entry's id, the advisory's own or one of its CVEs, isn't reported for any dist, by `caravan audit`, `--fix` or the checks other
+//! entry's id, the advisory's own or one of its CVEs, isn't reported for any dist, by `caravan audit`, `audit fix` or the checks other
 //! commands make, and doesn't count toward `caravan audit`'s exit status; `caravan audit` says
 //! how many it hid, and `--json` lists them. An entry's `until` date is UTC, and its
 //! acknowledgement ends as that date starts: from then on the advisory reports again,
 //! saying the acknowledgement expired. An entry whose id affects no snapshot dist is
-//! warned about (once both feeds were read), not an error. `caravan audit --ack ID` adds an
+//! warned about (once both feeds were read), not an error. `caravan audit ack ID` adds an
 //! entry: a CVE id it's given is written as the advisory's own id.
 
 use crate::version::{is_lax, Version};
@@ -47,7 +47,7 @@ const LIVE_URL: &str = "https://cpanmetadb.plackperl.org/cpansa/cpansa.json";
 /// How a command gets the advisory data
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fetch {
-    /// a conditional request for each feed (audit, audit --fix, update, list --outdated)
+    /// a conditional request for each feed (audit, audit fix, update, list --outdated)
     Refresh,
     /// the cached copies only, no network (diff, audit --offline); a feed not cached yet is
     /// left out without a warning (Data::missing names it)

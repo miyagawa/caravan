@@ -13,7 +13,7 @@ pub struct Spec {
     /// where it comes from, if not CPAN's index: `url`, `dist`, `git`, `ref`
     pub opts: Vec<(String, String)>,
     /// replacing a declaration: only its version changes, the rest of it is kept as written
-    /// (`caravan audit --fix --force` widening a range keeps `mirror => ...`)
+    /// (`caravan audit fix --force` widening a range keeps `mirror => ...`)
     pub keep_source: bool,
 }
 
@@ -696,7 +696,7 @@ mod tests {
         ed(text, &[], &[m])
     }
 
-    /// `caravan audit --fix --force`: the version alone changes; where the module comes from
+    /// `caravan audit fix --force`: the version alone changes; where the module comes from
     /// stays as written (a variable, which perl reads, isn't a plain statement to edit)
     #[test]
     fn keep_source() {

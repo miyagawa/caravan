@@ -1,0 +1,1 @@
+- Changed `caravan audit --fix` to `caravan audit fix`, a subcommand like `caravan audit ack`. Each takes only its own options, so `caravan audit fix --json` is now a usage error instead of being ignored. `caravan audit --fix` still works as before (#29).

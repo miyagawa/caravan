@@ -7,7 +7,7 @@ use Caravan::Test::CLI 'caravan';
 
 my $app = cli();
 
-for my $cmd (qw(init install add remove update prune diff test-deps list audit tree info package exec run perl), "lib install", "lib info", "tool upgrade", "perl install") {
+for my $cmd (qw(init install add remove update prune diff test-deps list audit tree info package exec run perl), "lib install", "lib info", "tool upgrade", "perl install", "audit fix", "audit ack") {
     my @cmd = split / /, $cmd;
     $app->run_ok(@cmd, "--help");
     like $app->stdout, qr/^Usage: caravan \Q$cmd\E\b/m, "$cmd --help";
