@@ -24,15 +24,15 @@ jobs:
       - run: caravan exec prove -lr t
 ```
 
-`caravan install --frozen` installs exactly the snapshot's versions and leaves the snapshot as it is. It fails if the snapshot is missing or can't satisfy the cpanfile. If `cpanfile.snapshot.sha256` is missing, it warns and installs without checking the archives.
+`caravan install --frozen` installs exactly the snapshot's versions and leaves the snapshot as it is. It fails if the snapshot is missing or can't satisfy the cpanfile. If `cpanfile.snapshot.sha256` is missing and you use only the default index, it warns and installs without checking the archives.
 
-`caravan install` doesn't run your dependencies' tests. To run them too, add `caravan test-deps --frozen`, with `lock-test-deps = true` in `caravan.toml` so that the snapshot pins what those tests need. See [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps).
+`caravan install` doesn't run your dependencies' tests. To run them too, add `caravan test-deps --frozen`. First set `lock-test-deps = true` under `[install]` in `caravan.toml`, run `caravan install`, and commit the updated `cpanfile.snapshot` and `cpanfile.snapshot.sha256`, so that the snapshot pins what those tests need. See [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps).
 
 ## Choose the perl
 
-- **`perl-version: system`:** Caravan uses the perl on `PATH`, here the one actions-setup-perl installed, whatever `.perl-version` says.
-- **A version, such as `perl-version: "5.42"`:** The action downloads that perl with `caravan perl install`, and you can drop actions-setup-perl.
-- **Left out:** Caravan picks the perl itself: `CARAVAN_PERL`, then `.perl-version`, then the perl on `PATH`. If you commit `.perl-version`, Caravan uses the perl on `PATH` when its version is exactly the pinned one. See [`caravan perl`](https://caravan.cpanmin.us/commands/perl).
+- If you set `perl-version: system`, Caravan uses the perl on `PATH`, here the one actions-setup-perl installed, whatever `.perl-version` says.
+- If you set a version, such as `perl-version: "5.42"`, the action downloads that perl with `caravan perl install`, and you can drop actions-setup-perl.
+- If you leave it out, Caravan picks the perl itself: `CARAVAN_PERL`, then `.perl-version`, then the perl on `PATH`. If you commit `.perl-version`, Caravan uses the perl on `PATH` when its version is exactly the pinned one. See [`caravan perl`](https://caravan.cpanmin.us/commands/perl).
 
 ## In a perl container
 
@@ -67,7 +67,7 @@ If you don't commit it, run plain `caravan install`, not `caravan install --froz
       - run: caravan exec prove -lr t
 ```
 
-If you commit the snapshot, keep `caravan install --frozen` and add a job that runs `caravan update` before the tests. The job tests against the newest releases without changing the committed snapshot:
+If you commit the snapshot, keep `caravan install --frozen` and add a job that runs `caravan update` before the tests. The job tests against the newest releases. It rewrites the snapshot only in the runner's checkout, so the committed one stays as it is:
 
 ```yaml
   latest-deps:

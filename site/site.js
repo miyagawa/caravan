@@ -35,7 +35,7 @@ function addCopyButton(container, getCode) {
     try {
       // Copy the commands only, not their sample output.
       const commands = code.cloneNode(true);
-      commands.querySelectorAll('samp').forEach(output => output.remove());
+      commands.querySelectorAll('samp, .prompt').forEach(output => output.remove());
       await navigator.clipboard.writeText(commands.textContent);
       button.classList.add('ok');
       label.textContent = 'Copied';

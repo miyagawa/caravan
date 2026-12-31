@@ -50,7 +50,8 @@ If the image's perl, such as `perl:5.42.3`, matches the version in `.perl-versio
 | `cpm install -L mylib Plack` | `caravan lib install -L mylib Plack` |
 | `cpm install --feature mysql` | `caravan install --feature mysql --local` |
 | `carmel install` | `caravan install` |
-| `carton install` or `carmel rollout` | `caravan install --local` |
+| `carton install` | `caravan install --local` |
+| `carmel rollout` | `caravan install --frozen --local --with-test --with-develop` |
 | `carton install --deployment` | `caravan install --frozen --local` |
 | `carton install --cached` | `caravan install --cached --local` |
 | `carton exec -- CMD` or `carmel exec -- CMD` | `caravan exec -- CMD` |
@@ -63,8 +64,8 @@ The command reference has each tool's full list, with every option the alias tak
 
 - **Features:** Carton installs every feature of the cpanfile. To do the same, pass `--all-features`.
 - **`local/`:** `caravan install --local` copies the runtime modules only. To include the test and develop modules, as Carton and `carmel rollout` do, add `--with-test --with-develop`. `carmel rollout` also copied the modules your dependencies need to configure and build. Caravan leaves those out.
-- **Taking over `local/`:** `caravan install --local` takes over a `local/` that Carton or `cpanm -L` filled. From then on, when the modules change, Caravan replaces `local/lib/perl5` as a whole, so don't add files there by hand.
-- **`--cached`:** If `vendor/cache` lacks an archive, Carton falls back to CPAN. `caravan install --cached --local` installs from `vendor/cache` only, offline.
+- **Taking over `local/`:** `caravan install --local` takes over a `local/` that Carton or `cpanm -L` filled. If `carmel rollout` filled `local/`, even a plain `caravan install` takes it over and keeps it up to date. When Caravan takes over `local/`, it replaces `local/lib/perl5`, `local/bin` and `local/man`, so move any files you added there by hand first. From then on, when the modules change, Caravan replaces `local/lib/perl5` as a whole.
+- **`--cached`:** If `vendor/cache` lacks an archive, Carton falls back to CPAN. `caravan install --cached --local` takes the CPAN archives from `vendor/cache` only, and never downloads one from CPAN.
 - **Updates:** Caravan writes `cpanfile.snapshot` by its own rules. That's why the aliases refuse `carton update` and `carmel update`: run `caravan update` or `caravan update MODULE` yourself.
 - **`carton check`:** Caravan has no check that installs nothing. `caravan install --frozen` installs, and fails if the snapshot doesn't satisfy the cpanfile.
 - **Dependencies' tests:** `caravan install` doesn't run them. To run them, use [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps).
@@ -78,7 +79,7 @@ If scripts or habits use the old commands, `caravan cpanm`, `caravan cpm`, `cara
 
 ## cpanm outside a project
 
-- **Into a directory:** `cpanm -nL extlib Plack` is `caravan lib install -L extlib Plack`. With `-l DIR`, the perl's site library counts as installed too, as with cpanm.
+- **Into a directory:** `cpanm -nL extlib Plack` is `caravan lib install -L extlib Plack`. If you pass `-l DIR`, Caravan also counts the modules in the perl's site library as installed, as cpanm does.
 - **Tests:** `cpanm Plack` runs the tests; `caravan lib install` runs them only with `-t`.
 - **Commands such as `ack`:** In place of `cpanm App::Ack`, run `caravan tool install App::Ack`. Each tool gets modules of its own, so tools never change each other's or a project's versions.
 - **A script's modules:** In place of installing them into the system perl, run `caravan run --with Text::Table::Tiny report.pl`.

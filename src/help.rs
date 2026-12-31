@@ -903,15 +903,16 @@ requirements for one OS only (if ($^O eq 'linux')), run caravan install on that
 OS too and commit the pins it adds. Installs and updates on other systems keep
 them. When new requirements for that OS appear, run it there again.
 
---frozen installs exactly the snapshot's versions, for CI and deploys. It never
-resolves or writes the snapshot. It fails if there's no snapshot, or if the
+--frozen installs the snapshot's versions, for CI and deploys. It never changes
+or writes the snapshot. It fails if there's no snapshot, or if the
 cpanfile needs something the snapshot doesn't have. Without
 cpanfile.snapshot.sha256 it warns and doesn't check the archives; with indexes
 besides the default one, it needs every archive's checksum there, and fails
 instead.
 
 --cached takes the CPAN archives only from vendor/cache, which caravan package
-writes, and downloads none, for an offline install.
+writes, and downloads none from CPAN. Local, URL and Git sources still come from
+where the cpanfile says.
 
 --local also copies the project's modules into local/, next to the cpanfile, so
 the app runs without Caravan (perl -Ilocal/lib/perl5). It copies the runtime
@@ -921,9 +922,10 @@ aren't remembered: a later caravan install copies the runtime requirements
 again. Later installs keep local/ up to date.
 
 local/ is Caravan's. When its modules change, Caravan replaces local/lib/perl5
-as a whole, so files you add there by hand are lost. Files you add in local/bin
-or local/man, and files next to lib/, bin/ and man/, are kept. Caravan takes
-over a local/ that cpanm -L or Carton filled, but refuses one with files no
+as a whole, so files you add there by hand are lost. Files next to lib/, bin/
+and man/ are kept. Once Caravan has filled local/, files you add in local/bin or
+local/man are kept too. Caravan takes over a local/ that cpanm -L, Carton or
+Carmel filled, but refuses one with files no
 installer put there, such as your own lib/App.pm. To install modules into
 another directory, use caravan lib install -L DIR. If replacing local/lib/perl5
 fails, Caravan puts the old copy back.
@@ -960,9 +962,13 @@ caravan.toml's pure-perl (or CARAVAN_PURE_PERL). Caravan builds with
 PUREPERL_ONLY=1 (or --pureperl-only for Build.PL) and keeps those builds apart,
 in ~/.caravan/builds/<perl>-<arch>-pp/.
 
-With --cpanfile FILE, a second set of modules lives in the same directory, such
-as one for a background worker: FILE gets its own snapshot (FILE.snapshot) and
-its own install, and shares the build cache.
+If you pass --cpanfile FILE, you can keep a second set of modules in the same
+directory, such as one for a background worker. Caravan writes FILE.snapshot
+for it, keeps a separate install, and shares the build cache. Pass the same
+--cpanfile to caravan exec and run:
+
+  caravan install --cpanfile cpanfile.worker
+  caravan exec --cpanfile cpanfile.worker -- perl worker.pl
 
 To give one distribution build flags, add configure_args or env to its requires
 line in the cpanfile. Caravan also applies CPAN.pm distroprefs (YAML) from
@@ -1037,6 +1043,7 @@ pub(crate) const ADD_EXAMPLES: &str = "Examples:
   caravan add Plack                       Require any version
   caravan add Try::Tiny@0.30              Require exactly 0.30
   caravan add 'Plack>=1.0,<2'             Require at least 1.0 and less than 2
+                                          (quote < and > for the shell)
   caravan add --test Test::Fatal          Add a test requirement
   caravan add Foo@./patches/Foo-1.0.tar.gz    A local archive that provides Foo
   caravan add Foo@../my-foo                   A local directory
@@ -1065,6 +1072,8 @@ pub(crate) const UPDATE_EXAMPLES: &str = "Examples:
   caravan update               Update all dependencies
   caravan update Plack         Update Plack and the dependencies that need to change
   caravan update Plack@1.0051  Take exactly Plack 1.0051
+  caravan update --cooldown 3d --cooldown-exempt Plack Plack
+                               Take a new Plack, but hold its dependencies back
   caravan diff                 Review the changes since the last commit";
 
 pub(crate) const DIFF_LONG: &str = "Compare cpanfile.snapshot with the last Git commit, or two snapshots, and read what changed.
@@ -1081,22 +1090,23 @@ pub(crate) const DIFF_EXAMPLES: &str = "Examples:
 pub(crate) const TEST_DEPS_LONG: &str = "Run the test suites of the project's dependencies.
 
 caravan install doesn't run them: this command does, for the cpanfile's
-requirements (the selected features') and what they depend on. Each suite runs
+requirements (the selected features') and what they depend on, including the
+builds Caravan reused from its cache. Each suite runs
 with the project's versions of its dependencies.
 
 The modules only the tests need are resolved for the run, against the project's
 versions, and cpanfile.snapshot isn't written. If a test requirement needs
 another release of a module the project pins, that's an error.
 
-With lock-test-deps = true under [install] in caravan.toml, caravan install and
-Caravan update pin those modules in cpanfile.snapshot, and the suites run with
+If you set lock-test-deps = true under [install] in caravan.toml, caravan
+install and caravan update pin those modules in cpanfile.snapshot, and the suites run with
 that locked set. caravan test-deps then installs first when the project is out
 of date, as caravan run does, and pins what's missing. --frozen doesn't write:
 it builds what the snapshot pins for the tests, and fails on a test requirement
 it doesn't pin. caravan install --frozen leaves the test-only modules out, so
 deploys don't build them.
 
-With lock-test-deps, the snapshot has one version of each module. If a test
+If you set lock-test-deps, Caravan pins one version of each module. If a test
 requirement needs a newer version, Caravan raises the pin. If it conflicts with
 another requirement, the install fails. The test-only modules stay off @INC for
 caravan exec and caravan run, and out of local/. If only another OS's tests

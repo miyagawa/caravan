@@ -457,16 +457,17 @@ def site_links(base):
     return fix
 
 
-def guide_pages(guides, linker, base):
+def guide_pages(guides, linker, base, old_guides=False):
     """docs/guides/NAME.md: a page each, and /guides listing them. A guide starts with
     "# Title" and a paragraph, the page's lead; each "## " starts a section."""
     files = {p.stem for p in Path(guides).glob("*.md")}
-    if files - set(GUIDES):
+    if files - set(GUIDES) and not old_guides:
         sys.exit(f"site/build.py: {guides} has guides GUIDES doesn't list: {sorted(files - set(GUIDES))}")
     fix = site_links(base)
     out, rows = {}, []
     # a release's guides can lack one that master has added
-    for name in [g for g in GUIDES if g in files]:
+    # a release's guides can also have one master has since renamed or dropped: it goes last
+    for name in [g for g in GUIDES if g in files] + sorted(files - set(GUIDES)):
         text = (Path(guides) / f"{name}.md").read_text()
         m = re.match(r"# ([^\n]+)\n\n(.+?)\n\n", text, re.S)
         if not m:
@@ -502,11 +503,24 @@ def moved_page(to):
     )
 
 
+def fenced_block(m):
+    """A fenced block. In a console block, the "$ " prompts and the output are left out of
+    what the copy button copies: the output goes in <samp>, which site.js drops."""
+    code = m.group(2)
+    if m.group(1) == "console":
+        lines = code.rstrip("\n").split("\n")
+        code = "".join(
+            f'<span class="prompt">$ </span>{l[2:]}\n' if l.startswith("$ ") else ("\n" if not l else f"<samp>{l}</samp>")
+            for l in lines
+        )
+    return f'<div class="block columns-kept"><div class="scroll"><pre><code>{code}</code></pre></div></div>'
+
+
 def render(md, linker, fix_links):
     h = markdown().render(md)
     # sub-headings inside a section go down a level, with GitHub's anchors
     h = re.sub(r"<h([3-6])>(.*?)</h\1>", lambda m: f'<h3 id="{slug(m.group(2))}">{m.group(2)}</h3>', h)
-    h = re.sub(r"<pre><code[^>]*>(.*?)</code></pre>", lambda m: f'<div class="block columns-kept"><div class="scroll"><pre><code>{m.group(1)}</code></pre></div></div>', h, flags=re.S)
+    h = re.sub(r'<pre><code(?: class="language-(\w+)")?>(.*?)</code></pre>', fenced_block, h, flags=re.S)
     h = re.sub(r"<table>(.*?</table>)", r'<div class="scroll"><table class="readme">\1</div>', h, flags=re.S)
     h = linker.man_code(h)
     return fix_links(h)
@@ -548,6 +562,7 @@ def main():
     ap.add_argument("--reference")
     ap.add_argument("--readme")
     ap.add_argument("--guides")
+    ap.add_argument("--release-guides", action="store_true", help="the guides are a release's: don't require GUIDES to list them all")
     ap.add_argument("--out")
     ap.add_argument("--base", default="")
     ap.add_argument("--check")
@@ -572,7 +587,7 @@ def main():
     for page, text in readme_pages(args.readme, linker, args.base).items():
         write(out, f"{page}.html", text)
     if args.guides:
-        for page, text in guide_pages(args.guides, linker, args.base).items():
+        for page, text in guide_pages(args.guides, linker, args.base, args.release_guides).items():
             write(out, f"{page}.html", text)
     for page, to in MOVED:
         write(out, f"{page}.html", moved_page(args.base + to))

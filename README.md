@@ -152,7 +152,19 @@ When you run `caravan init --perl 5.44`, Caravan pins the full version in `.perl
 - **`cpanfile.snapshot`**: Caravan records the exact distribution versions here, including build tools.
 - **`cpanfile.snapshot.sha256`**: Caravan records each CPAN archive's SHA-256 checksum here, so it can check the archives on later installs.
 
-To start a server, run `caravan exec -- plackup app.psgi`. Use `caravan run` for a Perl script or a one-liner, and use `caravan exec --` for any command. Caravan runs both with the project's perl and modules, so you don't have to touch `PERL5LIB` or activate a local::lib.
+To start a server, write a PSGI app and run it with `caravan exec`:
+
+```sh
+cat > app.psgi <<'PERL'
+my $app = sub {
+    return [200, ['Content-Type' => 'text/plain'], ["Hello from perl $^V\n"]];
+};
+PERL
+
+caravan exec -- plackup app.psgi
+```
+
+Open the address that `plackup` prints, and press Ctrl+C to stop the server. Use `caravan run` for a Perl script or a one-liner, and use `caravan exec --` for any command. Caravan runs both with the project's perl and modules, so you don't have to touch `PERL5LIB` or activate a local::lib.
 
 ### Share with your team
 
@@ -169,7 +181,7 @@ $ caravan exec -- plackup app.psgi
 
 You can do both in one step with `caravan run plackup app.psgi`. When you use `caravan run`, Caravan installs the project first if it isn't installed or is out of date. When you use `caravan exec`, Caravan never installs anything or goes online. When you pull changes, edit `cpanfile`, or change your perl, run `caravan install` again.
 
-In CI, run `caravan install --frozen`. Caravan leaves the snapshot as it is, and it fails if the snapshot is missing or doesn't meet the `cpanfile`'s requirements. If the checksum file is missing, Caravan prints a warning and installs without checking checksums. When you run `caravan install`, Caravan doesn't run your dependencies' tests. To run those tests, use [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps). If you commit `.perl-version` and the perl in CI or a Docker image matches that exact version, Caravan uses that perl (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). For complete workflows, see the [GitHub Actions guide](https://caravan.cpanmin.us/guides/github-actions).
+In CI, run `caravan install --frozen`. Caravan leaves the snapshot as it is, and it fails if the snapshot is missing or doesn't meet the `cpanfile`'s requirements. If the checksum file is missing and you use only the default index, Caravan prints a warning and installs without checking checksums. When you run `caravan install`, Caravan doesn't run your dependencies' tests. To run those tests, use [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps). If you commit `.perl-version` and the perl in CI or a Docker image matches that exact version, Caravan uses that perl (see the [FAQ](#my-project-pins-perl-version-for-plenv-which-perl-runs-in-ci-and-docker)). For complete workflows, see the [GitHub Actions guide](https://caravan.cpanmin.us/guides/github-actions).
 
 ### Existing project
 
@@ -177,7 +189,7 @@ If your project already has a `cpanfile`, run `caravan install`. Keep your Carto
 
 The first time you run `caravan install`, Caravan may rebuild distributions you already have in `~/.carmel`, because Caravan keeps its own builds in `~/.caravan/builds/`. If your project uses forks, local sources, or custom build options, check that each installer supports those `cpanfile` settings.
 
-For the commands you know from Carton, Carmel, cpanm and cpm, what works differently, and a real project's migration, see the [migration guide](https://caravan.cpanmin.us/guides/migrating).
+For the commands you know from Carton, Carmel, cpanm and cpm, what works differently, and a checklist for a Carmel app that deploys with Docker, see the [migration guide](https://caravan.cpanmin.us/guides/migrating).
 
 ### Deploy
 

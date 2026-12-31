@@ -8,6 +8,7 @@ Caravan is one binary. Download the Linux release for the image's architecture, 
 
 ```dockerfile
 FROM perl:5.42.3
+WORKDIR /app
 
 ARG CARAVAN_VERSION=1.0.3
 ARG CARAVAN_SHA256=beecf5bfe78dc0cb16ecc299f00199de6aec5b554b335ec5d4d246b8d516fd1b
@@ -19,7 +20,7 @@ RUN wget -q https://github.com/miyagawa/caravan/releases/download/v${CARAVAN_VER
     && rm -rf /tmp/caravan.tar.gz /tmp/caravan-x86_64-unknown-linux-musl
 ```
 
-The Linux binaries are statically linked, so they run on any distribution. The image also needs `make`, and a C compiler for XS modules; the official perl images have both.
+This example is for amd64 images. For arm64, download `caravan-aarch64-unknown-linux-musl.tar.gz` and use its checksum. The Linux binaries are statically linked, so they run on any distribution. The image also needs `make`, and a C compiler for XS modules; the official perl images have both.
 
 ## Run the app with `caravan exec`
 
@@ -40,22 +41,23 @@ While Docker builds the image, `caravan install --frozen` downloads the snapshot
 
 When the container starts, `caravan exec` runs the command with the project's perl and those builds. It installs nothing and doesn't go online, so the container needs no CPAN access. Run other commands in the container, such as a cron job, the same way: `cd /app && caravan exec perl -Ilib bin/crawl.pl`.
 
-Copy the dependency files before the rest of the app, as above. Then Docker runs the install step again only when the dependency files change.
+Copy the dependency files before the rest of the app, as above. Then Docker runs the install step again only when the dependency files change. If the project has a `caravan.toml`, distroprefs in `vendor/prefs`, or patches or local sources that the cpanfile names, copy them before the install too. If it has no `.perl-version`, leave that file out of the `COPY` line.
 
 ## Or run it with plain perl
 
 To run the app without Caravan, install into `local/` instead. Do it on a machine with the same OS, architecture, and perl as the host. In a Dockerfile, that machine is the image itself:
 
 ```dockerfile
+ENV CARAVAN_PERL=system
 COPY cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 ./
 RUN caravan install --frozen --local
 COPY . .
 CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 ```
 
-`--local` copies the runtime modules into `local/`. To copy the test or develop modules too, add `--with-test` or `--with-develop`.
+`CARAVAN_PERL=system` makes Caravan build with the image's perl, the one the `CMD` runs. If that perl doesn't meet the cpanfile's `requires 'perl'`, the build fails, rather than building the modules for another perl. `--local` copies the runtime modules into `local/`. To copy the test or develop modules too, add `--with-test` or `--with-develop`.
 
-When the set of modules changes, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost. Files you add in `local/bin`, `local/man`, or next to them are kept. If replacing it fails, Caravan puts the old copy back.
+When the set of modules changes, Caravan replaces `local/lib/perl5` as a whole, so files you add there by hand are lost. Files next to `local/lib`, `local/bin` and `local/man` are kept. Once Caravan has filled `local/`, files you add in `local/bin` or `local/man` are kept too. If replacing it fails, Caravan puts the old copy back.
 
 ## Keep the build cache between builds
 

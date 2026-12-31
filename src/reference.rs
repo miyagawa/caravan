@@ -38,7 +38,7 @@ const fn internal(env: &'static str, doc: &'static str) -> Setting {
 pub(crate) const SETTINGS: &[Setting] = &[
     // where Caravan keeps things
     user(Some("CARAVAN_HOME"), None, "", "~/.caravan", "caravan's home: builds, perls, script and tool environments, caches. A relative path is taken against the directory Caravan starts in; empty is unset."),
-    user(Some("CARAVAN_CACHE_DIR"), None, "", "$CARAVAN_HOME/cache", "Downloads and indexes. Relative and empty as for CARAVAN_HOME. Caravan keeps each downloaded CPAN archive in dists/ and doesn't download it again: on CPAN, a file name such as MIYAGAWA/Plack-1.0057.tar.gz always means the same file. If a private mirror replaces an archive with a different file of the same name, delete that file (or the whole dists/ directory) and run caravan lib install --reinstall MODULE with the same index (until then, Caravan reuses its build of the old archive). In a project, cpanfile.snapshot.sha256 still has the old checksum, so caravan install refuses the new archive and names it: once you've checked the archive, delete its line from cpanfile.snapshot.sha256 and run caravan install again."),
+    user(Some("CARAVAN_CACHE_DIR"), None, "", "$CARAVAN_HOME/cache", "Downloads and indexes. Relative and empty as for CARAVAN_HOME. Caravan keeps each downloaded CPAN archive in dists/ and doesn't download it again unless the copy fails its checksum or doesn't unpack: on CPAN, a file name such as MIYAGAWA/Plack-1.0057.tar.gz always means the same file. If a private mirror replaces an archive with a different file of the same name, delete that file (or the whole dists/ directory) and run caravan lib install --reinstall MODULE with the same index (until then, Caravan reuses its build of the old archive). In a project, cpanfile.snapshot.sha256 still has the old checksum, so caravan install refuses the new archive and names it: once you've checked the archive, delete its line from cpanfile.snapshot.sha256 and run caravan install again."),
     user(Some("CARAVAN_LOG_DIR"), None, "", "the run's work directory, $CARAVAN_HOME/work/<run>", "Where each run's build logs go: a directory of the run's own in it, with build.log (the run's header and timeline) and a log for each distribution it builds (Foo-1.0.log). For CI to keep as artifacts; Caravan never removes them, unlike the work directories it removes after 7 days. Relative and empty as for CARAVAN_HOME."),
     user(Some("CARAVAN_TOOL_BIN_DIR"), None, "", "$CARAVAN_HOME/bin when CARAVAN_HOME is set, else $XDG_BIN_HOME, else ~/.local/bin", "Where caravan tool install puts the tools' commands."),
     // perl
@@ -54,7 +54,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     Setting { env: Some("CARAVAN_MIRROR"), toml: None, flags: "", default: "", doc: "Use CARAVAN_INDEX or CARAVAN_DEFAULT_INDEX.", kind: Kind::Removed },
     Setting { env: Some("CARAVAN_MIRROR_ONLY"), toml: None, flags: "", default: "", doc: "Use CARAVAN_DEFAULT_INDEX.", kind: Kind::Removed },
     // what to install
-    user(Some("CARAVAN_COOLDOWN"), Some("install.cooldown"), "--cooldown", "none", "Skip releases younger than this, to lower the risk of a compromised upload: 90s, 30m, 12h or 3d (up to 7d). A bare number is days. 0 turns caravan.toml's cooldown off; set but empty is the same as unset. The cooldown doesn't hold back the versions already in the snapshot, exact pins (== 0.30), dist, url and git sources, or a DarkPAN's releases, which have no known upload date. If Caravan can't find a public CPAN release's upload date, it holds the release back."),
+    user(Some("CARAVAN_COOLDOWN"), Some("install.cooldown"), "--cooldown", "none", "Skip releases younger than this, to lower the risk of a compromised upload: 90s, 30m, 12h or 3d (up to 7d). A bare number is days. If you set it to 0, Caravan turns caravan.toml's cooldown off; set but empty is the same as unset. Caravan applies it in install, add, remove, update, list --outdated, audit --fix, test-deps, lib install and the aliases. Caravan doesn't hold back the versions already in the snapshot, exact pins (== 0.30), dist, url and git sources, or a DarkPAN's releases, which have no known upload date. If Caravan can't find a public CPAN release's upload date, it holds the release back."),
     user(Some("CARAVAN_COOLDOWN_EXEMPT"), Some("install.cooldown-exempt"), "--cooldown-exempt", "none", "Modules or distributions the cooldown doesn't hold back (comma-separated in the environment, a list in caravan.toml). Empty exempts nothing."),
     user(Some("CARAVAN_FEATURES"), Some("install.features"), "--feature, --all-features, --no-features", "none", "The cpanfile features to install (comma-separated in the environment). Empty selects none. The main CLI's project commands only."),
     Setting { env: Some("CARAVAN_TEST"), toml: None, flags: "", default: "", doc: "Project installs don't run dependencies' tests. Run caravan test-deps.", kind: Kind::Removed },
@@ -336,6 +336,9 @@ CI, the same defaults for the main CLI's settings. Commit it with the project.
 
   [sources]
   \"Corp::Util\" = { index = \"corp\" }
+
+To replace public CPAN with a mirror, add default = true to its [[index]]. To
+use an index only for the modules [sources] names, add explicit = true.
 
   [perl]
   download = false

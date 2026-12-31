@@ -40,14 +40,18 @@ The archive names carry no version, so `releases/latest/download/caravan-TARGET.
    cargo publish --locked
    ```
 
-6. Update the guides that pin a Caravan release, `docs/guides/docker.md` and `docs/guides/github-actions.md`, to the new version and its `x86_64-unknown-linux-musl` checksum. Then commit them to master and push:
+6. Update the guides that pin a Caravan release, `docs/guides/docker.md` and `docs/guides/github-actions.md`, to the new version and its `x86_64-unknown-linux-musl` checksum. Then commit them to master and push. Run this in your master checkout, not in the tag clone from step 5:
 
    ```sh
    v=1.0.0
    sum=$(curl -fsSL https://github.com/miyagawa/caravan/releases/download/v$v/caravan-x86_64-unknown-linux-musl.tar.gz.sha256 | cut -d' ' -f1)
-   perl -pi -e "s/^ARG CARAVAN_VERSION=.*/ARG CARAVAN_VERSION=$v/; s/^ARG CARAVAN_SHA256=.*/ARG CARAVAN_SHA256=$sum/" docs/guides/docker.md
-   perl -pi -e "s/^(\s+version: )[0-9.]+\$/\${1}$v/; s/^(\s+checksum: )[0-9a-f]{64}\$/\${1}$sum/" docs/guides/github-actions.md
-   git diff docs/guides
+   if echo "$sum" | grep -qxE '[0-9a-f]{64}'; then
+     perl -pi -e "s/^ARG CARAVAN_VERSION=.*/ARG CARAVAN_VERSION=$v/; s/^ARG CARAVAN_SHA256=.*/ARG CARAVAN_SHA256=$sum/" docs/guides/docker.md
+     perl -pi -e "s/^(\s+version: )[0-9.]+\$/\${1}$v/; s/^(\s+checksum: )[0-9a-f]{64}\$/\${1}$sum/" docs/guides/github-actions.md
+     git diff docs/guides
+   else
+     echo "no checksum for v$v"
+   fi
    ```
 
    The checksum is known only once the Release workflow has built the archives, so this commit comes after the tag. The site's pages at the root take the guides from the release's tag, so they show the new version from the next release on. `/dev` and GitHub show it at once.
