@@ -386,6 +386,8 @@ pub struct Engine {
     /// the artifact repository builds go into and are reused from
     repo: PathBuf,
     make: String,
+    /// another name for `make` that tells MakeMaker it's GNU make, by where the makes are
+    gnu_makes: Mutex<HashMap<[Option<PathBuf>; 3], Option<&'static str>>>,
     state: Mutex<State>,
     /// the run's main thread waits here for its targets
     cv: Condvar,
@@ -688,6 +690,7 @@ impl Engine {
             perl_lib_dirs: vec![],
             env: vec![],
             make,
+            gnu_makes: Mutex::new(HashMap::new()),
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
             built_dists: AtomicUsize::new(0),
