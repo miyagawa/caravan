@@ -24,7 +24,7 @@ REPO = "https://github.com/miyagawa/caravan"
 # The command index's groups, in the README's order. Every command with a page must be
 # in exactly one, so a new command fails the build until it has a place here.
 GROUPS = [
-    ("Projects", ["init", "add", "remove", "install", "list", "update", "diff"]),
+    ("Projects", ["init", "add", "remove", "install", "list", "update", "prune", "diff"]),
     ("Run scripts and commands", ["run", "exec"]),
     ("Inspect dependencies", ["tree", "info", "look"]),
     ("Audit and test dependencies", ["audit", "test-deps"]),

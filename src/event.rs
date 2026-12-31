@@ -333,8 +333,9 @@ pub enum Event<'a> {
     Installed { n: usize, into: &'a str, kept: usize, perl: Option<&'a str>, pure_perl: bool },
     /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
     /// run, `secs` since caravan started; `changes`: the snapshot's dists added, removed or changed;
-    /// `pure_perl`: the main CLI's pure-Perl install, which the line says
-    Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change], pure_perl: bool },
+    /// `pure_perl`: the main CLI's pure-Perl install, which the line says; `prune`: `caravan
+    /// prune`'s, with the snapshot's file name, which lists the pins it dropped on their own
+    Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change], pure_perl: bool, prune: Option<&'a str> },
     /// artifacts copied into the lib `into` (Carmel's rollout, Carton's and a project's local/):
     /// each dist and the files it wrote there (relative to `into`)
     RolledOut { into: &'a Path, dists: &'a [(String, Vec<std::path::PathBuf>)], lines: RolloutLines },
@@ -585,6 +586,21 @@ fn summary_text(n: usize, built: usize, secs: f64, changes: &[Change], pure_perl
     out
 }
 
+/// `caravan prune`'s summary: "Pruned 2 pins from cpanfile.snapshot" and those pins, or
+/// "Nothing to prune"; the install's line first when it built or changed anything else (a
+/// requirement new to the cpanfile)
+fn prune_text(n: usize, built: usize, secs: f64, changes: &[Change], pure_perl: bool, file: &str) -> String {
+    let (dropped, rest): (Vec<Change>, Vec<Change>) = changes.iter().cloned().partition(|c| c.old.is_some() && c.new.is_none());
+    let mut out = if built == 0 && rest.is_empty() { String::new() } else { summary_text(n, built, secs, &rest, pure_perl) };
+    if dropped.is_empty() {
+        out.push_str(&format!("Nothing to prune in {file}\n"));
+    } else {
+        out.push_str(&format!("Pruned {} from {file}\n", dists(dropped.len(), "pin")));
+        out.push_str(&change_lines(&dropped, verbose_steps()));
+    }
+    out
+}
+
 /// The main CLI's summaries ([`report`]) on stderr: the text, and whether it's an error
 /// (shown with -q too)
 fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
@@ -600,6 +616,7 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
             (format!("Installed {} into {}{perl}{extra}\n", dists(*n, "dist"), tilde(into)), false)
         }
         Event::Summary { .. } if NO_SUMMARY.load(std::sync::atomic::Ordering::Relaxed) => return None,
+        Event::Summary { dists: n, built, secs, changes, pure_perl, prune: Some(file), .. } => (prune_text(*n, *built, *secs, changes, *pure_perl, file), false),
         // nothing built and nothing changed: no time, no "all reused"
         Event::Summary { dists: n, built: 0, changes: [], pure_perl, .. } => (format!("Up to date ({}{})\n", dists(*n, "dist"), if *pure_perl { ", pure-Perl" } else { "" }), false),
         Event::Summary { dists: n, built, secs, changes, pure_perl, .. } => (summary_text(*n, *built, *secs, changes, *pure_perl), false),
@@ -799,7 +816,7 @@ impl Json {
                 }
                 j
             }
-            Event::Summary { dists, runtime, built, secs, changes, pure_perl } => {
+            Event::Summary { dists, runtime, built, secs, changes, pure_perl, prune: _ } => {
                 // an upgrade is the old version removed and the new one added; a dist from
                 // git is "Foo 0.32 #COMMIT" (the full commit)
                 let entry = |name: &str, v: &Option<String>, commit: &Option<String>| -> Option<String> {
@@ -1254,7 +1271,7 @@ mod tests {
     #[test]
     fn summaries() {
         let summary = |dists, built, secs| {
-            let ev = Event::Summary { dists, runtime: 3, built, secs, changes: &[], pure_perl: false };
+            let ev = Event::Summary { dists, runtime: 3, built, secs, changes: &[], pure_perl: false, prune: None };
             main_cli_report_text(&ev).unwrap().0
         };
         assert_eq!(summary(131, 131, 4.02), "Installed 131 dists in 4.02s (built 131)\n");
@@ -1263,16 +1280,25 @@ mod tests {
         // a dist built twice (a second pass) isn't counted past the total
         assert_eq!(summary(2, 3, 1.0), "Installed 2 dists in 1.00s (built 2)\n");
         let changes = [change("Plack", None, Some("1.0057"), true), change("URI", Some("5.30"), Some("5.40"), false), change("Foo", Some("1.0"), None, false)];
-        let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes, pure_perl: false };
+        let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes, pure_perl: false, prune: None };
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installed 1 dist in 500ms (all reused)\n + Plack 1.0057\n ~ URI 5.30 -> 5.40\n - Foo 1.0\n");
         // a no-op
-        let noop = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: false };
+        let noop = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: false, prune: None };
         assert_eq!(main_cli_report_text(&noop).unwrap().0, "Up to date (35 dists)\n");
         // a pure-Perl install says so
-        let pp = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: true };
+        let pp = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: true, prune: None };
         assert_eq!(main_cli_report_text(&pp).unwrap().0, "Up to date (35 dists, pure-Perl)\n");
-        let pp = Event::Summary { dists: 36, runtime: 3, built: 7, secs: 1.1, changes: &[], pure_perl: true };
+        let pp = Event::Summary { dists: 36, runtime: 3, built: 7, secs: 1.1, changes: &[], pure_perl: true, prune: None };
         assert_eq!(main_cli_report_text(&pp).unwrap().0, "Installed 36 dists in 1.10s (built 7, reused 29, pure-Perl)\n");
+        // caravan prune: the pins it dropped on their own, or nothing to prune
+        let dropped = [change("Foo", Some("1.0"), None, false)];
+        let pruned = Event::Summary { dists: 3, runtime: 3, built: 0, secs: 0.05, changes: &dropped, pure_perl: false, prune: Some("cpanfile.snapshot") };
+        assert_eq!(main_cli_report_text(&pruned).unwrap().0, "Pruned 1 pin from cpanfile.snapshot\n - Foo 1.0\n");
+        let none = Event::Summary { dists: 3, runtime: 3, built: 0, secs: 0.05, changes: &[], pure_perl: false, prune: Some("cpanfile.snapshot") };
+        assert_eq!(main_cli_report_text(&none).unwrap().0, "Nothing to prune in cpanfile.snapshot\n");
+        let both = [change("Plack", None, Some("1.0057"), true), change("Foo", Some("1.0"), None, false)];
+        let built = Event::Summary { dists: 4, runtime: 4, built: 1, secs: 0.5, changes: &both, pure_perl: false, prune: Some("cpanfile.snapshot") };
+        assert_eq!(main_cli_report_text(&built).unwrap().0, "Installed 4 dists in 500ms (built 1, reused 3)\n + Plack 1.0057\nPruned 1 pin from cpanfile.snapshot\n - Foo 1.0\n");
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
         assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));
@@ -1294,7 +1320,7 @@ mod tests {
         assert_eq!(json.line(), " + Cpanel-JSON-XS 4.86 (feature json, not selected)");
         assert_eq!(Change { new: None, old: Some("4.86".into()), ..json }.line(), " - Cpanel-JSON-XS 4.86");
         let gits = [git("0.32", "0.32")];
-        let v = Json::value(0, &Event::Summary { dists: 1, runtime: 1, built: 1, secs: 0.5, changes: &gits, pure_perl: false });
+        let v = Json::value(0, &Event::Summary { dists: 1, runtime: 1, built: 1, secs: 0.5, changes: &gits, pure_perl: false, prune: None });
         assert_eq!(v["added"], serde_json::json!([format!("Try-Tiny 0.32 #{c2}")]));
         assert_eq!(v["removed"], serde_json::json!([format!("Try-Tiny 0.32 #{c1}")]));
         // many: the cpanfile's own, and a count

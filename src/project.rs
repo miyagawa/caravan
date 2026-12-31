@@ -78,6 +78,25 @@ fn keep_reached(mut candidates: Vec<&SnapshotDist>, mut wants: Vec<(String, Stri
     kept
 }
 
+/// The old snapshot's dists that `snap` has no release of, by distribution name: those the
+/// passes that keep old pins may add
+fn old_candidates<'a>(old: &'a Snapshot, snap: &Snapshot) -> Vec<&'a SnapshotDist> {
+    let have: HashSet<String> = snap.dists.iter().map(|n| crate::context::dist_name(&n.name)).collect();
+    old.dists.iter().filter(|d| !have.contains(&crate::context::dist_name(&d.name))).collect()
+}
+
+/// After the old pins are kept: one release of each dist in the snapshot. The passes never add
+/// another release of a dist it has, so two are a bug.
+fn check_kept_one_release_each(snap: &Snapshot) -> Result<()> {
+    let mut by_name: HashMap<String, &str> = HashMap::new();
+    for d in &snap.dists {
+        if let Some(other) = by_name.insert(crate::context::dist_name(&d.name), &d.name) {
+            bail!("cpanfile.snapshot isn't written: it would pin two releases of {}, {other} and {}. This is a bug in caravan\n", crate::context::dist_name(&d.name), d.name);
+        }
+    }
+    Ok(())
+}
+
 /// `caravan install`'s build options, for a project install
 #[derive(Clone, Default)]
 pub struct ProjectOpts {
@@ -410,6 +429,7 @@ fn command(app: &App, cmd: &str, args: &[String]) -> Option<Result<()>> {
     Some(match cmd {
         "install" => app.cmd_install(args).and_then(|()| app.note_optional()),
         "update" => app.cmd_update(args),
+        "prune" => app.cmd_prune(args),
         "list" => app.cmd_list(),
         "look" => app.cmd_look(args.first().map(|s| s.as_str())),
         "package" => app.cmd_package(),
@@ -499,9 +519,9 @@ struct App {
     /// `caravan update`: a package of a pinned module's release, required so the release
     /// moves on (the pinned module has no version), and pinned to the same index for the run
     update_pins: std::cell::RefCell<BTreeMap<String, crate::indexes::Index>>,
-    /// `caravan update` of everything: the test requirements `caravan test-deps` pinned go too, so
-    /// its next run resolves them afresh
-    full_update: std::cell::Cell<bool>,
+    /// `caravan prune`: the snapshot keeps none of what other machines recorded, only what this
+    /// run resolved, the pins left to core and the cpanfile's other-OS requirements
+    prune: std::cell::Cell<bool>,
     /// caravan add and caravan remove, with lock-test-deps: the modules the cpanfile required on
     /// any OS before the command's edit, for what they reached in the old snapshot
     /// (`keep_test_orphans`)
@@ -578,7 +598,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its caravan.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), prune: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1567,7 +1587,6 @@ impl App {
             return Err(unknown_option("update", o));
         }
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot to update yet: run `caravan install` first\n"))?;
-        self.full_update.set(args.is_empty());
         // a module whose lookup asks for another release than its pin is re-picked against
         // the floor, though this perl's core satisfies it (`repick`, set as update_or_install
         // looks it up): an update gives the same snapshot on every perl
@@ -1579,6 +1598,24 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// `caravan prune`: install at the snapshot's versions, as `caravan install` does, and write
+    /// the snapshot without the old pins that only other machines' records and test-only
+    /// leftovers kept (`prune`)
+    fn cmd_prune(&self, args: &[String]) -> Result<()> {
+        if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
+            return Err(unknown_option("prune", o));
+        }
+        if !args.is_empty() {
+            // a usage error, exit 2, as `caravan install Foo` is
+            let usage = crate::help::usage(&["prune"]);
+            return Err(crate::UsageError(format!("error: caravan prune takes no modules: it rewrites the whole cpanfile.snapshot. Run `caravan prune` alone\n\n{}\n\nFor more information, try '--help'.\n", usage.lines().next().unwrap_or(&usage))).into());
+        }
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot to prune: run `caravan install` first\n"))?;
+        self.prune.set(true);
+        self.prefer_latest.set(true);
+        self.update_dependencies(self.requirements()?, Some(&snapshot))
     }
 
     fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
@@ -1958,7 +1995,9 @@ impl App {
         if let Some((dists, runtime, built, changes)) = summary {
             // the rollout's time counts
             let secs = self.started.elapsed().as_secs_f64();
-            self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes, pure_perl: self.ctx.pure_perl().on });
+            let file = self.snapshot_path().file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            let prune = self.prune.get().then_some(file.as_str());
+            self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes, pure_perl: self.ctx.pure_perl().on, prune });
         }
         self.report_copied();
         Ok(())
@@ -2184,6 +2223,7 @@ impl App {
         let mut kept = self.keep_core_pins(&mut snap);
         kept.extend(self.keep_other_platform_pins(&mut snap));
         kept.extend(self.keep_test_orphans(&mut snap));
+        check_kept_one_release_each(&snap)?;
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot
         // there: the snapshot as it's written, the pins it keeps from the old one included
         if let Some(min) = self.min_perl() {
@@ -2230,7 +2270,7 @@ impl App {
             snap.add(d.clone());
             kept.push(d.pathname.clone());
         }
-        let candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        let candidates = old_candidates(&old, snap);
         kept.extend(keep_reached(candidates, wants, snap));
         kept
     }
@@ -2271,41 +2311,75 @@ impl App {
     /// depend on them (dynamic_config: File::HomeDir needs Mac::SystemDirectory on macOS only),
     /// so this machine doesn't reach them, and writing only what it resolved would drop them.
     /// Kept are the old entries reached through the requirements the old snapshot recorded for
-    /// the dists this snapshot still has at the same version, and through theirs in turn; such a
-    /// dist keeps the union of both machines' requirements, so the edges outlast the next run. A
-    /// requirement the cpanfile dropped, or a dist that moved to another release, lets them go.
+    /// the dists this snapshot still has, and through theirs in turn. Old and new are matched by
+    /// distribution name. At the same release, the dist keeps the union of both machines'
+    /// requirements, so the edges outlast the next run. At another release, it keeps the old
+    /// release's requirements on modules the new build doesn't require at all
+    /// (IO-Socket-SSL-2.100 keeps 2.099's on Mozilla::CA), never one on perl. A requirement
+    /// the cpanfile dropped lets them go.
     /// What the cpanfile requires when evaluated as another OS (`$^O` branches) reaches them too.
     /// Install plans from each build's own MYMETA, so the union adds nothing there. An edge
     /// this machine has too (the same requirement, from the same dist or the cpanfile) keeps
     /// nothing: this run resolved it, and an old entry it left out is one that's now on core
-    /// (`caravan update Time::Local@1.30` drops the 1.31 pin). Returns the kept pathnames.
+    /// (`caravan update Time::Local@1.30` drops the 1.31 pin). Neither does an edge another
+    /// release carries over on a module this machine requires and doesn't pin. With
+    /// `caravan prune`, only the cpanfile's other-OS requirements keep anything.
+    /// Returns the kept pathnames.
     fn keep_other_platform_pins(&self, snap: &mut Snapshot) -> Vec<String> {
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
-        // what this machine's builds require, before the union below
-        let here: HashMap<String, BTreeMap<String, String>> = snap.dists.iter().map(|n| (n.name.clone(), n.requirements.clone())).collect();
-        // a dist both have keeps what either machine recorded, so the edges last
-        for n in snap.dists.iter_mut() {
-            if let Some(d) = old.dists.iter().find(|d| d.name == n.name) {
-                for (m, r) in &d.requirements {
-                    let merged = match n.requirements.get(m) {
-                        Some(cur) => crate::requirements::merge_strings(cur, r),
-                        None => r.clone(),
-                    };
-                    n.requirements.insert(m.clone(), merged);
+        let mut wants: Vec<(String, String)> = vec![];
+        if !self.prune.get() {
+            // what this machine's builds require, before the union below
+            let here: HashMap<String, BTreeMap<String, String>> = snap.dists.iter().map(|n| (n.name.clone(), n.requirements.clone())).collect();
+            // a module this machine requires and doesn't pin is left to core: a carried edge
+            // doesn't bring its pin back. The cpanfile is evaluated only for such a module.
+            // (with lock-test-deps, what their tests require too)
+            let test_asked = self.test_asked.borrow();
+            let required: HashSet<&String> = here.values().flat_map(|r| r.keys()).chain(test_asked.keys()).collect();
+            let cpanfile: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
+            let on_core = |m: &String| {
+                snap.find_module(m).is_none()
+                    && (required.contains(m)
+                        || cpanfile
+                            .get_or_init(|| {
+                                let osname = self.perl().cfg("osname");
+                                self.current_by_os().iter().filter(|(o, _)| o == osname).flat_map(|(_, r)| r).map(|(m, _)| m.clone()).collect()
+                            })
+                            .contains(m))
+            };
+            // nor one the new snapshot's pin doesn't satisfy, which would contradict it
+            let fits = |m: &String, r: &str| snap.find_module(m).is_none_or(|p| p.provides.get(m).is_some_and(|v| crate::engine::satisfy_version(v.as_deref().unwrap_or("0"), r)));
+            let old_by_name: HashMap<String, &SnapshotDist> = old.dists.iter().map(|d| (crate::context::dist_name(&d.name), d)).collect();
+            let mut carried: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            for n in snap.dists.iter() {
+                let Some(d) = old_by_name.get(&crate::context::dist_name(&n.name)).filter(|d| d.name != n.name) else { continue };
+                let edges: Vec<(String, String)> = d.requirements.iter().filter(|(m, r)| *m != "perl" && !n.requirements.contains_key(*m) && fits(m, r) && !on_core(m)).map(|(m, r)| (m.clone(), r.clone())).collect();
+                if !edges.is_empty() {
+                    carried.insert(n.name.clone(), edges);
                 }
             }
+            // a dist both have keeps what either machine recorded, so the edges last
+            for n in snap.dists.iter_mut() {
+                if let Some(edges) = carried.remove(&n.name) {
+                    wants.extend(edges.iter().cloned());
+                    n.requirements.extend(edges);
+                } else if let Some(d) = old.dists.iter().find(|d| d.name == n.name) {
+                    for (m, r) in &d.requirements {
+                        let merged = match n.requirements.get(m) {
+                            Some(cur) => crate::requirements::merge_strings(cur, r),
+                            None => r.clone(),
+                        };
+                        n.requirements.insert(m.clone(), merged);
+                    }
+                }
+            }
+            // the edges another machine recorded for the dists both snapshots have at the same release
+            wants.extend(old.dists.iter().filter_map(|d| Some((d, here.get(&d.name)?))).flat_map(|(d, own)| d.requirements.iter().filter(|(m, r)| own.get(*m) != Some(*r)).map(|(m, r)| (m.clone(), r.clone()))));
         }
-        let candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        let candidates = old_candidates(&old, snap);
         if candidates.is_empty() {
             return vec![];
         }
-        // the edges another machine recorded for the dists both snapshots have
-        let mut wants: Vec<(String, String)> = old
-            .dists
-            .iter()
-            .filter_map(|d| Some((d, here.get(&d.name)?)))
-            .flat_map(|(d, own)| d.requirements.iter().filter(|(m, r)| own.get(*m) != Some(*r)).map(|(m, r)| (m.clone(), r.clone())))
-            .collect();
         // and what the cpanfile requires on another OS: `if ($^O eq 'MSWin32') { requires ... }`
         wants.extend(self.other_os_requirements());
         keep_reached(candidates, wants, snap)
@@ -2355,14 +2429,15 @@ impl App {
     /// what it requires, unless the new snapshot has another release of one of its modules.
     /// A requirement `caravan add` or `caravan remove` just took out of the cpanfile still counts
     /// as reaching what it reached, so the dists it leaves behind go; after a cpanfile
-    /// edited by hand they stay until a full `caravan update`, which keeps no orphan: the other
-    /// OS pins its own again on its next install. Returns the kept pathnames.
+    /// edited by hand they stay. A removed dependency's test-only pins are orphans either way.
+    /// They all stay until `caravan prune`, which keeps no orphan: the other OS pins
+    /// its own again on its next install. Returns the kept pathnames.
     fn keep_test_orphans(&self, snap: &mut Snapshot) -> Vec<String> {
-        if !self.ctx.lock_test_deps() || self.full_update.get() {
+        if !self.ctx.lock_test_deps() || self.prune.get() {
             return vec![];
         }
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
-        let candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        let candidates = old_candidates(&old, snap);
         if candidates.is_empty() {
             return vec![];
         }
