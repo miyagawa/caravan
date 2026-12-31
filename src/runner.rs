@@ -459,6 +459,22 @@ impl Session {
         }
     }
 
+    /// Stop the step's commands: each one's own process group, or the command alone when it
+    /// runs in caravan's
+    fn stop(&self, done: &std::sync::mpsc::Receiver<()>) {
+        self.stopped.store(true, AtomicOrdering::SeqCst);
+        let groups = self.live.lock().unwrap().clone();
+        for g in &groups {
+            g.terminate();
+        }
+        // then the rest of each group, which may outlive its command or ignore
+        // SIGTERM, whether or not the command is gone
+        let _ = done.recv_timeout(Duration::from_millis(200));
+        for g in &groups {
+            g.kill();
+        }
+    }
+
     /// The step's time is up, or a signal is ending caravan: it starts nothing more
     pub fn stopped(&self) -> bool {
         self.stopped.load(AtomicOrdering::SeqCst) || interrupted()
@@ -495,6 +511,93 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     })
 }
 
+/// A pipe of a step's output, and where it's echoed as it comes
+struct Reader {
+    pipe: std::io::PipeReader,
+    echo: Option<Echo>,
+}
+
+#[derive(Clone, Copy)]
+enum Echo {
+    Stdout,
+    Stderr,
+}
+
+/// Capture stdout and stderr through one pipe (order preserved), read by a thread, not in a
+/// temp file: builds writing their output to a file run ~3x slower (Moose's XS make: 1.5s vs
+/// 0.65s through a pipe). When `verbose`, the output goes to the terminal as it comes, the
+/// command's stdout to stdout and its stderr to stderr, and into build.log too, as cpanm
+/// tees it there.
+fn output_pipes(verbose: bool) -> (Option<std::io::PipeWriter>, Option<std::io::PipeWriter>, Vec<Reader>) {
+    if !verbose {
+        if let Ok((r, w)) = std::io::pipe()
+            && let Ok(w2) = w.try_clone()
+        {
+            return (Some(w), Some(w2), vec![Reader { pipe: r, echo: None }]);
+        }
+    } else if let (Ok((r1, w1)), Ok((r2, w2))) = (std::io::pipe(), std::io::pipe()) {
+        return (Some(w1), Some(w2), vec![Reader { pipe: r1, echo: Some(Echo::Stdout) }, Reader { pipe: r2, echo: Some(Echo::Stderr) }]);
+    }
+    (None, None, vec![])
+}
+
+/// Read each pipe in a thread, into `captured`; the channel gets a message as each closes
+fn read_output(readers: Vec<Reader>, started: std::time::Instant, last_output: &std::sync::Arc<std::sync::atomic::AtomicU64>, captured: &std::sync::Arc<std::sync::Mutex<Capture>>) -> std::sync::mpsc::Receiver<()> {
+    let (out_tx, out_rx) = std::sync::mpsc::channel::<()>();
+    for Reader { mut pipe, echo } in readers {
+        let (out_tx, last_output, captured) = (out_tx.clone(), last_output.clone(), captured.clone());
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        captured.lock().unwrap().push(&chunk[..n]);
+                        last_output.store(started.elapsed().as_millis() as u64, AtomicOrdering::Relaxed);
+                        match echo {
+                            Some(Echo::Stderr) => {
+                                let _ = std::io::stderr().write_all(&chunk[..n]);
+                            }
+                            Some(Echo::Stdout) => {
+                                let mut o = std::io::stdout();
+                                let _ = o.write_all(&chunk[..n]);
+                                let _ = o.flush();
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            let _ = out_tx.send(());
+        });
+    }
+    out_rx
+}
+
+/// Which limit a step ran past
+enum Limit {
+    Silence,
+    Total,
+}
+
+/// Wait for the step to end (`done`), or for a limit: `quiet` for `timeout`, or `total` in all
+fn out_of_time(started: std::time::Instant, quiet: &dyn Fn() -> Duration, timeout: Duration, total: Duration, done: &std::sync::mpsc::Receiver<()>) -> Option<Limit> {
+    loop {
+        let next = timeout.saturating_sub(quiet()).min(total.saturating_sub(started.elapsed()));
+        match done.recv_timeout(next.max(Duration::from_millis(100))) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if started.elapsed() >= total {
+                    return Some(Limit::Total);
+                }
+                if quiet() >= timeout {
+                    return Some(Limit::Silence);
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// Run a step: `body` starts its commands through the `Session` and says whether the step
 /// succeeded. Their output is captured into build.log, and a timeout stops them all.
 /// `spec.argv` names the step in the trace and in a failure's report.
@@ -513,27 +616,7 @@ pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &
     }
     let foreground = spec.interactive || spec.stdin;
 
-    // capture stdout and stderr through one pipe (order preserved), read by a thread, not
-    // in a temp file: builds writing their output to a file run ~3x slower (Moose's XS
-    // make: 1.5s vs 0.65s through a pipe).
-    // With -v (cpanm's) or -vv (the main CLI's), the output goes to the terminal as it comes, the
-    // command's stdout to stdout and its stderr to stderr, and into build.log too, as cpanm
-    // tees it there
-    let verbose = log.verbose || spec.interactive;
-    let mut readers: Vec<(std::io::PipeReader, Option<bool>)> = vec![];
-    let (mut out_w, mut err_w) = (None, None);
-    if !verbose {
-        if let Ok((r, w)) = std::io::pipe()
-            && let Ok(w2) = w.try_clone()
-        {
-            (out_w, err_w) = (Some(w), Some(w2));
-            readers.push((r, None));
-        }
-    } else if let (Ok((r1, w1)), Ok((r2, w2))) = (std::io::pipe(), std::io::pipe()) {
-        (out_w, err_w) = (Some(w1), Some(w2));
-        readers.push((r1, Some(false)));
-        readers.push((r2, Some(true)));
-    }
+    let (out_w, err_w, readers) = output_pipes(log.verbose || spec.interactive);
     let utility = (spec.utility && !has_dyld(spec, std::env::vars_os().map(|(k, _)| k))).then(platform::utility_qos_prefix).flatten();
     let session = std::sync::Arc::new(Session { utility, out: out_w, err: err_w, live: std::sync::Mutex::new(vec![]), stopped: std::sync::atomic::AtomicBool::new(false), foreground });
 
@@ -545,37 +628,7 @@ pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &
     // the output, as it arrived from either pipe; each reader says when its pipe closed
     let captured = std::sync::Arc::new(std::sync::Mutex::new(Capture::streaming(log.stream())));
     let n_readers = readers.len();
-    let out_rx = (n_readers > 0).then(|| {
-        let (out_tx, out_rx) = std::sync::mpsc::channel::<()>();
-        for (mut r, echo) in readers {
-            let (out_tx, last_output, captured) = (out_tx.clone(), last_output.clone(), captured.clone());
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                loop {
-                    match r.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            captured.lock().unwrap().push(&chunk[..n]);
-                            last_output.store(started.elapsed().as_millis() as u64, AtomicOrdering::Relaxed);
-                            match echo {
-                                Some(true) => {
-                                    let _ = std::io::stderr().write_all(&chunk[..n]);
-                                }
-                                Some(false) => {
-                                    let mut o = std::io::stdout();
-                                    let _ = o.write_all(&chunk[..n]);
-                                    let _ = o.flush();
-                                }
-                                None => {}
-                            }
-                        }
-                    }
-                }
-                let _ = out_tx.send(());
-            });
-        }
-        out_rx
-    });
+    let out_rx = (n_readers > 0).then(|| read_output(readers, started, &last_output, &captured));
     // wait for it (no polling); a watchdog stops the step's commands on timeout
     let timed_out = std::sync::atomic::AtomicBool::new(false);
     let in_all = std::sync::atomic::AtomicBool::new(false);
@@ -586,38 +639,14 @@ pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &
             let (last_output, session) = (&last_output, &session);
             let total = total_for(t);
             sc.spawn(move || {
-                let too_long = || loop {
-                    let quiet = || started.elapsed().saturating_sub(Duration::from_millis(last_output.load(AtomicOrdering::Relaxed)));
-                    let next = t.saturating_sub(quiet()).min(total.saturating_sub(started.elapsed()));
-                    match done_rx.recv_timeout(next.max(Duration::from_millis(100))) {
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            if started.elapsed() >= total {
-                                in_all.store(true, AtomicOrdering::SeqCst);
-                                return true;
-                            }
-                            if quiet() >= t {
-                                return true;
-                            }
-                        }
-                        _ => return false,
-                    }
-                };
-                if too_long() {
-                    timed_out.store(true, AtomicOrdering::SeqCst);
-                    session.stopped.store(true, AtomicOrdering::SeqCst);
-                    // each command's own process group; the command alone when it runs in
-                    // caravan's
-                    let groups = session.live.lock().unwrap().clone();
-                    for g in &groups {
-                        g.terminate();
-                    }
-                    // then the rest of each group, which may outlive its command or ignore
-                    // SIGTERM, whether or not the command is gone
-                    let _ = done_rx.recv_timeout(Duration::from_millis(200));
-                    for g in &groups {
-                        g.kill();
-                    }
+                let quiet = || started.elapsed().saturating_sub(Duration::from_millis(last_output.load(AtomicOrdering::Relaxed)));
+                match out_of_time(started, &quiet, t, total, &done_rx) {
+                    None => return,
+                    Some(Limit::Silence) => {}
+                    Some(Limit::Total) => in_all.store(true, AtomicOrdering::SeqCst),
                 }
+                timed_out.store(true, AtomicOrdering::SeqCst);
+                session.stop(&done_rx);
             });
         }
         let r = body(&session);
@@ -646,28 +675,26 @@ pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &
         let what = if what.is_empty() { match &spec.argv { Argv::List(v) => v[0].rsplit('/').next().unwrap_or("").to_string(), _ => String::new() } } else { what };
         format!("step {dist} [{what}] {:.0}ms", started.elapsed().as_secs_f64() * 1000.0)
     });
-    {
-        // a process the step left running (a test server) may hold the pipe open: don't wait
-        // for it beyond a moment after the step itself is done. What it prints later still
-        // goes into build.log (Capture::finish)
-        if let Some(rx) = out_rx {
-            let until = std::time::Instant::now() + Duration::from_secs(2);
-            for _ in 0..n_readers {
-                if rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).is_err() {
-                    break;
-                }
+    // a process the step left running (a test server) may hold the pipe open: don't wait
+    // for it beyond a moment after the step itself is done. What it prints later still
+    // goes into build.log (Capture::finish)
+    if let Some(rx) = out_rx {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        for _ in 0..n_readers {
+            if rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).is_err() {
+                break;
             }
-            let buf = captured.lock().unwrap().finish();
-            if failed {
-                let text = String::from_utf8_lossy(&buf);
-                let lines: Vec<&str> = text.lines().collect();
-                let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
-                let cmd = match &spec.argv {
-                    Argv::List(v) => v.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "),
-                    Argv::Shell(s) => s.clone(),
-                };
-                LAST_FAILURE.with(|l| *l.borrow_mut() = Some(format!("$ {cmd}\n{tail}")));
-            }
+        }
+        let buf = captured.lock().unwrap().finish();
+        if failed {
+            let text = String::from_utf8_lossy(&buf);
+            let lines: Vec<&str> = text.lines().collect();
+            let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
+            let cmd = match &spec.argv {
+                Argv::List(v) => v.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "),
+                Argv::Shell(s) => s.clone(),
+            };
+            LAST_FAILURE.with(|l| *l.borrow_mut() = Some(format!("$ {cmd}\n{tail}")));
         }
     }
 
