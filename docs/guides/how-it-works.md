@@ -32,7 +32,7 @@ For each distribution, Caravan:
 
 Caravan always runs `Makefile.PL` or `Build.PL`, unless META says `x_static_install: 1`. Then it skips steps 4, 5 and 7, goes by META's requirements, and copies the files into `blib` itself.
 
-When you install a project, Caravan builds the test and develop requirements in your `cpanfile`, but it doesn't run your dependencies' tests, so it doesn't build their test requirements.
+When you install a project, Caravan builds the test and develop requirements in your `cpanfile`, but it doesn't run your dependencies' tests, so it doesn't build their test requirements. If you want to run those tests, use [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps): it builds the modules the tests need, against the project's versions, and runs each suite.
 
 If a release is already in `~/.caravan/builds/`, Caravan doesn't download or build it again, and uses that build.
 
