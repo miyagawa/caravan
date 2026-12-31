@@ -1219,8 +1219,10 @@ don't change the exit status.";
 pub(crate) const AUDIT_LONG: &str = "Check cpanfile.snapshot for known security issues.
 
 Caravan checks the CPAN Security Group's advisories, downloading them again when
-they've changed. It exits with status 1 if any issues remain. --fix ignores
---json and --offline; the index and cooldown options apply to --fix.
+they've changed. It exits with status 1 if any issues remain. --short prints one
+line for each affected distribution: how many advisories it has, by severity.
+--fix ignores --json, --short and --offline; the index and cooldown options
+apply to --fix.
 
 If caravan.toml has verify-pause-signatures = true, Caravan also checks the
 checksums in cpanfile.snapshot.sha256 against PAUSE's signed CHECKSUMS files. It
@@ -1235,6 +1237,7 @@ until) acknowledges one advisory (see caravan-toml(5)).";
 
 pub(crate) const AUDIT_EXAMPLES: &str = "Examples:
   caravan audit
+  caravan audit --short         One line for each affected distribution
   caravan audit --fix           Install fixes and report what still needs attention";
 
 pub(crate) const TREE_LONG: &str = "Show which modules the project needs and what they depend on.

@@ -125,9 +125,9 @@ impl App {
             }
         }
         // affected, and no newer release to take: one line, `caravan audit` lists them
-        let stuck = data.as_ref().map(|d| crate::audit::affected(d, &snapshot).0).unwrap_or_default().into_iter().filter(|h| !rows.iter().any(|r| r.dist == h.dist)).count();
-        if stuck > 0 {
-            println!("{}", no_fix_line(stuck));
+        let stuck: Vec<String> = data.as_ref().map(|d| crate::audit::affected(d, &snapshot).0).unwrap_or_default().into_iter().filter(|h| !rows.iter().any(|r| r.dist == h.dist)).map(|h| format!("{} {}", h.dist, h.version)).collect();
+        if !stuck.is_empty() {
+            println!("{}", no_fix_line(&stuck));
         }
         // a newer developer release alone isn't out of date: no exit 1 for a TRIAL
         if rows.is_empty() {
@@ -220,8 +220,8 @@ impl App {
                 println!("{l}");
             }
         }
-        if stuck > 0 {
-            println!("{}", no_fix_line(stuck));
+        if !stuck.is_empty() {
+            println!("{}", no_fix_line(&stuck));
         }
     }
 
@@ -238,10 +238,11 @@ impl App {
             return self.cmd_audit_fix(&snapshot, args.iter().any(|a| a == "--force"));
         }
         let json = args.iter().any(|a| a == "--json");
+        let short = args.iter().any(|a| a == "--short");
         let offline = args.iter().any(|a| a == "--offline");
         let data = self.advisory_data(if offline { crate::audit::Fetch::CachedOnly } else { crate::audit::Fetch::Refresh })?;
         let archives = self.audit_archives(offline)?;
-        if crate::audit::run(&snapshot, &data, archives.as_ref(), json)? {
+        if crate::audit::run(&snapshot, &data, archives.as_ref(), json, short)? {
             std::io::Write::flush(&mut std::io::stdout())?;
             std::process::exit(1);
         }
@@ -257,7 +258,7 @@ impl App {
         let data = self.advisory_data(crate::audit::Fetch::Refresh)?;
         let (hits, _) = crate::audit::affected(&data, snapshot);
         // what caravan.toml acknowledges is no reason to update
-        let acked = crate::audit::acknowledged_report(&data, snapshot);
+        let acked = crate::audit::acknowledged_report(&data, snapshot, true);
         if hits.is_empty() {
             println!("No dist in cpanfile.snapshot is affected by a{} advisory", if acked.is_some() { "n open" } else { " known" });
             if let Some(l) = acked {
@@ -408,11 +409,11 @@ impl Outdated {
 /// advisories, or is affected too while a later fix is known, with what takes it; and how
 /// many dists have no newer release, or only advisories no release fixes (`caravan audit`
 /// lists those, so they don't take a line each on every update)
-pub(super) fn still_affected(data: &crate::audit::Data, open: &[crate::audit::Hit], rows: &[Outdated]) -> (Vec<String>, usize) {
-    let (mut lines, mut stuck) = (vec![], 0);
+pub(super) fn still_affected(data: &crate::audit::Data, open: &[crate::audit::Hit], rows: &[Outdated]) -> (Vec<String>, Vec<String>) {
+    let (mut lines, mut stuck) = (vec![], vec![]);
     for h in open {
         let Some(r) = rows.iter().find(|r| r.dist == h.dist).filter(|_| !h.advisories.iter().all(|a| a.unfixed())) else {
-            stuck += 1;
+            stuck.push(format!("{} {}", h.dist, h.version));
             continue;
         };
         let left = data.affecting(&r.dist, &r.latest).iter().filter(|a| h.advisories.iter().any(|b| b.id == a.id)).count();
@@ -427,9 +428,15 @@ pub(super) fn still_affected(data: &crate::audit::Data, open: &[crate::audit::Hi
     (lines, stuck)
 }
 
-/// "! 2 dists have advisories with no fixed release yet (see `caravan audit`)"
-pub(super) fn no_fix_line(n: usize) -> String {
-    format!("! {n} {} advisories with no fixed release yet (see `caravan audit`)", if n == 1 { "dist has" } else { "dists have" })
+/// "! Net-Server 2.018 has advisories with no fixed release yet (see `caravan audit`)"; with
+/// more dists, the first three by name and how many more
+pub(super) fn no_fix_line(dists: &[String]) -> String {
+    const SHOWN: usize = 3;
+    if let [one] = dists {
+        return format!("! {one} has advisories with no fixed release yet (see `caravan audit`)");
+    }
+    let names = if dists.len() <= SHOWN { dists.join(", ") } else { format!("{} and {} more", dists[..SHOWN].join(", "), dists.len() - SHOWN) };
+    format!("! {} dists have advisories with no fixed release yet: {names} (see `caravan audit`)", dists.len())
 }
 
 /// "4 advisories (1 critical, 1 high, 2 unrated) affect 1.0030; 1.0056 fixes them"

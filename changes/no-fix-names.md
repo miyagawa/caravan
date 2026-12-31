@@ -1,0 +1,1 @@
+- Improved the "advisories with no fixed release yet" line that `caravan update`, `caravan list --outdated` and `caravan audit --fix` print: it now names the distributions, such as `! Net-Server 2.018 has advisories with no fixed release yet`, so you don't need another command to see which they are.

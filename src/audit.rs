@@ -473,7 +473,7 @@ pub fn acknowledged<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) ->
 }
 
 /// `caravan audit`'s line for the advisories caravan.toml hid, and a warning for each stale entry
-pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot) -> Option<String> {
+pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot, ids: bool) -> Option<String> {
     let (acked, stale) = acknowledged(data, snapshot);
     for k in stale {
         eprintln!("! {}: audit.ignore {} matches no advisory affecting cpanfile.snapshot; the entry can go", k.at, k.id);
@@ -482,8 +482,12 @@ pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot) ->
         return None;
     }
     let n = acked.len();
+    let line = format!("{n} advisor{} acknowledged in caravan.toml", if n == 1 { "y" } else { "ies" });
+    if !ids {
+        return Some(line);
+    }
     let ids: Vec<String> = acked.iter().map(|a| format!("{} ({} {})", a.advisory.id, a.dist, a.version)).collect();
-    Some(format!("{n} advisor{} acknowledged in caravan.toml: {}", if n == 1 { "y" } else { "ies" }, ids.join(", ")))
+    Some(format!("{line}: {}", ids.join(", ")))
 }
 
 /// A snapshot dist's name and version (`SnapshotDist::info`)
@@ -523,8 +527,14 @@ pub fn count(advisories: &[&Advisory]) -> String {
     format!("{n} advisor{} ({})", if n == 1 { "y" } else { "ies" }, parts.join(", "))
 }
 
-/// `caravan audit [--json] [--offline]`: Ok(true) when a dist is affected
-pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&Archives>, json_out: bool) -> Result<bool> {
+/// `caravan audit --short`'s line for a dist: its advisories by severity. Whether a newer
+/// release fixes them takes the newest release, which caravan list --outdated looks up
+pub fn short_line(dist: &str, version: &str, advisories: &[&Advisory]) -> String {
+    format!("{dist} {version}: {}", count(advisories))
+}
+
+/// `caravan audit [--json | --short] [--offline]`: Ok(true) when a dist is affected
+pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&Archives>, json_out: bool, short: bool) -> Result<bool> {
     let forged = archives.is_some_and(|a| !a.failed.is_empty());
     for m in &data.missing {
         eprintln!("! {m}: checking with the other source only");
@@ -554,6 +564,10 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
         return Ok(!hits.is_empty() || forged);
     }
     for (dist, ver, _, adv) in &hits {
+        if short {
+            println!("{}", short_line(dist, ver, adv));
+            continue;
+        }
         println!("{dist} {ver}");
         for a in adv {
             let mut tags: Vec<String> = a.cves.clone();
@@ -574,7 +588,7 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
         }
     }
     let n: usize = hits.iter().map(|h| h.3.len()).sum();
-    let acked = acknowledged_report(data, snapshot);
+    let acked = acknowledged_report(data, snapshot, !short);
     if hits.is_empty() {
         println!("No {} advisories for the {}", if acked.is_some() { "open" } else { "known" }, dists(checked));
     } else {
@@ -751,6 +765,25 @@ mod tests {
         assert_eq!(m[0].fixed, vec![">=1.5".to_string()]);
         assert!(m[1].fixed.is_empty());
         assert!(m[1].affects("2.0"));
+    }
+
+    #[test]
+    fn short_lines() {
+        let adv = |sev: &str, fixed: &[&str]| Advisory {
+            id: "X".into(),
+            dist: "Foo".into(),
+            cves: vec![],
+            severity: Some(sev.into()),
+            description: String::new(),
+            reported: None,
+            affected: vec!["<2".into()],
+            fixed: fixed.iter().map(|s| s.to_string()).collect(),
+            references: vec![],
+            source: "release",
+        };
+        let (a, b) = (adv("high", &[">=2"]), adv("critical", &[]));
+        assert_eq!(short_line("Foo", "1.0", &[&b, &a]), "Foo 1.0: 2 advisories (1 critical, 1 high)");
+        assert_eq!(short_line("Foo", "1.0", &[&b]), "Foo 1.0: 1 advisory (1 critical)");
     }
 
     #[test]

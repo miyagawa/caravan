@@ -158,6 +158,9 @@ enum Command {
         /// Print affected distributions and advisories as JSON
         #[arg(long)]
         json: bool,
+        /// Print one line for each affected distribution
+        #[arg(long, conflicts_with = "json")]
+        short: bool,
         /// Read advisories from the cache
         #[arg(long)]
         offline: bool,
@@ -1533,7 +1536,7 @@ fn real_main() -> ExitCode {
             print_error(no_install_tests("audit --fix"));
             ExitCode::from(2)
         }
-        Command::Audit { json, offline, fix, force, .. } => in_project("audit", true, |c| {
+        Command::Audit { json, short, offline, fix, force, .. } => in_project("audit", true, |c| {
             let mut a = vec!["audit".to_string()];
             if fix {
                 a.push("--fix".into());
@@ -1543,6 +1546,9 @@ fn real_main() -> ExitCode {
             }
             if json {
                 a.push("--json".into());
+            }
+            if short {
+                a.push("--short".into());
             }
             if offline {
                 a.push("--offline".into());
