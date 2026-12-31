@@ -1,0 +1,64 @@
+# One-shot: the Makefiles ExtUtils::MakeMaker writes on Strawberry Perl, for a few dists
+# (pure Perl, scripts, XS, subdirectories, a postamble). They are uploaded as an artifact,
+# with what gmake prints for each. Runs only on a push to this branch.
+name: dump MakeMaker Makefiles on Strawberry Perl
+on:
+  push:
+    branches: [windows-makefile-dump]
+permissions:
+  contents: read
+jobs:
+  dump:
+    name: Makefiles from Strawberry Perl (windows-latest)
+    runs-on: windows-latest
+    env:
+      PERL_MM_USE_DEFAULT: "1"
+    steps:
+      - name: The perl, the make and MakeMaker
+        run: |
+          Get-Command perl, gmake, gcc | Format-Table Name, Source
+          perl -V:version -V:archname -V:make -V:cc -V:sh -V:path_sep
+          perl -MExtUtils::MakeMaker -MExtUtils::Install -e 'print qq(ExtUtils::MakeMaker $ExtUtils::MakeMaker::VERSION, ExtUtils::Install $ExtUtils::Install::VERSION\n)'
+          gmake --version
+      - name: Configure each dist and keep its Makefiles
+        run: |
+          $mods = 'Try::Tiny', 'URI', 'LWP', 'Clone', 'Class::XSAccessor', 'List::Util', 'DBI', 'Encode', 'Cpanel::JSON::XS', 'Compress::Raw::Zlib'
+          $root = (Get-Location).Path
+          New-Item -ItemType Directory -Force out, work | Out-Null
+          foreach ($m in $mods) {
+            Set-Location $root
+            try {
+              $u = (Invoke-RestMethod "https://fastapi.metacpan.org/v1/download_url/$m").download_url
+              $f = Split-Path $u -Leaf
+              $d = $f -replace '\.tar\.gz$', ''
+              Invoke-WebRequest $u -OutFile "work\$f"
+              tar -xzf "work\$f" -C work
+              Set-Location "work\$d"
+              perl Makefile.PL *> "$root\out\$d.configure.log"
+              Write-Host "== $d (Makefile.PL exit $LASTEXITCODE)"
+              Get-ChildItem -Recurse -File | Where-Object { $_.Name -in 'Makefile', 'makefile', 'GNUmakefile' } | ForEach-Object {
+                $rel = $_.FullName.Substring((Get-Location).Path.Length + 1) -replace '[\\/]', '__'
+                Copy-Item $_.FullName "$root\out\$d.$rel"
+                Write-Host "   $rel ($($_.Length) bytes)"
+              }
+              gmake -n *> "$root\out\$d.make-n.log"
+              gmake *> "$root\out\$d.make.log"
+              Write-Host "   gmake exit $LASTEXITCODE"
+              gmake -n test *> "$root\out\$d.make-n-test.log"
+              gmake -n install *> "$root\out\$d.make-n-install.log"
+            } catch {
+              Write-Host "FAILED ${m}: $_"
+            }
+          }
+          Set-Location $root
+          Get-ChildItem out | Format-Table Name, Length
+          exit 0
+      - name: Print one pure-Perl Makefile and what gmake runs for it
+        run: |
+          Get-ChildItem out -Filter 'Try-Tiny-*.Makefile' | ForEach-Object { Get-Content $_.FullName }
+          Write-Host '===== gmake -n'
+          Get-ChildItem out -Filter 'Try-Tiny-*.make-n.log' | ForEach-Object { Get-Content $_.FullName }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strawberry-makefiles
+          path: out
