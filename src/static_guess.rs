@@ -191,11 +191,18 @@ const SKIP_DIRS: &[&str] = &["RCS", "CVS", "SCCS", ".svn", "_darcs"];
 /// example and bundled-module directories
 fn dynamic_files(dir: &Path) -> Option<String> {
     fn walk(d: &Path, top: &Path) -> Option<String> {
-        let rd = std::fs::read_dir(d).ok()?;
-        for e in rd.flatten() {
+        let Ok(rd) = std::fs::read_dir(d) else {
+            return Some(format!("{} can't be read", d.display()));
+        };
+        for e in rd {
+            let Ok(e) = e else {
+                return Some(format!("{} can't be read", d.display()));
+            };
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            let ft = e.file_type().ok()?;
+            let Ok(ft) = e.file_type() else {
+                return Some(format!("{} can't be read", p.display()));
+            };
             if ft.is_symlink() {
                 return Some(format!(
                     "symlink {}",
@@ -491,7 +498,7 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
     if name.is_empty()
         || !name
             .split("::")
-            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_'))
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
     {
         return Err(format!("NAME {name}"));
     }
@@ -502,6 +509,11 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
     let version = get(&args, "VERSION").and_then(Lit::str).unwrap_or("");
     let parts: Vec<&str> = name.split("::").collect();
     let baseext = *parts.last().unwrap();
+    // init_PM would also copy BASEEXT/, which dynamic_files doesn't check if it's one of
+    // the directories it skips (Foo::T is t/ on a case-insensitive file system)
+    if ["t", "xt", "inc", "blib", "local", ".git", "eg", "examples", "author"].iter().any(|d| baseext.eq_ignore_ascii_case(d)) {
+        return Err(format!("NAME ends in {baseext}"));
+    }
     let inst_libdir = parts[..parts.len() - 1]
         .iter()
         .fold(PathBuf::from("blib/lib"), |p, s| p.join(s));
@@ -527,14 +539,8 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
         }
         let p = e.path();
         if p.is_dir() {
-            // a distdir left by `make dist` (DISTNAME-v?[\d.]+)
-            if n.strip_prefix(&format!("{distname}-")).is_some_and(|v| {
-                let v = v.strip_prefix('v').unwrap_or(v);
-                !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.')
-            }) {
-                continue;
-            }
-            // a subdirectory with a Makefile.PL is refused in dynamic_files
+            // a distdir left by `make dist` (DISTNAME-v?[\d.]+) or any other directory: a
+            // subdirectory with a Makefile.PL is refused in dynamic_files
             continue;
         }
         if n.ends_with(".pm") || n.ends_with(".pl") || n.ends_with(".pod") {
@@ -610,10 +616,11 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
         .map(|p| p.file_name().unwrap().to_owned())
         .collect();
     names.sort();
-    if names.windows(2).any(|w| w[0] == w[1])
-        || exe.iter().any(|p| libscan_skips(&p.to_string_lossy()))
-    {
+    if names.windows(2).any(|w| w[0] == w[1]) {
         return Err("EXE_FILES with the same name twice".into());
+    }
+    if let Some(p) = exe.iter().find(|p| libscan_skips(&p.to_string_lossy())) {
+        return Err(format!("EXE_FILES {} is in a directory MakeMaker skips", p.display()));
     }
 
     let tests = match get(&args, "test") {
