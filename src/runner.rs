@@ -393,7 +393,112 @@ fn prefixed(cmd: &Command, prefix: &[&str]) -> Command {
     c
 }
 
+/// A step that's running: where its commands' output goes, and the commands to stop when
+/// its time is up
+pub struct Session {
+    utility: Option<&'static [&'static str]>,
+    out: Option<std::io::PipeWriter>,
+    err: Option<std::io::PipeWriter>,
+    live: std::sync::Mutex<Vec<std::sync::Arc<platform::Group>>>,
+    stopped: std::sync::atomic::AtomicBool,
+    foreground: bool,
+}
+
+impl Session {
+    /// Start one of the step's commands, its output with the step's, and wait for it. `cmd`
+    /// has its program, arguments, directory and environment.
+    pub fn wait(&self, cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+        if self.stopped() {
+            return Err(std::io::Error::other("the step was stopped"));
+        }
+        if !self.foreground {
+            cmd.stdin(Stdio::null());
+        }
+        if let Some(w) = &self.out {
+            cmd.stdout(Stdio::from(w.try_clone()?));
+        }
+        if let Some(w) = &self.err {
+            cmd.stderr(Stdio::from(w.try_clone()?));
+        }
+        let spawned = platform::spawn_grouped(cmd, !self.foreground);
+        // the command has its own copies of the pipe's write end now
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        let (mut child, group) = spawned?;
+        let group = std::sync::Arc::new(group);
+        let slot = register(group.id());
+        self.live.lock().unwrap().push(group.clone());
+        // stopped between the check above and here: the watchdog didn't see this command
+        if self.stopped() {
+            group.terminate();
+            group.kill();
+        }
+        let status = child.wait();
+        self.live.lock().unwrap().retain(|g| !std::sync::Arc::ptr_eq(g, &group));
+        if let Some(i) = slot {
+            RUNNING[i].store(0, AtomicOrdering::SeqCst);
+        }
+        status
+    }
+
+    /// A line of the step's own (a make run in this process echoes its commands), in order
+    /// with its commands' output
+    pub fn write(&self, err: bool, bytes: &[u8]) {
+        match if err { &self.err } else { &self.out } {
+            Some(w) => {
+                let mut w: &std::io::PipeWriter = w;
+                let _ = w.write_all(bytes);
+            }
+            None if err => {
+                let _ = std::io::stderr().write_all(bytes);
+            }
+            None => {
+                let mut o = std::io::stdout();
+                let _ = o.write_all(bytes);
+                let _ = o.flush();
+            }
+        }
+    }
+
+    /// The step's time is up, or a signal is ending caravan: it starts nothing more
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(AtomicOrdering::SeqCst) || interrupted()
+    }
+
+    /// The program to start the step's commands through, when the step makes way for a long
+    /// build (`Spec::utility`)
+    pub fn utility_prefix(&self) -> Option<&'static [&'static str]> {
+        self.utility
+    }
+}
+
 pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
+    run_session(log, spec, timeout, &|session| {
+        let mut cmd = match &spec.argv {
+            Argv::List(v) => {
+                let mut c = Command::new(&v[0]);
+                c.args(&v[1..]);
+                c
+            }
+            Argv::Shell(s) => platform::shell(s),
+        };
+        if let Some(prefix) = session.utility_prefix() {
+            cmd = prefixed(&cmd, prefix);
+        }
+        cmd.current_dir(&spec.cwd);
+        for k in &spec.env_remove {
+            cmd.env_remove(k);
+        }
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        session.wait(&mut cmd).map(|st| st.success())
+    })
+}
+
+/// Run a step: `body` starts its commands through the `Session` and says whether the step
+/// succeeded. Their output is captured into build.log, and a timeout stops them all.
+/// `spec.argv` names the step in the trace and in a failure's report.
+pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &dyn Fn(&std::sync::Arc<Session>) -> std::io::Result<bool>) -> Outcome {
     crate::trace::mark(|| format!("start {}", spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     let words: Vec<&str> = match &spec.argv {
         Argv::List(v) => v.iter().map(String::as_str).collect(),
@@ -406,33 +511,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     } else {
         crate::trace::BUILDS.add(1);
     }
-    let mut cmd = match &spec.argv {
-        Argv::List(v) => {
-            let mut c = Command::new(&v[0]);
-            c.args(&v[1..]);
-            c
-        }
-        Argv::Shell(s) => {
-            platform::shell(s)
-        }
-    };
-    if spec.utility
-        && !has_dyld(spec, std::env::vars_os().map(|(k, _)| k))
-        && let Some(prefix) = platform::utility_qos_prefix()
-    {
-        cmd = prefixed(&cmd, prefix);
-    }
-    cmd.current_dir(&spec.cwd);
-    for k in &spec.env_remove {
-        cmd.env_remove(k);
-    }
-    for (k, v) in &spec.env {
-        cmd.env(k, v);
-    }
     let foreground = spec.interactive || spec.stdin;
-    if !foreground {
-        cmd.stdin(Stdio::null());
-    }
 
     // capture stdout and stderr through one pipe (order preserved), read by a thread, not
     // in a temp file: builds writing their output to a file run ~3x slower (Moose's XS
@@ -442,30 +521,22 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     // tees it there
     let verbose = log.verbose || spec.interactive;
     let mut readers: Vec<(std::io::PipeReader, Option<bool>)> = vec![];
+    let (mut out_w, mut err_w) = (None, None);
     if !verbose {
         if let Ok((r, w)) = std::io::pipe()
             && let Ok(w2) = w.try_clone()
         {
-            cmd.stdout(Stdio::from(w));
-            cmd.stderr(Stdio::from(w2));
+            (out_w, err_w) = (Some(w), Some(w2));
             readers.push((r, None));
         }
     } else if let (Ok((r1, w1)), Ok((r2, w2))) = (std::io::pipe(), std::io::pipe()) {
-        cmd.stdout(Stdio::from(w1));
-        cmd.stderr(Stdio::from(w2));
+        (out_w, err_w) = (Some(w1), Some(w2));
         readers.push((r1, Some(false)));
         readers.push((r2, Some(true)));
     }
+    let utility = (spec.utility && !has_dyld(spec, std::env::vars_os().map(|(k, _)| k))).then(platform::utility_qos_prefix).flatten();
+    let session = std::sync::Arc::new(Session { utility, out: out_w, err: err_w, live: std::sync::Mutex::new(vec![]), stopped: std::sync::atomic::AtomicBool::new(false), foreground });
 
-    let spawned = platform::spawn_grouped(&mut cmd, !foreground);
-    drop(cmd); // closes our copies of the pipe's write end
-    let (mut child, group) = match spawned {
-        Ok(c) => c,
-        Err(e) => {
-            log.log(&format!("! Couldn't run {:?}: {}\n", spec.argv, e));
-            return Outcome::Failed;
-        }
-    };
     let started = std::time::Instant::now();
     // when the step last printed anything (ms after start): the timeout counts silence, not
     // total time, so a configure that keeps making progress (IO-Tty compiles hundreds of
@@ -505,15 +576,14 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
         }
         out_rx
     });
-    let slot = register(group.id());
-    // wait for it (no polling); a watchdog kills the process group on timeout
+    // wait for it (no polling); a watchdog stops the step's commands on timeout
     let timed_out = std::sync::atomic::AtomicBool::new(false);
     let in_all = std::sync::atomic::AtomicBool::new(false);
-    let status = std::thread::scope(|sc| {
+    let result = std::thread::scope(|sc| {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         if let Some(t) = timeout {
             let (timed_out, in_all) = (&timed_out, &in_all);
-            let (last_output, group) = (&last_output, &group);
+            let (last_output, session) = (&last_output, &session);
             let total = total_for(t);
             sc.spawn(move || {
                 let too_long = || loop {
@@ -534,27 +604,39 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
                 };
                 if too_long() {
                     timed_out.store(true, AtomicOrdering::SeqCst);
-                    // the child's own process group; the child alone when it runs in caravan's
-                    group.terminate();
-                    // then the rest of the group, which may outlive the child or ignore
-                    // SIGTERM, whether or not the child is gone
+                    session.stopped.store(true, AtomicOrdering::SeqCst);
+                    // each command's own process group; the command alone when it runs in
+                    // caravan's
+                    let groups = session.live.lock().unwrap().clone();
+                    for g in &groups {
+                        g.terminate();
+                    }
+                    // then the rest of each group, which may outlive its command or ignore
+                    // SIGTERM, whether or not the command is gone
                     let _ = done_rx.recv_timeout(Duration::from_millis(200));
-                    group.kill();
+                    for g in &groups {
+                        g.kill();
+                    }
                 }
             });
         }
-        let st = child.wait().ok();
+        let r = body(&session);
         drop(done_tx);
-        st
+        r
     });
-    let status = if timed_out.load(AtomicOrdering::SeqCst) { None } else { status };
+    // closes our copies of the pipe's write end
+    drop(session);
+    let status = match result {
+        _ if timed_out.load(AtomicOrdering::SeqCst) => None,
+        Ok(ok) => Some(ok),
+        Err(e) => {
+            log.log(&format!("! Couldn't run {:?}: {}\n", spec.argv, e));
+            Some(false)
+        }
+    };
     TIMED_OUT_IN_ALL.with(|t| t.set(in_all.load(AtomicOrdering::SeqCst)));
 
-    if let Some(i) = slot {
-        RUNNING[i].store(0, AtomicOrdering::SeqCst);
-    }
-
-    let failed = !matches!(status, Some(st) if st.success());
+    let failed = status != Some(true);
     crate::trace::mark(|| {
         let dist = spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let what = match &spec.argv {
@@ -590,8 +672,8 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     }
 
     match status {
-        Some(st) if st.success() => Outcome::Ok,
-        Some(_) => Outcome::Failed,
+        Some(true) => Outcome::Ok,
+        Some(false) => Outcome::Failed,
         None => Outcome::TimedOut,
     }
 }

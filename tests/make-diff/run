@@ -1,0 +1,202 @@
+#!/usr/bin/env perl
+# Build dists with the system make and with `caravan make`, and compare what each leaves.
+#   tests/make-diff/run [options] DIST...        (tarballs or directories; or on stdin)
+#     --caravan PATH   the caravan to test (default target/release/caravan)
+#     --perl PATH      the perl that runs Makefile.PL (default: perl on PATH)
+#     --lib DIR        a directory for PERL5LIB, where the dists' requirements are
+#     --jobs N         dists at a time (default 4)
+#     --make-jobs N    also build with -jN on both sides
+#     --install        also `make install DESTDIR=...` and compare the installed trees
+#     --configure-make NAME  run Makefile.PL with MAKE=NAME (gmake, gnumake), as Caravan's mm-make does
+#     --keep DIR       keep the trees and logs of dists that differ under DIR
+#     --verbose        one line per dist, not only the ones that differ
+# For each dist: unpack, run Makefile.PL once (man pages on), then make two copies of the
+# configured tree. One is built with make, the other with `caravan make`, at the same path
+# (a Makefile may hold absolute paths). Compared:
+#   - the exit status;
+#   - every file of the tree: path, type, mode and contents (blib and what the build left
+#     beside it: generated C, objects, pm_to_blib), and for blib the modification times that
+#     pm_to_blib copies from the sources;
+#   - what `make -n all test install` says is still to do in each tree, and what
+#     `caravan make -n` says there: the two makes must agree on which targets are out of
+#     date, and the two trees must be as far along;
+#   - with --install, the tree under DESTDIR, .packlist and perllocal.pod included.
+# The last line counts the dists: same, same-failure (both makes fail, the same way), diff,
+# refused, skip. A dist `caravan make` refuses is counted as refused (and built by the system make, as
+# Caravan would): those are the dists that need a make installed. Dists without a Makefile.PL, or whose Makefile.PL fails, are skipped.
+# Building a dist runs its code: everything happens in a temp dir.
+use strict; use warnings;
+use File::Temp qw(tempdir); use File::Find; use File::Basename; use Cwd qw(abs_path getcwd);
+use Digest::MD5; use Getopt::Long; use POSIX ();
+
+my $caravan = 'target/release/caravan';
+my ($perl, $lib, $jobs, $mjobs, $install, $keep, $verbose, $configure_make) = ($^X, undef, 4, 0, 0, undef, 0, undef);
+chomp($perl = `sh -c 'command -v perl'`);
+GetOptions('caravan=s' => \$caravan, 'perl=s' => \$perl, 'lib=s' => \$lib, 'jobs=i' => \$jobs, 'make-jobs=i' => \$mjobs,
+  'install' => \$install, 'configure-make=s' => \$configure_make, 'keep=s' => \$keep, 'verbose' => \$verbose) or die "see the head of $0\n";
+$caravan = abs_path($caravan) or die "no caravan binary (cargo build --release)\n";
+my @dists = map { abs_path($_) // die "no $_\n" } (@ARGV ? @ARGV : map { chomp; $_ } <STDIN>);
+chomp(my $make = `sh -c 'command -v make'`); $make or die "no system make to compare with\n";
+if ($keep) { system('mkdir', '-p', $keep); $keep = abs_path($keep) }
+delete @ENV{qw(MAKEFLAGS MFLAGS MAKELEVEL PERL_MM_OPT PERL_MB_OPT PERL5OPT PERL_LOCAL_LIB_ROOT)};
+$ENV{PERL5LIB} = $lib ? abs_path($lib) : '';
+$ENV{PERL_MM_USE_DEFAULT} = 1; $ENV{PERL_USE_UNSAFE_INC} = 1; $ENV{PERL5_CPANPLUS_IS_RUNNING} = $$; $ENV{PERL5_CPAN_IS_RUNNING} = $$;
+$ENV{CARAVAN_SYSTEM_MAKE} = $make;
+# a make before 3.82 on macOS compares times by the second: so does caravan make here, to be
+# compared with it
+$ENV{CARAVAN_MAKE_TESTING} = 1;
+$ENV{CARAVAN_MAKE_WHOLE_SECONDS} = 1 if `$make --version 2>/dev/null` =~ /^GNU Make 3\./ && $^O eq 'darwin';
+
+sub sh { my ($dir, $log, @cmd) = @_; my $pid = fork // die; if (!$pid) { chdir $dir or POSIX::_exit(126); open STDIN, '<', '/dev/null'; open STDOUT, '>>', $log; open STDERR, '>&', \*STDOUT; exec @cmd or POSIX::_exit(127) } waitpid $pid, 0; $? >> 8 || ($? & 127 ? 128 + ($? & 127) : 0) }
+sub slurp { open my $f, '<:raw', $_[0] or return ''; local $/; scalar <$f> }
+
+# a tree as path => "type mode digest [mtime]"
+sub tree {
+  my ($root, $before) = @_; my %t;
+  find({ no_chdir => 1, wanted => sub {
+    (my $r = $File::Find::name) =~ s{^\Q$root\E/?}{}; return if $r eq '';
+    my @s = lstat $_; my $mode = sprintf '%04o', $s[2] & 07777;
+    if (-l _) { $t{$r} = "l " . readlink $_ }
+    elsif (-d _) { $t{$r} = "d $mode" }
+    else {
+      my $c = slurp($_);
+      # perllocal.pod dates each entry
+      $c =~ s/^=head2 \w{3} \w{3} [ \d]\d [\d:]{8} \d{4}:/=head2 DATE:/mg if $r =~ m{perllocal\.pod$};
+      # times copied from a source (older than the build) are part of the result
+      my $mt = ($r =~ m{^blib/} && $s[9] < $before) ? " $s[9]" : '';
+      $t{$r} = "f $mode " . Digest::MD5::md5_hex($c) . $mt;
+    }
+  } }, $root) if -d $root;
+  \%t;
+}
+sub tree_diff {
+  my ($a, $b, $an, $bn) = @_; my @d;
+  for my $k (sort keys %{{ %$a, %$b }}) {
+    if (!exists $a->{$k}) { push @d, "only $bn: $k" }
+    elsif (!exists $b->{$k}) { push @d, "only $an: $k" }
+    elsif ($a->{$k} ne $b->{$k}) {
+      my @x = split ' ', $a->{$k}; my @y = split ' ', $b->{$k};
+      my $what = $x[0] ne $y[0] ? 'type' : $x[1] ne $y[1] ? "mode $x[1] vs $y[1]" : ($x[2] // '') ne ($y[2] // '') ? 'contents' : 'mtime';
+      push @d, "differs ($what): $k";
+    }
+  }
+  @d;
+}
+# make's output without what differs by design: the program's name, where a failed recipe
+# is, the order of pm_to_blib's lines, the directory lines of a make in a subdirectory
+# (macOS's make prints none), and the tab that starts a continued recipe line
+# (GNU make 3.81 passes it on to the shell, later ones and caravan make drop it)
+sub norm {
+  my ($text, $root) = @_;
+  my @l = split /\n/, $text;
+  @l = grep { !/^(caravan |g|gnu)?make\[\d+\]: (Entering|Leaving) directory/ } @l;
+  for (@l) { s/\Q$caravan\E make\b/make/g; s/^(?:caravan |g|gnu)make((?:\[\d+\])?):/make$1:/; s/^make((?:\[\d+\])?): ((?:\*\*\* )?)\[[^\]]*?([^\]: ]+)\] Error/make$1: $2\[$3] Error/; s/`/'/g; s/\Q$root\E/ROOT/g; s/^\s+//; s/\s+$// }
+  join "\n", sort @l;
+}
+
+sub one {
+  my ($dist) = @_;
+  my $tmp = tempdir(CLEANUP => 1); my $w = "$tmp/w"; my $name = basename($dist); $name =~ s/\.(tar\.gz|tgz|tar\.bz2|zip)$//;
+  if (-d $dist) { system('cp', '-R', $dist, "$tmp/pristine") == 0 or return "skip: copy failed" }
+  else {
+    mkdir "$tmp/x"; system("cd '$tmp/x' && tar xf '$dist' 2>/dev/null") == 0 or return "skip: unpack failed";
+    my @top = glob("$tmp/x/*"); return "skip: not one directory" unless @top == 1 && -d $top[0];
+    rename $top[0], "$tmp/pristine" or return "skip: rename";
+  }
+  return "skip: no Makefile.PL" unless -f "$tmp/pristine/Makefile.PL";
+  # configured at the path both builds will run at
+  rename "$tmp/pristine", $w;
+  my $rc = do { local $ENV{MAKE} = $configure_make if $configure_make; sh($w, "$tmp/configure.log", $perl, 'Makefile.PL') };
+  return "skip: Makefile.PL failed" if $rc || !-f "$w/Makefile";
+  rename $w, "$tmp/pristine";
+  my $before = time; sleep 1 while time == $before; $before = time;
+  my (@diff, @note, %res);
+  my @sides = (['make', [$make]], ['caravan', [$caravan, 'make']]);
+  for my $side (@sides) {
+    my ($sn, $cmd) = @$side;
+    ($^O eq 'darwin' && system('cp', '-cRp', "$tmp/pristine", $w) == 0) or system('cp', '-Rp', "$tmp/pristine", $w) == 0 or return "skip: clone failed";
+    local $ENV{CARAVAN_MAKE_NO_FALLBACK} = 1 if $sn eq 'caravan';
+    my @j = $mjobs ? ("-j$mjobs") : ();
+    my $rc = sh($w, "$tmp/$sn.log", @$cmd, @j);
+    if ($sn eq 'caravan' && $rc == 2 && slurp("$tmp/$sn.log") =~ /^caravan make: this Makefile needs a full make.*?: (.*)/m) {
+      $res{refused} = $1;
+      # as Caravan would: the system make
+      my $part = slurp("$tmp/$sn.log"); unlink "$tmp/$sn.log";
+      $rc = sh($w, "$tmp/$sn.log", $make, @j);
+    }
+    $res{$sn}{rc} = $rc;
+    if ($install && !$rc) {
+      my $irc = sh($w, "$tmp/$sn-install.log", @$cmd, 'install', "DESTDIR=$tmp/dest");
+      $irc = sh($w, "$tmp/$sn-install.log", $make, 'install', "DESTDIR=$tmp/dest") if $sn eq 'caravan' && $irc == 2 && slurp("$tmp/$sn-install.log") =~ /needs a full make/;
+      $res{$sn}{irc} = $irc; $res{$sn}{dest} = tree("$tmp/dest", 0);
+      system('rm', '-rf', "$tmp/dest");
+    }
+    $res{$sn}{tree} = tree($w, $before);
+    # what each make still finds to do, in this tree
+    my $q = "$tmp/$sn-n.log"; sh($w, $q, $make, '-n', 'all', 'test', 'install');
+    $res{$sn}{n} = norm(slurp($q), $w);
+    { my $q2 = "$tmp/$sn-cn.log"; local $ENV{CARAVAN_MAKE_NO_FALLBACK} = 1; sh($w, $q2, $caravan, 'make', '-n', 'all', 'test', 'install'); $res{$sn}{cn} = norm(slurp($q2), $w) }
+    $res{$sn}{out} = norm(slurp("$tmp/$sn.log"), $w);
+    rename $w, "$tmp/tree-$sn";
+  }
+  my ($m, $c) = @res{qw(make caravan)};
+  push @diff, "exit status: make $m->{rc}, caravan make $c->{rc}" if $m->{rc} != $c->{rc};
+  my @td = tree_diff($m->{tree}, $c->{tree}, 'make', 'caravan make');
+  my $n_differs = $m->{n} ne $c->{n};
+  my %unstable;
+  if (@td || $n_differs) {
+    # a build that isn't the same twice (an archive of objects has their times, a
+    # config.log the date): what two builds by make differ in isn't a difference
+    ($^O eq 'darwin' && system('cp', '-cRp', "$tmp/pristine", $w) == 0) or system('cp', '-Rp', "$tmp/pristine", $w);
+    sh($w, "$tmp/make2.log", $make, $mjobs ? ("-j$mjobs") : ());
+    %unstable = map { /: (.*)/ ? ($1 => 1) : () } tree_diff($m->{tree}, tree($w, $before), 'make', 'make again');
+    if ($n_differs) {
+      # what's out of date after a build may go by which second each file was written in
+      sh($w, "$tmp/make2-n.log", $make, '-n', 'all', 'test', 'install');
+      if (norm(slurp("$tmp/make2-n.log"), $w) ne $m->{n}) { $n_differs = 0; push @note, "make -n afterwards differs between two builds by make too" }
+    }
+    system('rm', '-rf', $w);
+    my $n = @td; @td = grep { /: (.*)/ && !$unstable{$1} } @td;
+    push @note, ($n - @td) . " files differ between two builds by make too" if $n > @td;
+  }
+  # with -j, a build that fails stops its other jobs wherever they are
+  if (@td && $mjobs && $m->{rc} && $c->{rc}) { push @note, scalar(@td) . " files differ after a failed parallel build"; @td = () }
+  push @diff, @td;
+  push @diff, "make -n afterwards differs between the two trees" if $n_differs;
+  for my $side ($m, $c) {
+    push @diff, "caravan make -n differs from make -n in the tree " . ($side == $m ? 'make' : 'caravan make') . " built" if !$res{refused} && $side->{cn} ne $side->{n} && $side->{cn} !~ /needs a full make/;
+  }
+  if ($install && defined $m->{irc}) {
+    push @diff, "install exit status: make $m->{irc}, caravan make " . ($c->{irc} // 'none') if $m->{irc} != ($c->{irc} // -1);
+    # the installed copy of a file that two builds by make differ in differs too
+    my %loose = map { basename($_) => 1 } keys %unstable;
+    push @diff, map { "install: $_" } grep { !/differs \(contents\): (.*)/ || !$loose{basename($1)} } tree_diff($m->{dest}, $c->{dest} // {}, 'make', 'caravan make');
+  }
+  push @note, "output differs" if $verbose && $m->{out} ne $c->{out} && !$res{refused};
+  if ($keep && (@diff || @note)) { system('rm', '-rf', "$keep/$name"); system('mkdir', '-p', "$keep/$name"); system("cp -Rp '$tmp'/*.log '$tmp'/tree-* '$keep/$name/' 2>/dev/null") }
+  my $state = $res{refused} ? "refused: $res{refused}" : @diff ? 'diff' : $m->{rc} ? 'same-failure: both fail' : 'same';
+  $state = "diff (refused: $res{refused})" if $res{refused} && @diff;
+  join "\n", $state, (map { "  $_" } @diff[0 .. ($#diff > 14 ? 14 : $#diff)]), (@diff > 15 ? "  ... " . (@diff - 15) . " more" : ()), map { "  note: $_" } @note;
+}
+
+# a pool of workers, one dist each
+my (%count, %skip); my $running = 0; my %kid;
+my $reap = sub {
+  my $pid = wait; return if $pid < 0; my ($dist, $file) = @{ delete $kid{$pid} }; $running--;
+  my $r = slurp($file); unlink $file; $r = "skip: the worker died" if $r eq '';
+  my ($state) = $r =~ /^([^\n:(]+)/; $state =~ s/\s+$//;
+  $count{$state}++;
+  $skip{$1}++ if $r =~ /^skip: (.*)/;
+  print basename($dist), ": $r\n" if $verbose || $r =~ /^diff|^skip: Makefile.PL failed/ || $state eq 'refused';
+};
+my $out = tempdir(CLEANUP => 1); my $n = 0;
+for my $dist (@dists) {
+  $reap->() while $running >= $jobs;
+  my $file = "$out/" . $n++; my $pid = fork // die "fork: $!";
+  if (!$pid) { my $r = eval { one($dist) } // "skip: $@"; open my $f, '>', $file; print $f $r; close $f; File::Temp::cleanup(); POSIX::_exit(0) }
+  $kid{$pid} = [$dist, $file]; $running++;
+}
+$reap->() while $running;
+print "skipped ($_): $skip{$_}\n" for sort keys %skip;
+print join(' ', map { (my $k = $_) =~ s/ /-/g; "$k=$count{$_}" } sort keys %count), "\n";
+exit(($count{diff} // 0) ? 1 : 0);

@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Compare the newest ExtUtils::MakeMaker and ExtUtils::Install that caravan make is
+checked with (the constants in src/make/mod.rs) with the latest releases on CPAN.
+
+Exits 1 when CPAN has a newer release of either: caravan make leaves that version to the
+system make (or to perl, for pm_to_blib) until the constant is raised. To raise it, install
+the new release into a scratch lib, run tests/make-diff/run with --lib on it, and when
+nothing differs change the constant.
+
+Under GitHub Actions the lines are annotations.
+"""
+import json, os, pathlib, re, sys, urllib.request
+
+MODULES = [
+    # constant, distribution, module
+    ("MAKEMAKER_CHECKED", "ExtUtils-MakeMaker", "ExtUtils::MakeMaker"),
+    ("INSTALL_CHECKED", "ExtUtils-Install", "ExtUtils::Install"),
+]
+SOURCE = pathlib.Path(__file__).resolve().parents[2] / "src" / "make" / "mod.rs"
+
+
+def number(version):
+    """A CPAN decimal version as a tuple that orders as perl orders it: 7.1002 > 7.78 is
+    false, 7.80 > 7.78 is true."""
+    if not re.fullmatch(r"\d+(\.\d+)?", version):
+        sys.exit(f"{version!r} isn't a plain decimal version")
+    whole, _, fraction = version.partition(".")
+    return (int(whole), fraction.ljust(12, "0"))
+
+
+def checked(constant):
+    text = SOURCE.read_text()
+    m = re.search(rf'const {constant}: \(&str, &str\) = \("([^"]+)", "([^"]+)"\);', text)
+    if not m:
+        sys.exit(f"no {constant} in {SOURCE}")
+    return m.group(2)
+
+
+def latest(dist):
+    # the latest release that isn't a development release
+    req = urllib.request.Request(f"https://fastapi.metacpan.org/v1/release/{dist}", headers={"User-Agent": "caravan-ci"})
+    with urllib.request.urlopen(req, timeout=60) as res:
+        return json.load(res)["version"]
+
+
+def main():
+    actions = os.environ.get("GITHUB_ACTIONS") == "true"
+    behind = False
+    for constant, dist, module in MODULES:
+        ours, theirs = checked(constant), latest(dist)
+        if number(theirs) > number(ours):
+            behind = True
+            line = f"{module} {theirs} is on CPAN, and caravan make is checked up to {ours} ({constant} in src/make/mod.rs)"
+            print(f"::error title={module} {theirs}::{line}" if actions else f"newer: {line}")
+        else:
+            print(f"ok: {module} {theirs} is the latest on CPAN, and caravan make is checked up to {ours}")
+    if behind:
+        print("Compare the new release with tests/make-diff/run, then raise the constant.")
+    return 1 if behind else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

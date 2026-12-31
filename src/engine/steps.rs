@@ -318,7 +318,8 @@ impl Engine {
     /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
     /// retried serially.
     pub(super) fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta) -> bool {
-        let macros = self.makemaker_macros(job, dir);
+        // a make run in this process does what the shortcuts do, and more
+        let macros = if self.caravan_make_on() { vec![] } else { self.makemaker_macros(job, dir) };
         if self.opts.jobs > 1 && !self.opts.settings.disabled("make-j") {
             let quiet = self.quiet_cc_for(dir);
             // the step holds its own slot; the free ones go on top
@@ -388,6 +389,64 @@ impl Engine {
         macros
     }
 
+    /// Whether `make` runs in this process (`caravan-make`, which is asked for with `enable`). MakeMaker's Windows Makefile is
+    /// for another make and another shell.
+    pub(super) fn caravan_make_on(&self) -> bool {
+        cfg!(unix) && self.opts.settings.enabled("caravan-make")
+    }
+
+    /// Run a `make ...` step with the make that's part of Caravan (`crate::make`), in this
+    /// process: the same targets and recipes, without starting make, and without starting a
+    /// process for the recipe lines it does itself. None when the step isn't a plain make
+    /// (extra arguments from distroprefs go through a shell) or when that make refuses the
+    /// Makefile: the system make then runs it, and finds done whatever was done here. If
+    /// there's no system make, the step fails and says what the Makefile needs.
+    pub(super) fn make_in_process(&self, job: &mut Job, spec: &Spec, timeout: Option<Duration>) -> Option<Outcome> {
+        let Argv::List(argv) = &spec.argv else { return None };
+        if !self.caravan_make_on() || argv.first() != Some(&self.make) {
+            return None;
+        }
+        let args: Vec<String> = argv[1..].to_vec();
+        let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().filter(|(k, _)| !spec.env_remove.iter().any(|r| k == r.as_str())).collect();
+        for (k, v) in &spec.env {
+            env.retain(|(name, _)| name != k.as_str());
+            env.push((k.into(), v.into()));
+        }
+        // the make a Makefile's own `$(MAKE)` falls back to, when it isn't one for this make
+        env.push(("CARAVAN_SYSTEM_MAKE".into(), (&self.make).into()));
+        let mut named = spec.clone();
+        named.argv = Argv::List(["caravan".to_string(), "make".to_string()].into_iter().chain(args.iter().cloned()).collect());
+        let refused: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let outcome = runner::run_session(&self.log, &named, timeout, &|session| {
+            let host = std::sync::Arc::new(MakeHost { session: session.clone(), perl: self.perl.path.clone(), config: self.make_perl_config.get_or_init(|| {
+                let mut config = self.perl.config.clone();
+                config.insert("inc".into(), self.perl.inc.join("\n"));
+                std::sync::Arc::new(config)
+            }).clone(), others: Default::default() });
+            let req = crate::make::Request { cwd: spec.cwd.clone(), args: args.clone(), env: env.clone(), host, slots: None };
+            Ok(match crate::make::run(req) {
+                crate::make::Outcome::Done(status) => status == 0,
+                crate::make::Outcome::Refused { why, .. } => {
+                    *refused.lock().unwrap() = Some(why);
+                    false
+                }
+            })
+        });
+        let Some(why) = refused.into_inner().unwrap() else { return Some(outcome) };
+        // the step's time ran out while the jobs still running ended: that's how it ended
+        if matches!(outcome, Outcome::TimedOut) {
+            return Some(outcome);
+        }
+        let _ = crate::runner::take_last_failure();
+        if crate::perl::which(&self.make).is_some() {
+            self.log.log(&format!("-> caravan make leaves this Makefile to {}: {why}\n", self.make));
+            return None;
+        }
+        let dist = spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        job.fail(&format!("{dist}'s Makefile needs a full make, and there's no {} on PATH: {why}", self.make), true);
+        Some(Outcome::Failed)
+    }
+
     /// `make [-jN]` and its macros
     pub(super) fn make_cmd(&self, macros: &[String], j: Option<usize>) -> Vec<String> {
         let mut cmd = vec![self.make.clone()];
@@ -450,7 +509,7 @@ impl Engine {
         }
         let spec = self.spec(job, dir, cmd, env, args.as_ref());
         let t = if self.opts.settings.timeouts().build > 0 && !self.opts.verbose { Some(Duration::from_secs(self.opts.settings.timeouts().build)) } else { None };
-        match runner::run(&self.log, &spec, t) {
+        match self.make_in_process(job, &spec, t).unwrap_or_else(|| runner::run(&self.log, &spec, t)) {
             Outcome::Ok => true,
             Outcome::TimedOut => {
                 self.timed_out(job, self.opts.settings.timeouts().build);
@@ -503,7 +562,9 @@ impl Engine {
             env.extend(a.env_for("test"));
         }
         let spec = self.spec(job, dir, cmd, env, args.as_ref());
-        match self.run_step(&spec, self.opts.settings.timeouts().test) {
+        let timeout = self.opts.settings.timeouts().test;
+        let t = if timeout > 0 && !self.opts.verbose && !spec.interactive { Some(Duration::from_secs(timeout)) } else { None };
+        match self.make_in_process(job, &spec, t).unwrap_or_else(|| self.run_step(&spec, timeout)) {
             Outcome::Ok => true,
             other => {
                 if matches!(other, Outcome::TimedOut) {
@@ -535,7 +596,7 @@ impl Engine {
         let mut spec = self.spec(job, dir, cmd, env, args.as_ref());
         spec.env.retain(|(k, _)| !env_remove.contains(&k.as_str()));
         spec.env_remove.extend(env_remove.iter().map(|k| k.to_string()));
-        matches!(runner::run(&self.log, &spec, None), Outcome::Ok)
+        matches!(self.make_in_process(job, &spec, None).unwrap_or_else(|| runner::run(&self.log, &spec, None)), Outcome::Ok)
     }
 
     /// `caravan lib install --use-install-command`: the dist's own `make install` / `./Build
@@ -591,6 +652,44 @@ impl Engine {
         };
         let ok = self.run_install(&mut job, artifact, &meta, cmd, env, remove);
         if ok { Ok(true) } else { Err(format!("{} install failed. See {} for details.", if mb { "./Build" } else { "make" }, self.log.current_path().display())) }
+    }
+}
+
+/// What a make run in this process gets from its step: the step's output and timeout
+/// (`runner::Session`), and the target perl's `%Config`
+#[cfg_attr(not(unix), allow(dead_code))]
+struct MakeHost {
+    session: std::sync::Arc<runner::Session>,
+    perl: PathBuf,
+    config: std::sync::Arc<HashMap<String, String>>,
+    /// another perl a Makefile names, asked once
+    others: std::sync::Mutex<HashMap<PathBuf, Option<crate::make::PerlConfig>>>,
+}
+
+impl crate::make::Host for MakeHost {
+    fn write(&self, err: bool, bytes: &[u8]) {
+        self.session.write(err, bytes);
+    }
+
+    fn wait(&self, cmd: &mut std::process::Command) -> std::io::Result<i32> {
+        self.session.wait(cmd).map(crate::make::exit_code)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.session.stopped()
+    }
+
+    fn prefix(&self) -> Option<&'static [&'static str]> {
+        self.session.utility_prefix()
+    }
+
+    fn perl_config(&self, perl: &Path) -> Option<crate::make::PerlConfig> {
+        // MakeMaker writes `$^X`, which may be the same perl by another name (perl5.42.3)
+        let same = perl == self.perl || crate::platform::file_id(perl).is_some_and(|id| Some(id) == crate::platform::file_id(&self.perl));
+        if same {
+            return Some(self.config.clone());
+        }
+        self.others.lock().unwrap().entry(perl.to_path_buf()).or_insert_with(|| crate::make::read_perl_config(perl).map(std::sync::Arc::new)).clone()
     }
 }
 

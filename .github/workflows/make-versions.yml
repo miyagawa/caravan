@@ -1,0 +1,30 @@
+name: caravan make versions
+
+# caravan make runs a Makefile only when the ExtUtils::MakeMaker that wrote it is one it
+# was compared with the system make on, and does pm_to_blib itself only for such an
+# ExtUtils::Install (the constants in src/make/mod.rs). This fails when CPAN has a newer
+# release of either: until the constant is raised, that version gets the system make.
+# tests/make-diff/check-versions says what to do then.
+on:
+  schedule:
+    # every day at 06:17 UTC
+    - cron: "17 6 * * *"
+  push:
+    branches: [master]
+    paths: [src/make/mod.rs, tests/make-diff/check-versions, .github/workflows/make-versions.yml]
+  # not for src/make/mod.rs: a pull request that changes the make shouldn't fail for a
+  # release on CPAN
+  pull_request:
+    paths: [tests/make-diff/check-versions, .github/workflows/make-versions.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: the latest MakeMaker and ExtUtils::Install on CPAN are checked
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/make-diff/check-versions

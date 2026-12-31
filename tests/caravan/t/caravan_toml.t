@@ -1,5 +1,5 @@
 # caravan: caravan.toml (PER-144), a project's committed defaults for the main CLI's settings:
-# [install] cooldown, cooldown-exempt, features, distroprefs, disable,
+# [install] cooldown, cooldown-exempt, features, distroprefs, disable, enable,
 # show-logs; [perl] download; [exec] keep-perl5lib. Any other key is an error naming the
 # file and line; integrity, turning the audit off, force and hooks are refused
 # ([[audit.ignore]] acknowledges one advisory: t/audit_ignore.t). The command line, then the
@@ -103,7 +103,7 @@ subtest 'unknown and refused keys' => sub {
         like $app->stderr, $re, $name;
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$name: nothing installed";
     };
-    $fails->("[install]\npure-perl = false\njobs = 4\n", qr{^error: \S+/caravan\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps, verify-pause-signatures$}m, "an unknown key");
+    $fails->("[install]\npure-perl = false\njobs = 4\n", qr{^error: \S+/caravan\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, distroprefs, disable, enable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps, verify-pause-signatures$}m, "an unknown key");
     $fails->("[install]\nno-integrity = true\n", qr{\S+/caravan\.toml:2: caravan\.toml can't turn off integrity checks}, "no-integrity");
     $fails->("[install]\npure-perl = false\nforce = true\n", qr{\S+/caravan\.toml:3: caravan\.toml can't make failed tests install$}m, "force");
     $fails->("[audit]\ndisable = true\n", qr{\S+/caravan\.toml:2: caravan\.toml can't turn off the audit}, "audit suppression");

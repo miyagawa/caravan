@@ -30,6 +30,7 @@ mod lib_info;
 mod lib_install;
 mod libs;
 mod log;
+mod make;
 mod meta;
 mod module_name;
 mod netrc;
@@ -1310,6 +1311,16 @@ pub(crate) fn print_error(msg: impl std::fmt::Display) {
 
 fn main() -> ExitCode {
     platform::init();
+    // not a command of caravan's: the way the tests run a Makefile with the make that
+    // Caravan's build steps use, by make's own command line
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "make") {
+        if std::env::var_os("CARAVAN_MAKE_TESTING").is_none() {
+            print_error("caravan make is for testing the make that Caravan's build steps use, and runs only with CARAVAN_MAKE_TESTING=1");
+            return ExitCode::from(2);
+        }
+        return ExitCode::from(make::main(args.map(|a| a.to_string_lossy().into_owned()).collect()) as u8);
+    }
     absolute_home_vars();
     trace::start();
     let code = platform::with_main_stack(real_main);

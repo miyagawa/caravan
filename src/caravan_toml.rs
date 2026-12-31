@@ -77,6 +77,7 @@ pub struct Config {
     /// absolute: relative to caravan.toml's directory
     pub distroprefs: Option<Setting<Vec<PathBuf>>>,
     pub disable: Option<Setting<Vec<String>>>,
+    pub enable: Option<Setting<Vec<String>>>,
     pub show_logs: Option<Setting<bool>>,
     /// seconds a configure, build or test step may go without output (0: no limit)
     pub configure_timeout: Option<Setting<u64>>,
@@ -165,6 +166,7 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("features", "CARAVAN_FEATURES"),
             ("distroprefs", "CARAVAN_DISTROPREFS"),
             ("disable", "CARAVAN_DISABLE"),
+            ("enable", "CARAVAN_ENABLE"),
             ("show-logs", "CARAVAN_SHOW_LOGS"),
             ("configure-timeout", "CARAVAN_CONFIGURE_TIMEOUT"),
             ("build-timeout", "CARAVAN_BUILD_TIMEOUT"),
@@ -493,7 +495,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                     DeValue::String(s) => c.cooldown = Some(Setting { value: s.to_string(), line: line(v) }),
                     _ => errors.push(bad("a duration such as \"3d\" or \"12h\"")),
                 },
-                ("install", "cooldown-exempt" | "features" | "disable") => match strings(val) {
+                ("install", "cooldown-exempt" | "features" | "disable" | "enable") => match strings(val) {
                     // one exact name per entry: "A,B" or " Foo " would exempt nothing
                     Some(_) if key == "cooldown-exempt" && let Some(bad) = bad_exempt(val) => {
                         let (eline, entry) = bad;
@@ -510,6 +512,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                         match key {
                             "features" => c.features = s,
                             "disable" => c.disable = s,
+                            "enable" => c.enable = s,
                             _ => c.cooldown_exempt = s,
                         }
                     }
@@ -674,7 +677,7 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 16);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 17);
         assert_eq!(p("[install]\nverify-pause-signatures = true\n").unwrap().verify_pause_signatures, Some(Setting { value: true, line: 2 }));
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
@@ -709,7 +712,7 @@ mod tests {
     #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\npure-perl = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/caravan.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps, verify-pause-signatures");
+        assert_eq!(e, "/p/caravan.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, distroprefs, disable, enable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps, verify-pause-signatures");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");

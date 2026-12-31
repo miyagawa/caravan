@@ -32,6 +32,8 @@ const CONFIG_KEYS: &[&str] = &[
     // the extensions perl knows and those it was built with: the core list leaves out the
     // difference (CORELIST), and its cache goes by them
     "known_extensions", "extensions",
+    // what `caravan make` needs to do MakeMaker's fixin and Mkbootstrap itself
+    "sharpbang", "eunicefix", "dlsrc",
 ];
 
 /// The oldest target perl any command runs with. Before 5.12 @INC put core ahead of site, so
