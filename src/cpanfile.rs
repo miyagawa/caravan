@@ -444,11 +444,10 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     local $scoped = 1;
     local $in_osname = 1;
     return $code->() if $here;
-    # another platform's block: run into a throwaway feature, with options of its own, so its
-    # mistakes are found on every platform (as Module::CPANfile, which reads every block, finds
-    # them) and nothing is recorded
-    local $r{options} = {};
-    local $r{option_at} = {};
+    # another platform's block: run into a throwaway feature, so its mistakes are found on
+    # every platform (as Module::CPANfile, which reads every block, finds them) and its
+    # requirements aren't recorded. Its options are: a module has one source on every
+    # platform, so a source given there applies here too, and a different one is an error.
     local $feature = { prereqs => {} };
     $code->();
     return;
@@ -901,6 +900,12 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         let cf = eval("requires 'Foo', path => 'vendor/Foo';\non release => sub { requires 'Foo', path => '../Foo'; requires 'Bar', dist => 'B/Bar-1.tar.gz' };\n").unwrap();
         assert_eq!(cf.options["Foo"].path.as_deref(), Some("vendor/Foo"));
         assert!(cf.options_for("Bar").is_none());
+        // and every platform's: a source in another platform's osname block applies here,
+        // and a different one is an error
+        let cf = eval("osname 'NoSuchOS' => sub { requires 'Foo', git => 'https://g/Foo.git' };\nrequires 'Foo', '1.2';\n").unwrap();
+        assert_eq!(cf.options["Foo"].git.as_deref(), Some("https://g/Foo.git"));
+        let e = eval("osname 'NoSuchOS' => sub { requires 'Foo', git => 'https://g/Foo.git' };\nrequires 'Foo', path => 'vendor/Foo';\n").unwrap_err().to_string();
+        assert!(e.contains("Foo: path => 'vendor/Foo' here, and git => 'https://g/Foo.git' at "), "{e}");
         // a URL's password isn't in the error
         let e = eval("requires 'Foo', git => 'https://alice:secret@git.example.com/Foo.git';\ntest_requires 'Foo', path => '../Foo';\n").unwrap_err().to_string();
         assert!(e.contains("git => 'https://***@git.example.com/Foo.git'") && !e.contains("secret"), "{e}");
