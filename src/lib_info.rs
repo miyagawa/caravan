@@ -1,10 +1,5 @@
-//! `caravan lib info TARGET`: the release `caravan lib install TARGET` would pick, and what the
-//! perl's site library or the local::lib has of it.
-//!
-//! The release comes from the indexes as `lib install` asks them. Its abstract, license and
-//! requirements come from a build of it in the artifact repository, when there is one: no
-//! archive is downloaded. Public CPAN's releases get their date from MetaCPAN; `--offline`
-//! reads the cached index and asks nothing.
+//! `caravan lib info TARGET`: the release `caravan lib install TARGET` would pick, and what's installed.
+//! No archive is downloaded: the metadata comes from a build in the artifact repository, if any.
 
 use crate::index::Found;
 use crate::info::{Core, Dist, Have, Info, Installed, Kind, Latest, Source};
@@ -25,14 +20,12 @@ pub(crate) struct Args {
     pub json: bool,
 }
 
-/// The module and the version asked for; Err: what `caravan lib info` takes instead
 fn target(arg: &str) -> Result<(String, Option<String>), String> {
     use crate::target::Target;
     const TAKES: &str = "caravan lib info takes a module and a version; caravan lib look SOURCE unpacks a source";
     match crate::target::parse_lib(arg) {
         Ok(Target::Module { name, version }) => Ok((name, version)),
         Ok(_) => Err(format!("{arg} is a source. {TAKES}")),
-        // Foo@>=2: a range goes without the @
         Err(e) if e.contains("isn't a version or a source") => match arg.split_once('@') {
             Some((m, rest)) if rest.starts_with(['>', '<', '=', '!']) => Err(format!("{arg}: a range goes right after the module: '{m}{rest}'")),
             _ => Err(format!("{arg}: what follows @ isn't a version. {TAKES}")),
@@ -41,9 +34,8 @@ fn target(arg: &str) -> Result<(String, Option<String>), String> {
     }
 }
 
-/// Inside a project whose caravan.toml or cpanfile sets indexes: say they don't apply here, so
-/// a private module's name isn't sent to public CPAN unnoticed. The cpanfile is read as
-/// text for its `mirror` lines, never run: `caravan lib` runs no code of the project's.
+/// So a private module's name isn't sent to public CPAN unnoticed. The cpanfile is read as text,
+/// never run: `caravan lib` runs no code of the project's.
 fn project_indexes_note(module: &str) {
     let Some(root) = crate::locate::find_project() else { return };
     let toml = crate::caravan_toml::load(&root).ok().flatten();
@@ -93,8 +85,7 @@ fn look_up(a: &Args, module: String, version: Option<String>) -> Result<Info, St
         lookup.check_copies()?;
     }
     let owner = lookup.picker.latest_checked(&lookup.module)?;
-    // public CPAN's: MetaCPAN dates it and knows its developer releases. Not a module an
-    // index other than public CPAN owns or is pinned to: its name stays there
+    // not a module an index other than public CPAN owns or is pinned to: its name stays there
     let private = owner.as_ref().is_some_and(|o| o.pinned || !o.public) || lookup.set.as_ref().is_some_and(|s| s.pin(&lookup.module).is_some());
     lookup.public = !private && !replaces_cpan && crate::sources::allowed(crate::sources::Service::ReleaseData);
 
@@ -117,7 +108,6 @@ fn look_up(a: &Args, module: String, version: Option<String>) -> Result<Info, St
     let there = Destination::new(&a.dest, &perl, &layout)?;
     let at = there.describe(&lookup.module, &mut info);
 
-    // the release's metadata, from a build of it for this perl
     let builds = crate::dirs::caravan_home().join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname));
     let repo = crate::store::Repository::load(&builds, &opts.settings);
     let build = repo.by_distname(&di.distvname).find(|b| crate::resolve::same_pause_path(b.pathname(), &found.distfile) && b.build_key().is_none());
@@ -145,7 +135,6 @@ fn fits(f: &Found, v: &str) -> bool {
     crate::requirements::Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")))
 }
 
-/// The module looked up, and where
 struct Lookup<'a> {
     args: &'a Args,
     module: String,
@@ -154,7 +143,6 @@ struct Lookup<'a> {
     settings: crate::settings::Settings,
     picker: Picker,
     http: crate::http::Http,
-    /// whether MetaCPAN may be asked about the module
     public: bool,
 }
 
@@ -175,7 +163,6 @@ impl Lookup<'_> {
         }
     }
 
-    /// The indexes a lookup asked, for "isn't on ..." messages
     fn index_names(&self) -> String {
         let urls: Vec<String> = match &self.set {
             Some(s) => s.urls(),
@@ -190,9 +177,8 @@ impl Lookup<'_> {
         names.join(", ")
     }
 
-    /// Another caravan lib command with this one's perl, destination, indexes and cooldown, so
-    /// it picks the same release and asks the same servers; None when an index URL carries
-    /// credentials, which aren't printed
+    /// With this one's options, so it picks the same release and asks the same servers. None when an
+    /// index URL carries credentials, which aren't printed.
     fn command(&self, sub: &str, more: &[&str]) -> Option<String> {
         let mut words: Vec<String> = vec!["caravan".into(), "lib".into(), sub.into()];
         match &self.args.dest {
@@ -204,7 +190,6 @@ impl Lookup<'_> {
             words.extend(["--perl".to_string(), p.clone()]);
         }
         if let Some(s) = &self.set {
-            // a default index that was set, whether or not it's a mirror of public CPAN
             let default = Some(s.default_url().to_string()).filter(|u| u.trim_end_matches('/') != crate::indexes::CPAN.trim_end_matches('/'));
             let listed: Vec<String> = s.searched().map(|i| i.url.clone()).filter(|u| Some(u) != default.as_ref()).collect();
             if listed.iter().chain(default.iter()).any(|u| crate::log::redact_uri(u) != *u) {
@@ -221,7 +206,6 @@ impl Lookup<'_> {
         Some(words.iter().map(|w| crate::runner::shell_quote(w)).collect::<Vec<_>>().join(" "))
     }
 
-    /// --offline: every index has a cached copy, as one without can't say what it lists
     fn check_copies(&self) -> Result<(), String> {
         let urls: Vec<String> = match &self.set {
             Some(s) => s.urls(),
@@ -236,8 +220,6 @@ impl Lookup<'_> {
         Ok(())
     }
 
-    /// --dev: MetaCPAN's newest release in the range, developer releases included, when
-    /// it's newer than `than` and the cooldown lets it through
     fn dev_release(&self, than: Option<&Found>) -> Option<Found> {
         if !(self.args.dev && self.public && !self.args.offline) {
             return None;
@@ -247,13 +229,11 @@ impl Lookup<'_> {
         if than.is_some_and(|t| parsed(d.version.as_deref()) <= parsed(t.version.as_deref())) {
             return None;
         }
-        // the cooldown holds a developer release back as it does any other
         let exact = self.version.as_deref().is_some_and(|r| r.trim_start().starts_with("=="));
         let cooled = !exact && self.cooldown().applies(&self.module, Some(&crate::cooldown::dist_name(&d.distfile))) && !self.release_date(&d.distfile).is_some_and(|t| !self.cooldown().too_new(t));
         (!cooled).then_some(d)
     }
 
-    /// The release an install would pick
     fn pick(&self, owner: Option<&crate::resolve::picker::Owned>) -> Result<Found, String> {
         let asked = self.version.as_deref().map(|v| format!(" {}", crate::resolve::show_req(v))).unwrap_or_default();
         let module = &self.module;
@@ -268,7 +248,6 @@ impl Lookup<'_> {
         } else {
             let mut said = vec![];
             let picked = self.picker.newest(&self.module, self.version.as_deref(), &mut |m| said.push(m.to_string()));
-            // no stable release fits: a developer release may
             let picked = match picked {
                 Err(Unfit::NotFound | Unfit::Cooldown) => self.dev_release(None).ok_or(picked.unwrap_err()),
                 p => p,
@@ -283,11 +262,9 @@ impl Lookup<'_> {
         Ok(self.dev_release(Some(&found)).unwrap_or(found))
     }
 
-    /// The index's latest, and what held it back from being `found`
     fn latest(&self, o: &crate::resolve::picker::Owned, found: &Found) -> Latest {
         let latest = crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&o.found.distfile));
-        // the index's latest is newer than the pick and fits what was asked: the cooldown
-        // is what passed it over
+        // newer than the pick and fits what was asked: the cooldown is what passed it over
         let passed = !self.args.offline && self.public && parsed(o.found.version.as_deref()) > parsed(found.version.as_deref()) && self.version.as_deref().is_none_or(|r| fits(&o.found, r));
         let held = if passed && self.cooldown().applies(&self.module, Some(&latest.dist)) {
             let cool = self.cooldown().human();
@@ -302,7 +279,6 @@ impl Lookup<'_> {
         Latest { version: latest.version, pathname: o.found.distfile.clone(), held_back_by: held }
     }
 
-    /// What an install would do with `new`, over the copy `at` the destination
     fn what_install_does(&self, at: Option<&crate::perl::Installed>, new: &str) -> String {
         let dev: &[&str] = if self.args.dev { &["--dev"] } else { &[] };
         let cmd = self.command("install", dev).unwrap_or_else(|| "caravan lib install with these options".to_string());
@@ -343,7 +319,6 @@ impl<'a> Destination<'a> {
         self.checker.find(module, &self.inc, &self.core_dirs).ok().flatten()
     }
 
-    /// Put what it has of `module` into `info`; the copy that's used
     fn describe(&self, module: &str, info: &mut Info) -> Option<crate::perl::Installed> {
         let perl_version = &self.perl_version;
         (info.have_where, info.installed_where) = match self.dest {
@@ -366,7 +341,6 @@ impl<'a> Destination<'a> {
             _ => self.inc.iter().find(|d| !d.is_empty() && Path::new(&i.file).starts_with(d.as_str())).cloned().unwrap_or_default(),
         };
         info.installed = Some(Installed { place: if in_dest && !site { "local_lib" } else { "site" }, root, version: i.version.clone(), file: i.file.clone(), record: record.as_ref().map(|(k, _)| *k), dist: record.and_then(|(_, d)| d) });
-        // the perl's own copy, behind the installed one
         if let Some(c) = self.checker.find(module, &self.core_dirs, &self.core_dirs).ok().flatten() {
             info.core = Some(Core { perl: perl_version.clone(), version: c.version, used: false, file: Some(c.file) });
         }

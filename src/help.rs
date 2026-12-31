@@ -1,13 +1,7 @@
-//! The main CLI's help, in one place: `caravan CMD -h` (short), `caravan CMD --help` and
-//! `caravan help CMD` (long), and the man pages (`caravan generate man DIR`) all come from the
-//! clap definitions here and in cli.rs, libs.rs and tool.rs.
-//!
-//! Some commands parse their own arguments (add, remove, update, prune, diff, test-deps, exec, run,
-//! perl): clap can't say what they take (caravan run's script arguments, add's `--test` that
-//! names a section). Their clap commands take the arguments as they are, and the structs
-//! here describe them for the help and the man pages only (`command`).
-//!
-//! The front-end aliases (cpanm, cpm, carton, carmel) have one short page each (`front_end_help`).
+//! The main CLI's help: `-h`, `--help`, `caravan help` and the man pages all come from clap
+//! definitions.
+//! The commands that parse their own arguments have structs here for the help and the man pages
+//! only.
 
 #![allow(dead_code)]
 
@@ -15,14 +9,11 @@ use clap::{Args, CommandFactory, Subcommand};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The commands of the main CLI that clap only passes arguments to, described here
 const OWN_PARSERS: &[&str] = &["add", "remove", "update", "prune", "diff", "test-deps", "exec", "run", "perl"];
 
-/// The front ends: no man pages, a short help page each
 pub(crate) const FRONT_ENDS: &[&str] = &["cpanm", "cpm", "carmel", "carton"];
 
-// `-i` / `--index` and `--default-index` (taken out of the arguments before clap parses
-// them: `take_indexes`)
+// Taken out of the arguments before clap parses them (`take_indexes`)
 #[derive(Args, Default)]
 pub(crate) struct IndexOpts {
     /// Ask this package index before the default (repeatable)
@@ -47,7 +38,6 @@ impl IndexOpts {
 }
 
 impl CooldownOpts {
-    /// The option, when clap parsed one (the pre-parser missed it)
     fn given(&self) -> Option<&'static str> {
         if self.cooldown.is_some() {
             Some("--cooldown")
@@ -59,7 +49,7 @@ impl CooldownOpts {
     }
 }
 
-// `--cooldown` and `--cooldown-exempt` (taken out before clap parses: `take_cooldown`)
+// Taken out before clap parses (`take_cooldown`)
 #[derive(Args, Default)]
 struct CooldownOpts {
     /// Skip releases younger than TIME, such as 12h or 3d (up to 7d)
@@ -70,12 +60,10 @@ struct CooldownOpts {
     cooldown_exempt: Option<String>,
 }
 
-/// A pair of options, `--x` and `--no-x`: which was given
 pub(crate) fn switch(on: bool, off: bool) -> Option<bool> {
     if on { Some(true) } else { off.then_some(false) }
 }
 
-// what the commands that pick versions take
 #[derive(Args, Default)]
 pub(crate) struct LookupOpts {
     #[command(flatten)]
@@ -85,13 +73,11 @@ pub(crate) struct LookupOpts {
 }
 
 impl LookupOpts {
-    /// The option, when clap parsed one (the pre-parsers missed it)
     pub(crate) fn given(&self) -> Option<&'static str> {
         self.index.given().or_else(|| self.cooldown.given())
     }
 }
 
-// how much an install that clap parses prints
 #[derive(Args, Default)]
 pub(crate) struct InstallOutputOpts {
     /// Print the end of the build log on failure
@@ -109,7 +95,6 @@ pub(crate) struct InstallOutputOpts {
 }
 
 impl InstallOutputOpts {
-    /// --show-logs or --no-show-logs
     pub(crate) fn show_logs(&self) -> Option<bool> {
         switch(self.show_logs, self.no_show_logs)
     }
@@ -118,13 +103,11 @@ impl InstallOutputOpts {
         crate::event::Verbosity::from_flags(self.quiet, self.verbose)
     }
 
-    /// -v was given, with -q or without
     pub(crate) fn verbose(&self) -> bool {
         self.verbose >= 1
     }
 }
 
-// `-q` and `-v` (`-vv`), for the commands that parse their own arguments
 #[derive(Args, Default)]
 pub(crate) struct OutputOpts {
     /// Show each distribution's steps; -vv also the build output
@@ -135,7 +118,6 @@ pub(crate) struct OutputOpts {
     quiet: bool,
 }
 
-// `--pure-perl` and `--no-pure-perl`
 #[derive(Args, Default)]
 struct PurePerlOpts {
     /// Build without compiled XS where a distribution can (kept until a plain caravan install)
@@ -153,7 +135,6 @@ struct CpanfileOpt {
     cpanfile: Option<String>,
 }
 
-// what the commands that install the project after a change take
 #[derive(Args, Default)]
 struct InstallOpts {
     #[command(flatten)]
@@ -363,8 +344,6 @@ enum PerlHelp {
     },
 }
 
-/// The main CLI's clap command with the help of every command: what `-h`, `--help`,
-/// `caravan help` and the man pages show
 pub(crate) fn command() -> clap::Command {
     let mut cmd = crate::cli::Cli::command();
     // the commands keep their order when mut_subcommand moves one to the end
@@ -374,9 +353,8 @@ pub(crate) fn command() -> clap::Command {
     }
     for name in OWN_PARSERS {
         cmd = cmd.mut_subcommand(*name, |sub| {
-            // the arguments as they're passed on stay, out of sight, as a hidden option: a
-            // trailing positional ahead of the documented ones is an invalid command, which
-            // clap's debug assertions reject
+            // The passed-on arguments stay as a hidden option: a trailing positional ahead of the
+            // documented ones is an invalid command, which clap's debug assertions reject.
             let sub = sub.mut_arg("args", |a| a.hide(true).trailing_var_arg(false).allow_hyphen_values(false).long("caravan-passed-args")).disable_help_flag(false);
             match *name {
                 "add" => AddHelp::augment_args(sub),
@@ -395,7 +373,6 @@ pub(crate) fn command() -> clap::Command {
     crate::cli::fix_usage(cmd)
 }
 
-/// The command at `path` (`["lib", "install"]`; aliases too)
 fn find<'a>(cmd: &'a mut clap::Command, path: &[&str]) -> Option<&'a mut clap::Command> {
     let mut c = cmd;
     for p in path {
@@ -404,31 +381,26 @@ fn find<'a>(cmd: &'a mut clap::Command, path: &[&str]) -> Option<&'a mut clap::C
     Some(c)
 }
 
-/// The command's help: long for `--help` and `caravan help`, short for `-h`
 pub(crate) fn render(path: &[&str], long: bool) -> String {
     let mut cmd = command();
     let Some(c) = find(&mut cmd, path) else { return String::new() };
     if long { c.render_long_help().to_string() } else { c.render_help().to_string() }
 }
 
-/// Print a command's help: short for `-h`, long (`long`) for `--help`
 pub(crate) fn print(path: &[&str], long: bool) -> ExitCode {
     print!("{}", render(path, long));
     ExitCode::SUCCESS
 }
 
-/// Print the help that `args` ask for: long when they say --help, else short
 pub(crate) fn print_for(path: &[&str], args: &[String]) -> ExitCode {
     print(path, args.iter().take_while(|a| *a != "--").any(|a| a == "--help"))
 }
 
-/// The command's usage line, as clap's errors show it: `Usage: caravan add [OPTIONS] <MODULE>...`
 pub(crate) fn usage(path: &[&str]) -> String {
     let mut cmd = command();
     find(&mut cmd, path).map(|c| c.render_usage().to_string()).unwrap_or_default()
 }
 
-/// The command's option names (`--test`, `--dev`, ...), for a mistyped one's tip
 pub(crate) fn options(path: &[&str]) -> Vec<String> {
     let mut cmd = command();
     let Some(c) = find(&mut cmd, path) else { return vec![] };
@@ -440,19 +412,15 @@ pub(crate) fn options(path: &[&str]) -> Vec<String> {
     names
 }
 
-/// A usage error for an option the command at `path` doesn't take
 pub(crate) fn unexpected(arg: &str, path: &[&str]) -> crate::errors::UsageError {
     let known = options(path);
     crate::errors::UsageError::unexpected(arg, &known.iter().map(String::as_str).collect::<Vec<_>>(), &usage(path))
 }
 
-/// A usage error for a command at `path` given none of the arguments it needs (`what`:
-/// as its usage names them, `<MODULE>...`)
 pub(crate) fn missing(what: &str, path: &[&str]) -> crate::errors::UsageError {
     crate::errors::UsageError::missing_required(what, &usage(path))
 }
 
-/// The main CLI's commands that have a man page: (path, man page name)
 pub(crate) fn pages() -> Vec<(Vec<String>, String)> {
     fn walk(cmd: &clap::Command, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, String)>) {
         out.push((path.clone(), page_name(path)));
@@ -467,21 +435,17 @@ pub(crate) fn pages() -> Vec<(Vec<String>, String)> {
     out
 }
 
-/// `caravan-lib-install` for `["lib", "install"]`
 fn page_name(path: &[String]) -> String {
     std::iter::once(crate::NAME.to_string()).chain(path.iter().cloned()).collect::<Vec<_>>().join("-")
 }
 
-/// A command with a man page of its own: not a hidden one, a front end or `help`
 fn has_page(c: &clap::Command) -> bool {
     !c.is_hide_set() && !FRONT_ENDS.contains(&c.get_name()) && c.get_name() != "help"
 }
 
-/// `caravan help [CMD ...]`: the command's man page when it's installed and stdout is a
-/// terminal, as `git help` opens one; else its long help, as `caravan CMD --help` prints it
+/// The man page when it's installed and stdout is a terminal, as `git help` opens one; else the
+/// long help
 pub(crate) fn help_main(words: &[String]) -> ExitCode {
-    // `caravan help env`, `caravan help toml`: the settings pages, caravan-env(7) and
-    // caravan-toml(5)
     if let [w, extra, ..] = words
         && (w == "env" || w == "toml")
     {
@@ -505,7 +469,6 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
     let mut path: Vec<String> = vec![];
     let mut c = &mut cmd;
     for w in words {
-        // `caravan help install bogus`: install has no commands
         if c.get_subcommands().next().is_none() {
             return crate::errors::UsageError::unexpected(w, &[], &format!("Usage: {} help [COMMAND]...", crate::NAME)).print();
         }
@@ -515,7 +478,6 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
             return crate::errors::UsageError::unrecognized_subcommand(w, &names.iter().map(String::as_str).collect::<Vec<_>>(), &usage).print();
         };
         path.push(sub.get_name().to_string());
-        // a front end's help is its own short page
         if FRONT_ENDS.contains(&sub.get_name()) {
             print!("{}", front_end_help(sub.get_name()));
             return ExitCode::SUCCESS;
@@ -523,7 +485,6 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
         c = sub;
     }
     let page = page_name(&path);
-    // a man page of section 1 only, and the help when man can't show it
     if std::io::IsTerminal::is_terminal(&std::io::stdout())
         && man_installed("1", &page)
         && std::process::Command::new("man").args(["1", &page]).status().is_ok_and(|s| s.success())
@@ -534,13 +495,10 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
     print(&refs, true)
 }
 
-/// `man` finds the page in `section`
 fn man_installed(section: &str, page: &str) -> bool {
     std::process::Command::new("man").args(["-w", section, page]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
-/// `caravan generate man DIR`: the man pages, into DIR/man1, DIR/man5 and DIR/man7.
-/// `caravan generate json`: the same reference as JSON on stdout, for the website
 pub(crate) fn generate_main(args: &[String]) -> ExitCode {
     match args {
         [what, dir] if what == "man" => match generate_man(Path::new(dir)) {
@@ -565,8 +523,6 @@ pub(crate) fn generate_main(args: &[String]) -> ExitCode {
     }
 }
 
-/// The man pages' content as JSON, for the website's command reference: every command
-/// with a page, the aliases' help and the settings pages
 pub(crate) fn reference_json() -> serde_json::Value {
     use serde_json::json;
     let text = |s: Option<&clap::builder::StyledStr>| s.map(|s| s.to_string());
@@ -603,7 +559,7 @@ pub(crate) fn reference_json() -> serde_json::Value {
         let mut subs: Vec<&clap::Command> = c.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help").collect();
         subs.sort_by_key(|s| s.get_display_order());
         let subcommands: Vec<serde_json::Value> = subs.iter().map(|s| json!({"name": s.get_name(), "about": text(s.get_about()), "page": has_page(s).then(|| format!("{name}-{}", s.get_name())), "aliases": s.get_visible_aliases().collect::<Vec<_>>()})).collect();
-        // as the man page splits it: an after-help that starts "Examples:" is the examples
+        // as the man page splits it
         let after = c.get_after_long_help().map(|a| a.to_string());
         let examples = after.as_deref().and_then(|a| a.strip_prefix("Examples:\n"));
         let notes = after.as_deref().filter(|a| !a.starts_with("Examples:\n"));
@@ -634,7 +590,6 @@ pub(crate) fn reference_json() -> serde_json::Value {
     json!({"version": env!("CARGO_PKG_VERSION"), "commands": commands, "aliases": aliases, "settings": settings})
 }
 
-/// Write every man page under `dir` (man1/, man5/, man7/), returning their paths
 pub(crate) fn generate_man(dir: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut files = vec![];
     for sec in ["man1", "man5", "man7"] {
@@ -652,14 +607,12 @@ pub(crate) fn generate_man(dir: &Path) -> std::io::Result<Vec<std::path::PathBuf
     Ok(files)
 }
 
-/// The man page of the command at `path`, in roff
 pub(crate) fn man_page(path: &[&str]) -> String {
     use clap_mangen::roff::{bold, roman, Roff};
     let mut root = command();
     let version = root.get_version().unwrap_or_default().to_string();
     let Some(c) = find(&mut root, path) else { return String::new() };
-    // an option -h leaves out keeps its help in the man page (clap_mangen shows only a
-    // long help for it)
+    // clap_mangen shows only a long help for an option -h leaves out
     let c = c.clone().mut_args(|a| match (a.is_hide_short_help_set(), a.get_long_help().is_none(), a.get_help().cloned()) {
         (true, true, Some(h)) => a.long_help(h),
         _ => a,
@@ -725,7 +678,6 @@ pub(crate) fn man_page(path: &[&str]) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The man pages' AUTHOR and COPYRIGHT sections, from Cargo.toml's authors and license
 pub(crate) fn copyright_sections(roff: &mut clap_mangen::roff::Roff) {
     use clap_mangen::roff::roman;
     roff.control("SH", ["AUTHOR"]);
@@ -734,18 +686,16 @@ pub(crate) fn copyright_sections(roff: &mut clap_mangen::roff::Roff) {
     roff.text([roman(COPYRIGHT)]);
 }
 
-/// The copyright notice of the man pages and `caravan --version`'s long form
 pub(crate) const COPYRIGHT: &str = "Copyright (c) 2026 Tatsuhiko Miyagawa. Licensed under either of the MIT License or the Apache License, Version 2.0, at your option.";
 
-/// A man page's `.TH` line (after the definition of `\\*(Aq`), with an empty date (roff
-/// leaves an empty argument out, which would shift the source into the date's place)
+/// The date is empty but quoted: roff leaves an empty argument out, which would shift the
+/// source into the date's place.
 pub(crate) fn title_line(title: &str, section: &str) -> String {
     // `\*(Aq`, the apostrophe roff writes, as groff and other roffs show it
     let aq = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n";
     format!("{aq}.TH {title} {section} \"\" \"{} {}\" \"Caravan manual\"\n", crate::NAME, env!("CARGO_PKG_VERSION"))
 }
 
-/// Help text as roff: paragraphs reflow, and indented lines (examples, lists) stay as written
 pub(crate) fn text_to_roff(roff: &mut clap_mangen::roff::Roff, text: &str) {
     use clap_mangen::roff::roman;
     fn flush(roff: &mut clap_mangen::roff::Roff, block: &mut Vec<String>) {
@@ -776,8 +726,6 @@ pub(crate) fn text_to_roff(roff: &mut clap_mangen::roff::Roff, text: &str) {
     flush(roff, &mut block);
 }
 
-/// An alias's help (`caravan cpanm --help`, `caravan help carton`): what it keeps and the
-/// main-CLI command each becomes. The four pages are here, in one place.
 pub(crate) fn front_end_help(tool: &str) -> &'static str {
     match tool {
         "cpanm" => CPANM_HELP,
@@ -885,9 +833,7 @@ commands and options are refused (exit 2) with what to use instead.
 carmel rollout also copied the modules your dependencies need to configure and
 build into local/. Caravan leaves those out.";
 
-// The long help: what `--help`, `caravan help CMD` and the man pages say beyond the summary.
-// Plain English, short sentences. The `*_EXAMPLES` texts start with "Examples:" and become
-// the man page's EXAMPLES section.
+// The `*_EXAMPLES` texts start with "Examples:" and become the man page's EXAMPLES section.
 
 pub(crate) const CARAVAN_LONG: &str = "Install CPAN modules and manage Perl projects and perl versions.
 
@@ -1710,9 +1656,7 @@ pub(crate) const TOOL_UPGRADE_EXAMPLES: &str = "Examples:
 
 #[cfg(test)]
 mod tests {
-    /// The most lines `caravan CMD -h` may print, so it fits a terminal
     const SHORT_HELP_LINES: usize = 25;
-    /// `caravan -h`, which lists every command too
     const TOP_HELP_LINES: usize = 35;
 
     #[test]
@@ -1731,7 +1675,6 @@ mod tests {
             let full = super::render(&p, true);
             assert!(full.len() >= short.len(), "{p:?}");
         }
-        // caravan -h lists the commands
         let n = super::render(&[], false).lines().count();
         if n > TOP_HELP_LINES {
             long.push(format!("caravan -h: {n} lines"));

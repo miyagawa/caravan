@@ -11,45 +11,35 @@ pub enum Cmd {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub cmd: Cmd,
-    /// A project's builder (`App::engine_options`), not `caravan lib install`. The targets are
-    /// a cpanfile's requirements: one that's satisfied already is left alone unless forced,
-    /// and silently. A snapshot will pin every dist's configure requirements, so they're
-    /// built even for a dist that installs statically and doesn't need them. Strict pins
-    /// (the snapshot, past cascade) rule out development releases. And the command's own
-    /// error says what couldn't be found or fetched, and why (`App::explain_missing`), so
-    /// the failed step is marked without the reason, and only where steps are shown.
+    /// A project's builder, not `caravan lib install`. A satisfied requirement is left alone unless
+    /// forced, silently. Every dist's configure requirements are built, as the snapshot pins them.
+    /// Strict pins rule out development releases. The command's own error says what couldn't be
+    /// found (`App::explain_missing`).
     pub project: bool,
     pub notest: bool,
     pub force: bool,
     pub verbose: bool,
     pub mirrors: Vec<String>,
     pub mirror_only: bool,
-    /// the main CLI's package indexes: its lookups, pins and download order, in
-    /// place of `mirrors`, `mirror_only` and `mirror_first`. None: none are configured, or
+    /// Used in place of `mirrors`, `mirror_only` and `mirror_first`. None: none are configured, or
     /// `--cached`.
     pub indexes: Option<crate::indexes::IndexSet>,
     pub mirror_index: Option<String>,
-    /// `--cached`: vendor/cache (`mirrors`) and nothing else, not even a cpanfile's
-    /// `mirror =>`
+    /// vendor/cache (`mirrors`) and nothing else, not even a cpanfile's `mirror =>`
     pub offline: bool,
     pub cascade_search: bool,
-    /// Build into (and reuse prebuilt artifacts from) this artifact repository directory.
-    /// None: the perl's own under caravan's home (its pure-Perl one with `pure_perl`, or when
-    /// the shell asks for pure-Perl builds)
+    /// Build into and reuse from this directory. None: the perl's own under caravan's home
     pub artifact_repo: Option<std::path::PathBuf>,
-    /// Build again even when the artifact repository has the distribution.
     pub rebuild: bool,
-    /// Search the first mirror's index before CPAN MetaDB (a project mirror with CPAN fallback).
+    /// Search the first mirror's index before CPAN MetaDB
     pub mirror_first: bool,
-    /// a MetaDB history tie (same version twice) goes to the newest line (`caravan lib
-    /// install`), not the oldest (a project)
+    /// a MetaDB history tie (same version twice) goes to the newest line, not the oldest (a
+    /// project)
     pub metadb_newest_first: bool,
-    /// The lib the caller installs the targets' runtime closure into, from the artifact
-    /// repository: what's in it already counts as installed
+    /// What's in the lib the caller installs into already counts as installed
     pub final_lib: Option<String>,
     pub self_contained: bool,
-    /// the command takes -f (`caravan install`, `caravan lib install`), so a failed test's message
-    /// names it
+    /// the command takes -f, so a failed test's message names it
     pub force_flag: bool,
     pub skip_installed: bool,
     pub install_types: Vec<String>,
@@ -59,18 +49,13 @@ pub struct Options {
     pub dev_release: bool,
     pub features: BTreeMap<String, bool>,
     pub pure_perl: bool,
-    /// with `pure_perl` (`caravan lib install --pure-perl`): a module installed in the final
-    /// lib's arch directory (a compiled build's) doesn't count as installed, so its
-    /// pure-Perl build replaces it
+    /// a module in the final lib's arch directory (a compiled build's) doesn't count as installed,
+    /// so its pure-Perl build replaces it
     pub replace_compiled: bool,
-    /// The project whose committed `vendor/prefs` distroprefs builds follow: project
-    /// commands only, never `caravan lib` (distroprefs::for_project)
+    /// Whose `vendor/prefs` distroprefs builds follow: project commands only, never `caravan lib`
     pub prefs_project: Option<std::path::PathBuf>,
-    /// The prefs directories after vendor/prefs, when the main CLI worked them out
-    /// (`Ctx::distroprefs`); None: CARAVAN_DISTROPREFS
+    /// None: CARAVAN_DISTROPREFS
     pub prefs_dirs: Option<Vec<std::path::PathBuf>>,
-    /// `disable`, `perl.download`, the cooldown and the timeouts: a main CLI project's
-    /// (`Ctx::settings`), else the command line's and the environment's
     pub settings: crate::settings::Settings,
     pub jobs: usize,
 }
@@ -112,14 +97,12 @@ impl Default for Options {
     }
 }
 
-/// A mirror as cpanm's configure_mirrors takes it: a path from `/` is a file: URL, and a
-/// trailing `/` goes
+/// As cpanm's configure_mirrors: a path from `/` is a file: URL, and a trailing `/` goes
 pub fn mirror_url(m: &str) -> String {
     let m = m.trim_end_matches('/');
     if m.starts_with('/') {
         format!("file://{m}")
     } else if std::path::Path::new(m).is_absolute() {
-        // a path with a drive (Windows)
         crate::http::file_url(std::path::Path::new(m.trim_end_matches('\\')))
     } else {
         m.to_string()

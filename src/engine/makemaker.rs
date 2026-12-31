@@ -1,39 +1,22 @@
-//! Two things caravan does for a Makefile ExtUtils::MakeMaker wrote, so `make` starts fewer
-//! processes. A MakeMaker `make` runs about 35 tiny ones per dist besides the real work:
-//! `true` for each `$(NOECHO) $(NOOP)` recipe, and mkdir, chmod and touch for each of the
-//! eight `DIR/.exists :: Makefile.PL` rules. With a machine's worth of makes running they
-//! cost more than the work itself.
-//!
-//!   - `mm-dirs`: caravan makes the blib directories and their `.exists` files as those rules
-//!     do (mkdir -p, chmod PERM_DIR, touch), so make finds them up to date;
-//!   - `mm-noop`: `NOOP=` on make's command line, so a `$(NOECHO) $(NOOP)` recipe is empty
-//!     and make runs nothing for it.
-//!
-//! Both read the Makefile as text and apply only when it says exactly what MakeMaker
-//! writes: anything this reader doesn't know (a directive, a variable set twice, a rule for
-//! `.exists` of another shape, `$(NOOP)` inside a larger command) leaves the Makefile to
-//! make as it is. The result is the same blib tree, file for file and mode for mode.
+//! Shortcuts for a Makefile ExtUtils::MakeMaker wrote, so `make` starts fewer processes: `mm-dirs`
+//! makes the blib directories, `mm-noop` empties the `$(NOOP)` recipes. Both apply only when the
+//! Makefile says exactly what MakeMaker writes; any other is left to make as it is.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
-/// A Makefile's logical lines (a line ending in a backslash goes on in the next) and its
-/// plain `NAME = value` variables
 struct Makefile<'a> {
     lines: Vec<&'a str>,
     /// a name's value when it's set once, with `=`; None when it's set any other way
     vars: HashMap<&'a str, Option<&'a str>>,
 }
 
-/// What a logical line is
 #[derive(PartialEq)]
 enum Line<'a> {
     Blank,
     Comment,
     Recipe,
-    /// name, operator (`=`, `:=`, `?=`, `+=`, `!=`), value
     Assign(&'a str, &'a str, &'a str),
-    /// the targets, before the first colon
     Rule(&'a str),
 }
 
@@ -41,8 +24,8 @@ fn is_name(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// None for a line this reader doesn't know: a directive (`include`, `ifeq`, `define`,
-/// `export`, ...), a target-specific variable, a computed variable name
+/// None for a line this reader doesn't know: a directive, a target-specific variable, a computed
+/// variable name
 fn classify(line: &str) -> Option<Line<'_>> {
     if line.starts_with('\t') {
         return Some(Line::Recipe);
@@ -67,8 +50,6 @@ fn classify(line: &str) -> Option<Line<'_>> {
         }
     }
     let colon = colon?;
-    // a rule: no `=` after the colon either (a target-specific variable), and its first
-    // word isn't a directive
     if line[colon..].contains('=') {
         return None;
     }
@@ -80,7 +61,6 @@ impl<'a> Makefile<'a> {
         let mut lines = vec![];
         let mut rest = text;
         while !rest.is_empty() {
-            // the end of the logical line: the first newline not after an odd run of backslashes
             let mut end = 0;
             loop {
                 let nl = rest[end..].find('\n').map(|i| end + i);
@@ -114,8 +94,6 @@ impl<'a> Makefile<'a> {
                 Line::Blank | Line::Comment | Line::Recipe => {}
             }
         }
-        // a line that's neither (a bare word, a directive without a colon) was refused by
-        // classify: every non-recipe line is a comment, an assignment or a rule
         Some(Makefile { lines, vars })
     }
 
@@ -127,8 +105,7 @@ impl<'a> Makefile<'a> {
         self.var(name) == Some(want)
     }
 
-    /// `s` with its `$(NAME)` references replaced, when every one is a variable set once
-    /// with `=`; None for any other `$`
+    /// None unless every `$` is a `$(NAME)` of a variable set once with `=`
     fn expand(&self, s: &str, depth: usize) -> Option<String> {
         let mut out = String::new();
         let mut rest = s;
@@ -148,7 +125,6 @@ impl<'a> Makefile<'a> {
     }
 }
 
-/// A relative path of plain components, as its parts; None for any other
 fn plain_rel(path: &str) -> Option<Vec<&str>> {
     let ok = !path.is_empty()
         && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))
@@ -156,11 +132,9 @@ fn plain_rel(path: &str) -> Option<Vec<&str>> {
     ok.then(|| path.split('/').filter(|p| !p.is_empty()).collect())
 }
 
-/// The directories `mm-dirs` makes, relative to the dist, and their mode (PERM_DIR): those
-/// of the Makefile's `DIR$(DFSEP).exists :: Makefile.PL` rules. None unless every mention
-/// of `.exists` in the Makefile is one of those rules, exactly as MakeMaker writes it, or a
-/// prerequisite of another rule; and no rule's target is one of the directories or a
-/// directory above one (its recipe would run or not by whether caravan made it).
+/// None unless every mention of `.exists` is one of MakeMaker's own rules or a prerequisite, and no
+/// rule's target is one of the directories or above one (its recipe would run or not by whether
+/// caravan made it).
 pub(super) fn blib_dirs(makefile: &str) -> Option<(u32, Vec<String>)> {
     let mf = Makefile::parse(makefile)?;
     if !(mf.is("CHMOD", "chmod") && mf.is("TOUCH", "touch") && mf.is("DFSEP", "$(DIRFILESEP)") && mf.is("DIRFILESEP", "/") && mf.is("NOECHO", "@")) {
@@ -219,11 +193,8 @@ pub(super) fn blib_dirs(makefile: &str) -> Option<(u32, Vec<String>)> {
     Some((mode, dirs))
 }
 
-/// Make `dirs` under `dir` as MakeMaker's rules do: `mkdir -p`, `chmod MODE`, then
-/// `touch DIR/.exists`. One that has its `.exists`, or that can't be made, is left to make.
 pub(super) fn make_blib_dirs(dir: &Path, mode: u32, dirs: &[String]) {
-    // the rules run when .exists is older than Makefile.PL: without one, leave it all to
-    // make. And where chmod sets no mode (Windows, whose MakeMaker writes other rules anyway)
+    // the rules run when .exists is older than Makefile.PL: without one, leave it all to make
     if !cfg!(unix) || !dir.join("Makefile.PL").is_file() {
         return;
     }
@@ -239,11 +210,8 @@ pub(super) fn make_blib_dirs(dir: &Path, mode: u32, dirs: &[String]) {
     }
 }
 
-/// Whether `NOOP=` on make's command line only empties recipe lines: `NOOP` is `$(TRUE)`,
-/// `true`, and every other mention of it is a recipe line of its own, `$(NOECHO) $(NOOP)`,
-/// or a variable set to just that (PREOP, POSTOP, TO_UNIX) that in turn is only ever a
-/// recipe line of its own. A Makefile that uses it any other way (`cmd || $(NOOP)`) keeps
-/// its `true`.
+/// Whether `NOOP=` on make's command line only empties recipe lines. A Makefile that uses it any
+/// other way (`cmd || $(NOOP)`) keeps its `true`.
 pub(super) fn noop_is_own_line(makefile: &str) -> bool {
     const OWN: &str = "$(NOECHO) $(NOOP)";
     let Some(mf) = Makefile::parse(makefile) else { return false };
@@ -270,10 +238,8 @@ pub(super) fn noop_is_own_line(makefile: &str) -> bool {
     })
 }
 
-/// Whether `NOOP=` is safe for what `dir`'s make may run besides its own Makefile: a macro
-/// on make's command line reaches every sub-make. Each other makefile in the tree (a
-/// subdirectory's, a bundled library's, an include) must be MakeMaker's with the same plain
-/// NOOP, or not mention NOOP at all.
+/// A macro on make's command line reaches every sub-make, so each other makefile in the tree must be
+/// MakeMaker's with the same plain NOOP, or not mention NOOP at all
 pub(super) fn sub_makefiles_keep_noop(dir: &Path) -> bool {
     fn walk(dir: &Path, top: bool, left: &mut usize) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else { return false };
@@ -306,7 +272,6 @@ pub(super) fn sub_makefiles_keep_noop(dir: &Path) -> bool {
     walk(dir, true, &mut 20_000)
 }
 
-/// Whether a Makefile's text is one ExtUtils::MakeMaker wrote (its header says so)
 pub(super) fn is_makemaker(text: &str) -> bool {
     let mut end = text.len().min(512);
     while !text.is_char_boundary(end) {
@@ -319,7 +284,6 @@ pub(super) fn is_makemaker(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The parts of a MakeMaker 7.70 Makefile these readers look at
     const MM: &str = "# This Makefile is for the Foo extension to perl.\n#\n# It was generated automatically by MakeMaker version\n# 7.70 (Revision: 77000) from the contents of\n# Makefile.PL. Don't edit this file, edit Makefile.PL instead.\n\nDIRFILESEP = /\nDFSEP = $(DIRFILESEP)\nNAME = Foo\nFULLEXT = Foo\nINST_ARCHLIB = blib/arch\nINST_LIB = blib/lib\nINST_MAN1DIR = blib/man1\nPERM_DIR = 755\nFIRST_MAKEFILE = Makefile\nINST_LIBDIR      = $(INST_LIB)\nINST_AUTODIR     = $(INST_LIB)/auto/$(FULLEXT)\nINST_ARCHAUTODIR = $(INST_ARCHLIB)/auto/$(FULLEXT)\nINST_STATIC      = \nTO_INST_PM = lib/Foo.pm \\\n\tlib/Foo/Bar.pm\n\nCHMOD = chmod\nNOOP = $(TRUE)\nNOECHO = @\nTOUCH = touch\nMKPATH = $(ABSPERLRUN) -MExtUtils::Command -e 'mkpath' --\nTRUE = true\n\nPREOP = $(NOECHO) $(NOOP)\nPOSTOP = $(NOECHO) $(NOOP)\nTO_UNIX = $(NOECHO) $(NOOP)\n\n.PHONY: all config blibdirs\n\nall :: pure_all manifypods\n\t$(NOECHO) $(NOOP)\n\nconfig :: $(FIRST_MAKEFILE) blibdirs\n\t$(NOECHO) $(NOOP)\n\nblibdirs : $(INST_LIBDIR)$(DFSEP).exists $(INST_ARCHLIB)$(DFSEP).exists $(INST_AUTODIR)$(DFSEP).exists $(INST_ARCHAUTODIR)$(DFSEP).exists $(INST_MAN1DIR)$(DFSEP).exists\n\t$(NOECHO) $(NOOP)\n\n$(INST_LIBDIR)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_LIBDIR)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_LIBDIR)\n\t$(NOECHO) $(TOUCH) $(INST_LIBDIR)$(DFSEP).exists\n\n$(INST_ARCHLIB)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_ARCHLIB)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_ARCHLIB)\n\t$(NOECHO) $(TOUCH) $(INST_ARCHLIB)$(DFSEP).exists\n\n$(INST_AUTODIR)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_AUTODIR)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_AUTODIR)\n\t$(NOECHO) $(TOUCH) $(INST_AUTODIR)$(DFSEP).exists\n\n$(INST_ARCHAUTODIR)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_ARCHAUTODIR)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_ARCHAUTODIR)\n\t$(NOECHO) $(TOUCH) $(INST_ARCHAUTODIR)$(DFSEP).exists\n\n$(INST_MAN1DIR)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_MAN1DIR)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_MAN1DIR)\n\t$(NOECHO) $(TOUCH) $(INST_MAN1DIR)$(DFSEP).exists\n\npm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\t$(NOECHO) $(TOUCH) pm_to_blib\n\ndistdir :\n\t$(PREOP)\n\t$(TO_UNIX)\n\t$(POSTOP)\n";
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -340,7 +304,6 @@ mod tests {
         assert_eq!(mode, 0o755);
         assert_eq!(dirs, ["blib/lib", "blib/arch", "blib/lib/auto/Foo", "blib/arch/auto/Foo", "blib/man1"]);
         assert!(noop_is_own_line(MM));
-        // PERM_DIR is the Makefile's
         assert_eq!(blib_dirs(&MM.replace("PERM_DIR = 755", "PERM_DIR = 700")).unwrap().0, 0o700);
     }
 
@@ -417,7 +380,6 @@ mod tests {
             assert_ne!(text, MM, "{what}: the case changes the Makefile");
             assert!(!noop_is_own_line(&text), "{what}");
         }
-        // a comment may say anything
         assert!(noop_is_own_line(&format!("{MM}\n# $(NOOP) || $(PREOP)\n")));
     }
 
@@ -472,7 +434,6 @@ mod tests {
         make_blib_dirs(d, mode, &dirs);
         assert!(!d.join("blib").exists());
         std::fs::write(d.join("Makefile.PL"), "").unwrap();
-        // one that's there already keeps its .exists and its mode
         std::fs::create_dir_all(d.join("blib/man1")).unwrap();
         std::fs::set_permissions(d.join("blib/man1"), std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(d.join("blib/man1/.exists"), "kept").unwrap();

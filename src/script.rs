@@ -1,7 +1,5 @@
-//! `caravan run` for scripts, as `uv run` does with inline metadata: a script with a
-//! `=begin cpanfile` block, or run with `--with`, gets its own cached environment, a hidden
-//! project in `$CARAVAN_HOME/scripts/<hash>`, installed into the artifact repository and run
-//! with exec's isolation. Inside a project without either, `caravan run` stays the project's.
+//! `caravan run` for scripts: a script with a `=begin cpanfile` block, or run with `--with`, gets its own
+//! cached environment, a hidden project in `$CARAVAN_HOME/scripts/<hash>`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -9,34 +7,21 @@ use crate::context::Ctx;
 use crate::event::Verbosity;
 use crate::project::ProjectCommand;
 
-/// What `caravan run` takes before its target.
 #[derive(Debug, Default, PartialEq)]
 pub struct RunArgs {
-    /// `--with SPEC`: modules on top of the script's block, as `caravan add` takes them: `Foo`,
-    /// `Foo@1.0`, `Foo>=1.0,<2`
     pub with: Vec<String>,
-    /// `--refresh`: resolve again instead of the cached environment's snapshot
     pub refresh: bool,
-    /// `--script`: the target is a script file (the `#!/usr/bin/env -S caravan run --script` form)
     pub script: bool,
-    /// `--auto`: the script's `use` and `require` lines name modules too, besides its block
     pub auto: bool,
-    /// `--write` (with `--auto`): what the scan found goes into the script's `=for cpanfile` block
     pub write: bool,
-    /// `--dry-run` (with `--auto`): print the guess, and don't install, run or write anything
     pub dry_run: bool,
-    /// `--frozen`: a project's run installs only what cpanfile.snapshot pins, and fails
-    /// rather than write it
     pub frozen: bool,
-    /// caravan's `-q` and `-v`/`-vv`, for the install a run may make first
     pub quiet: bool,
     pub verbose: u8,
-    /// the target and its arguments
     pub rest: Vec<String>,
 }
 
-/// caravan run's own options come first; the target and everything after it are the command's.
-/// (`caravan run -q -- -e ...` gives perl's -e, after caravan run's options, as `--` ends them)
+/// The target and everything after it are the command's; `--` also ends caravan run's own options
 pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
     let mut r = RunArgs::default();
     let mut it = args.into_iter();
@@ -65,16 +50,13 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
     Ok(r)
 }
 
-/// The script's POD block of modules, if it has one: `=for cpanfile` (a paragraph, up to a blank
-/// line or the next POD command, such as `=cut`, as perl and perldoc end it) or `=begin cpanfile` ... `=end cpanfile`, with compact specs or cpanfile lines.
+/// `=for cpanfile` ends at a blank line or the next POD command (`=cut`), as perl and perldoc end it
 pub fn inline_block(text: &str) -> Option<String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
     let first = lines.find(|l| l.trim_end() == "=begin cpanfile" || l == &"=for cpanfile" || l.starts_with("=for cpanfile "))?;
     let mut raw = vec![];
     if let Some(rest) = first.strip_prefix("=for cpanfile") {
-        // a =for paragraph: the rest of its line, and the lines up to a blank one or a POD
-        // command (`=cut` right after the block)
         raw.push(rest.trim().to_string());
         raw.extend(lines.take_while(|l| !l.trim().is_empty() && !l.starts_with('=')).map(String::from));
     } else {
@@ -97,8 +79,7 @@ pub fn inline_block(text: &str) -> Option<String> {
 const CPANFILE_WORDS: &[&str] =
     &["requires", "recommends", "suggests", "conflicts", "on", "feature", "mirror", "test_requires", "build_requires", "configure_requires", "author_requires"];
 
-/// A block line as cpanfile: compact specs (`DBI==3`, `Plack>=1.005 JSON::PP`, `Foo >= 1, < 2`)
-/// become `requires` lines, as --with's, a ` # comment` after them kept; anything else is
+/// Compact specs (`DBI==3`, `Plack>=1.005 JSON::PP`) become `requires` lines; anything else is
 /// cpanfile already.
 fn compact_line(line: &str) -> String {
     let t = line.trim();
@@ -116,7 +97,6 @@ fn compact_line(line: &str) -> String {
     format!("{line}\n")
 }
 
-/// `t`'s compact specs as `requires` lines, if it is some
 fn compact(t: &str) -> Option<String> {
     let word = t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':')).next().unwrap_or("");
     if CPANFILE_WORDS.contains(&word) || t.contains(['\'', '"', ';', '(', '{', '#', '$']) {
@@ -128,18 +108,12 @@ fn compact(t: &str) -> Option<String> {
     each.map(|v| v.concat()).or_else(|| spec_line(t).ok())
 }
 
-/// A block's compact spec as a cpanfile line: `requires 'Foo', '1.0';`. Read as `caravan add`
-/// reads a module: `Foo`, `Foo@1.0` (exactly), `Foo>=1.0,<2` (a source goes on a cpanfile line
-/// of the block's own, which is read next to the script).
 fn spec_line(spec: &str) -> Result<String, String> {
     let s = crate::cpanfile_edit::parse_spec(spec).map_err(|e| format!("{e:#}"))?;
     Ok(format!("{}\n", crate::cpanfile_edit::requires_stmt("requires", &s)))
 }
 
-/// What `--with SPEC` asks for, read as `caravan add` reads its argument: a module (`Foo`,
-/// `Foo@1.0` exactly, `Foo>=1.0,<2`, `Foo/Bar.pm`), or a module from a source (`Foo@./dir`,
-/// `Foo@../Foo-1.0.tar.gz`, `Foo@dist:AUTHOR/Foo-1.0.tar.gz`, `Foo@git+URL#REF`,
-/// `Foo@https://...`). A local path is the caller's, made absolute: the environment's
+/// Read as `caravan add` reads its argument. A local path is made absolute: the environment's
 /// cpanfile is elsewhere.
 pub fn with_spec(spec: &str) -> Result<crate::cpanfile_edit::Spec, String> {
     use crate::target::{Source, Target};
@@ -155,9 +129,8 @@ pub fn with_spec(spec: &str) -> Result<crate::cpanfile_edit::Spec, String> {
         Some(Source::Dist(d)) => vec![("dist".into(), d)],
         Some(Source::Git { url, git_ref }) => std::iter::once(("git".to_string(), url)).chain(git_ref.map(|r| ("ref".to_string(), r))).collect(),
         Some(Source::File(abs) | Source::Dir(abs)) => {
-            // `../x` from a subdirectory names the environment as `/abs/x` does (a symlink
-            // stays the link, as caravan add writes it). Windows' absolute paths have no `..`
-            // already, and its canonical ones are `\\?\` paths, which aren't a file URL's
+            // `../x` from a subdirectory names the environment as `/abs/x` does. Not on Windows: its
+            // canonical paths are `\\?\` ones, which aren't a file URL's
             #[cfg(unix)]
             let abs = match (abs.parent().and_then(|d| std::fs::canonicalize(d).ok()), abs.file_name()) {
                 (Some(d), Some(f)) => d.join(f),
@@ -169,32 +142,24 @@ pub fn with_spec(spec: &str) -> Result<crate::cpanfile_edit::Spec, String> {
     Ok(crate::cpanfile_edit::Spec { module: name, version: version.filter(|v| !v.is_empty() && v != "0"), opts, keep_source: false })
 }
 
-/// `--with SPEC` as a cpanfile line (`with_spec`): `requires 'Foo', '1.0';`,
-/// `requires 'Foo', git => 'https://...', ref => 'v1';`
 pub fn with_line(spec: &str) -> Result<String, String> {
     let s = with_spec(spec)?;
     Ok(format!("{}\n", crate::cpanfile_edit::requires_stmt("requires", &s)))
 }
 
-/// `--with SPEC` as a line of a `=for cpanfile` block: as `--with` gives it (`Foo>=1.0`), as
-/// `--write` writes its lines, else a cpanfile line (a source, a local path made absolute)
+/// As `--with` gives it (`Foo>=1.0`), else a cpanfile line (a source, a local path made absolute)
 pub fn block_line(spec: &str) -> Result<String, String> {
     let line = with_line(spec)?;
     let short: String = spec.split_whitespace().collect();
     Ok(if compact(&short).as_deref() == Some(line.as_str()) { short } else { line.trim_end().to_string() })
 }
 
-/// Whether `caravan run` gives the target its own environment, self-contained (the same in a
-/// project or not): an inline block or `--script` (with `--with` adding to it), or no project
-/// around it. In a project, `--with` alone adds to the project instead (`run_layered`).
+/// In a project, `--with` alone adds to the project instead (`run_layered`)
 pub fn wanted(r: &RunArgs, block: Option<&str>, in_project: bool) -> bool {
     block.is_some() || r.script || !in_project
 }
 
-/// The environment's directory: its cpanfile and the perl it's for name it: `$CARAVAN_PERL`
-/// when it's set, else the PATH perl (through a plenv shim) by its path, version and
-/// archname, so switching perls gets another environment. The up-to-date check in `run`
-/// still compares the perl env.json records.
+/// Named by its cpanfile and perl, so switching perls gets another environment
 fn env_dir(cpanfile: &str) -> PathBuf {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
@@ -208,8 +173,7 @@ fn env_dir(cpanfile: &str) -> PathBuf {
     crate::dirs::caravan_home().join("scripts").join(hex)
 }
 
-/// The PATH perl, as a script environment's name: its path, version and archname ("" when
-/// there's none; the install says so)
+/// "" when there's none; the install says so
 fn path_perl() -> String {
     let Some(path) = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p)) else { return String::new() };
     match crate::perl::Perl::detect_cached(&path) {
@@ -218,25 +182,20 @@ fn path_perl() -> String {
     }
 }
 
-/// The perl a script environment is for: the one that runs the script from the caller's
-/// directory, where a plenv shim reads the caller's .plenv-version. The install runs in the
-/// environment's directory, where the shim would pick plenv's global perl instead. None
-/// when a pin that doesn't depend on the directory ($CARAVAN_PERL, a .perl-version) names it.
+/// The install runs in the environment's directory, where a plenv shim would pick plenv's global
+/// perl, not the caller's .plenv-version. None when a pin that doesn't depend on the directory names it.
 fn caller_perl(ctx: &Ctx) -> Option<PathBuf> {
     if crate::perls::pinned(Some(ctx)).is_some_and(|(v, _)| v != "system") {
         return None;
     }
-    // as `caravan exec` picks it (project::other_perl)
     match crate::perls::pinned_bin(Some(ctx)) {
         Some(bin) => Some(bin.join("perl")),
         None => crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p)),
     }
 }
 
-/// The script environment's install, for `perl` (as $CARAVAN_PERL, restored after)
 fn install_for(ctx: &Ctx, perl: Option<PathBuf>, empty: bool) -> ExitCode {
-    // an environment with no modules (`caravan run -e ...` outside a project) has no summary
-    // worth a line: "Installed 0 dists"
+    // an environment with no modules has no summary worth a line: "Installed 0 dists"
     let level = if empty && run_level() == Verbosity::Normal { Verbosity::Quiet } else { run_level() };
     let Some(perl) = perl else { return install_quietly(ctx.clone(), level, false) };
     let saved = std::env::var_os("CARAVAN_PERL");
@@ -250,13 +209,10 @@ fn install_for(ctx: &Ctx, perl: Option<PathBuf>, empty: bool) -> ExitCode {
     code
 }
 
-/// Run `r` in a script environment: the target's block and `--with` modules, installed
-/// when the environment is new (or `--refresh`), then run as `caravan exec` does.
 pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCode {
     let mut cpanfile = String::from("# caravan run's environment for a script\n");
     if let Some(b) = &block {
-        // its relative urls and mirrors are next to the script, not in the environment's
-        // directory; made absolute, they name the environment too
+        // its relative urls and mirrors are next to the script, not in the environment's directory
         let target = if r.auto { crate::scan::command_line(&r.rest).script } else { r.rest.first().cloned() };
         let dir = target.and_then(|t| std::fs::canonicalize(t).ok()).and_then(|p| p.parent().map(Path::to_path_buf));
         match dir {
@@ -302,13 +258,10 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         let _ = std::fs::remove_file(&env);
     }
     let ctx = Ctx::env_at(&dir);
-    // installed, and still as installed: the project check (inputs, the perl, every build
-    // still in the artifact repository), else installed again
     let recorded = crate::paths::read_json(&env);
     if let Some(stale) = crate::project_state::check(&ctx, recorded.as_ref(), true) {
         use crate::project_state::Stale;
-        // a new environment says what --auto guessed, before installing it: a misspelled
-        // module that exists on CPAN would be installed
+        // before installing it: a misspelled module that exists on CPAN would be installed
         if let Some(a) = &auto {
             a.print();
         }
@@ -344,8 +297,7 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         eprintln!("error: caravan run needs a script or a command to run");
         return ExitCode::from(2);
     };
-    // a file with a block is a perl script, whatever its name and #! line; with --auto, the
-    // script can come after perl's switches, and its #! line still counts
+    // a file with a block is a perl script, whatever its name and #! line
     let script = auto.as_ref().and_then(|_| crate::scan::command_line(&r.rest).script);
     let mut argv: Vec<String> = vec![];
     argv.extend(perl_for(script.as_deref().unwrap_or(target), r.script || block.is_some() || auto.is_some()));
@@ -353,13 +305,10 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
     crate::project::run(ctx, ProjectCommand::Exec { argv })
 }
 
-/// What `--auto` found in a script: the modules it adds to the block
 #[derive(Debug, Default)]
 pub struct AutoFound {
     pub script: String,
     pub added: Vec<String>,
-    /// the script has a `=for cpanfile` block, the block names modules, and `--with` does:
-    /// the notice says what the scan found beyond them
     pub block: bool,
     pub names: bool,
     pub with: bool,
@@ -370,7 +319,6 @@ impl AutoFound {
         eprintln!("{}", self.message(false));
     }
 
-    /// " beyond its =for cpanfile block": what `added` leaves out, when it leaves out anything
     fn beyond(&self) -> &'static str {
         match (self.names, self.with) {
             (true, true) => ", beyond its =for cpanfile block and --with",
@@ -380,7 +328,6 @@ impl AutoFound {
         }
     }
 
-    /// What the scan found; `write`: for `--write`, what it would add to the block
     pub fn message(&self, write: bool) -> String {
         let (s, list, beyond) = (&self.script, self.added.join(", "), self.beyond());
         match (self.added.is_empty(), write) {
@@ -393,8 +340,6 @@ impl AutoFound {
     }
 }
 
-/// `--write`'s line: "added Foo to x.pl's =for cpanfile block", or with `dry_run` "would add
-/// ..."; a script without a block gets a new one
 fn write_summary(target: &str, added: &[String], block: bool, done: bool) -> String {
     let (verb, list) = (if done { "added" } else { "would add" }, added.join(", "));
     if block {
@@ -404,7 +349,6 @@ fn write_summary(target: &str, added: &[String], block: bool, done: bool) -> Str
     }
 }
 
-/// `--write --dry-run`: the script's block as `--write` would leave it
 pub fn write_preview(target: &str, added: &[String]) -> Result<String, String> {
     let text = std::fs::read_to_string(target).map_err(|e| format!("{target}: {e}"))?;
     let new = crate::scan::write_block(&text, added);
@@ -415,7 +359,6 @@ pub fn write_preview(target: &str, added: &[String]) -> Result<String, String> {
     let end = if lines[i].starts_with("=begin") {
         lines[i..].iter().position(|l| l.trim_end() == "=end cpanfile").map(|j| i + j)
     } else {
-        // the paragraph, then the =cut that ends it, if one does
         let j = lines[i + 1..].iter().position(|l| l.trim().is_empty() || l.starts_with('=')).map_or(lines.len(), |j| i + 1 + j);
         Some(if lines.get(j).is_some_and(|l| l.trim_end() == "=cut") { j } else { j - 1 })
     };
@@ -423,8 +366,6 @@ pub fn write_preview(target: &str, added: &[String]) -> Result<String, String> {
     Ok(lines[i..=end].iter().map(|l| format!("{l}\n")).collect())
 }
 
-/// `--auto`: scan the script's `use` lines and the `-M` modules on the command line, then add
-/// what the block and `--with` don't name
 pub fn auto(r: &RunArgs, block: Option<String>) -> Result<(Option<String>, AutoFound), String> {
     let c = crate::scan::command_line(&r.rest);
     // perl would stop on a missing script, but only after the install
@@ -454,13 +395,10 @@ pub fn auto(r: &RunArgs, block: Option<String>) -> Result<(Option<String>, AutoF
     Ok((block, found))
 }
 
-/// The modules `--with` names: the scan leaves them to `--with`'s version or source
 fn with_names(r: &RunArgs) -> Vec<String> {
     r.with.iter().filter_map(|w| with_spec(w).ok()).map(|s| s.module).collect()
 }
 
-/// `--write`'s script: just the script, without `--with`, `--refresh` or arguments (also checked
-/// for `--write --dry-run`)
 pub fn write_target(r: &RunArgs) -> Result<&String, String> {
     let target = r.rest.first().filter(|t| Path::new(t).is_file()).ok_or("caravan run --auto --write needs a script file")?;
     if !r.with.is_empty() {
@@ -475,8 +413,7 @@ pub fn write_target(r: &RunArgs) -> Result<&String, String> {
     Ok(target)
 }
 
-/// `--auto --write`: the guess goes into the script's `=for cpanfile` block, and the script
-/// doesn't run, so the block can be checked first
+/// The script doesn't run, so the block can be checked first
 pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
     let target = match write_target(r) {
         Ok(t) => t,
@@ -516,15 +453,9 @@ pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
     }
 }
 
-/// `caravan run --with` in a project: one environment of the project's modules and the
-/// extras. Its cpanfile is the project's with the `--with` lines added, its snapshot starts as
-/// the project's, and every version the project's snapshot pins is a hard pin, so the extras
-/// and what they need are added and nothing of the project's changes; a requirement the
-/// snapshot rules out stops the run, naming both versions. It's built with the project's perl
-/// and distroprefs and its feature selection. Nothing goes into the project's files: the
-/// environment is a hidden one in `$CARAVAN_HOME/scripts/<hash>`, named by the project's
-/// cpanfile and snapshot, the extras, the features, the perl and pure-Perl builds or not, so
-/// changing any of them gets another one. `project` is entered and installed (`prepare_run`).
+/// `caravan run --with` in a project: a hidden environment of the project's modules and the extras.
+/// Every version the project's snapshot pins is a hard pin, so the extras are added and nothing of
+/// the project's changes. Nothing goes into the project's files.
 pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     let p = project.project();
     let fail = |msg: String, code: u8| {
@@ -542,7 +473,6 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
         return fail(format!("error: the project isn't installed: run `caravan install{}` first", p.flag()), 1);
     };
     let (features, _) = crate::project::recorded_features(&env);
-    // pure-Perl builds, as the project's install has them: its extras too
     let pure_perl = crate::context::recorded_pure_perl(&env);
     // the perl the project was installed for builds the extras too: their XS against its builds
     let Some(perl) = env["perl"]["path"].as_str().map(PathBuf::from) else {
@@ -578,7 +508,6 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
         let _ = std::fs::remove_file(&snap);
         let _ = std::fs::remove_file(&env_json);
     }
-    // a new environment starts from the project's versions
     if !snap.exists()
         && let Err(e) = crate::atomic::write_atomic(&snap, &snapshot_bytes, false)
     {
@@ -601,7 +530,6 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
         if let Err(e) = check_with_perl(&r.with, &perl, "the project's perl is") {
             return fail(e, 1);
         }
-        // a conflict with the project's versions says what to do itself (`Held::hint`)
         let code = install_for(&ctx, Some(perl), false);
         if code != ExitCode::SUCCESS {
             return code;
@@ -620,9 +548,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     crate::project::run(ctx, ProjectCommand::Exec { argv })
 }
 
-/// `--with 'perl>=5.36'` against the perl the environment is built for, which caravan names to
-/// the install itself: the install's error would blame CARAVAN_PERL and the cpanfile. `whose`
-/// is how the error names that perl ("the project's perl is").
+/// Checked before the install, whose error would blame CARAVAN_PERL and the cpanfile
 fn check_with_perl(with: &[String], perl: &Path, whose: &str) -> Result<(), String> {
     for spec in with {
         let Ok(s) = with_spec(spec) else { continue };
@@ -636,9 +562,6 @@ fn check_with_perl(with: &[String], perl: &Path, whose: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// The environment `--with` adds to a project: named by its cpanfile (the project's and the
-/// extras), the project's snapshot, the features, the perl (`env.json`'s record of it) and
-/// pure-Perl builds or not
 fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_json::Value, pure_perl: &crate::context::PurePerl) -> PathBuf {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
@@ -646,7 +569,7 @@ fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_
         h.update(part);
         h.update(b"\0");
     }
-    // a pure-Perl project's extras are another environment (a compiled one keeps its name)
+    // only when it's on: a compiled environment keeps its name
     if pure_perl.on {
         h.update(b"pure-perl");
         h.update(b"\0");
@@ -659,11 +582,8 @@ fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_
     crate::dirs::caravan_home().join("scripts").join(hex)
 }
 
-/// What the environment `--with` adds to a project must keep: every dist the project's
-/// snapshot pins at its version, the project's builds of them on @INC (another build of an
-/// XS dist would load another .so), the project's perl, and no .pm file of the project's in a
-/// dist of the extras' too (one would hide the other on @INC). A package both declare in
-/// files of their own is fine.
+/// The project's builds must stay on @INC: another build of an XS dist would load another .so.
+/// No .pm file of the project's may be in an extra's dist too: one would hide the other.
 fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &serde_json::Value, snap_name: &str) -> Result<(), String> {
     let layered = crate::snapshot::Snapshot::load(&dir.join("cpanfile.snapshot")).map_err(|e| format!("{}: {e:#}", dir.join("cpanfile.snapshot").display()))?;
     let env: serde_json::Value = std::fs::read_to_string(dir.join(".caravan/env.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -676,15 +596,14 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
             None => extras.push(d),
         }
     }
-    // a package in both is fine in two files (Types-Serialiser declares JSON::PP::Boolean in
-    // Types/Serialiser.pm, JSON-PP in JSON/PP/Boolean.pm); the same file in both hides one
+    // a package in both is fine in two files (Types-Serialiser and JSON-PP both declare
+    // JSON::PP::Boolean); the same file in both hides one
     let builds = Builds::new(project_env, &env);
     for d in &extras {
         for pkg in d.provides.keys() {
             let Some(o) = project.dists.iter().find(|o| o.provides.contains_key(pkg)) else { continue };
             let hidden = match (builds.module_files(&o.name), builds.module_files(&d.name)) {
-                // a dist that's not on @INC (only built with, or of a feature left out)
-                // hides nothing, and nothing hides it
+                // a dist that's not on @INC hides nothing, and nothing hides it
                 (None, _) | (_, None) => None,
                 (Some(Some(ours)), Some(Some(theirs))) => ours.keys().find(|f| theirs.contains_key(*f)).cloned(),
                 // a build on @INC that can't be read: the package name is all there is to go by
@@ -712,8 +631,7 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
     Ok(())
 }
 
-/// The builds the project's and the layered environment's env.json put on @INC, by their
-/// release's name ("JSON-PP-4.19"), loaded when they're asked for
+/// By their release's name ("JSON-PP-4.19")
 struct Builds {
     dirs: std::collections::HashMap<String, PathBuf>,
     loaded: std::cell::RefCell<std::collections::HashMap<String, Option<std::collections::BTreeMap<String, PathBuf>>>>,
@@ -735,18 +653,15 @@ impl Builds {
         Builds { dirs, loaded: Default::default() }
     }
 
-    /// The .pm files a release's build puts on @INC ("JSON/PP/Boolean.pm"): None when the
-    /// release isn't on either @INC, Some(None) when its build can't be read
+    /// None when the release isn't on either @INC, Some(None) when its build can't be read
     fn module_files(&self, name: &str) -> Option<Option<std::collections::BTreeMap<String, PathBuf>>> {
         let dir = self.dirs.get(name)?;
         Some(self.loaded.borrow_mut().entry(name.to_string()).or_insert_with(|| crate::store::Artifact::load(dir).ok().map(|a| a.module_files())).clone())
     }
 }
 
-/// What runs `target` under exec: perl for a perl script (`script`: it is one), and for a
-/// file whose #! isn't perl's (caravan's own shebang) `perl -e RUN_SCRIPT`: perl would hand it
-/// back to that interpreter, and the kernel would run caravan again, so RUN_SCRIPT runs perl on
-/// it with an argv[0] perl doesn't hand off from. Nothing for a command.
+/// For a file whose #! isn't perl's, `perl -e RUN_SCRIPT`: perl would hand it back to that
+/// interpreter, and the kernel would run caravan again. Nothing for a command.
 pub(crate) fn perl_for(target: &str, script: bool) -> Vec<String> {
     let path = Path::new(target);
     let file = path.is_file();
@@ -772,14 +687,11 @@ pub(crate) fn caravan_shebang(path: &Path) -> Option<bool> {
     Some(words[i + 2..].contains(&"--script"))
 }
 
-/// `perl -e RUN_SCRIPT FILE ARGS`: run FILE as perl's main program, without perl's #! hand-off.
-/// perl hands a script whose #! line doesn't name perl to the interpreter that line names only
-/// when its own argv[0] has "perl" in it (toke.c), so this perl runs itself again as
-/// `caravan-run`. The script is the program, as `perl FILE` makes it: $0, `caller`, `__END__`'s
-/// DATA and the exit status are what they'd be.
+/// perl hands a script whose #! line doesn't name perl to the interpreter that line names only when
+/// its own argv[0] has "perl" in it (toke.c), so this perl runs itself again as `caravan-run`.
 const RUN_SCRIPT: &str = r#"exec { $^X } "caravan-run", @ARGV; die "$^X: $!\n""#;
 
-/// Whether the file's #! line names perl (or it has none), so perl runs it itself.
+/// True for a file without a #! line too
 fn perl_shebang(path: &Path) -> bool {
     let mut head = [0u8; 256];
     let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
@@ -787,7 +699,6 @@ fn perl_shebang(path: &Path) -> bool {
     !first.starts_with("#!") || first.lines().next().is_some_and(|l| l.contains("perl"))
 }
 
-/// A hidden environment's cpanfile (a script's, a tool's), written when it changed
 pub(crate) fn write_cpanfile(dir: &Path, text: &str) -> Result<(), String> {
     let cf = dir.join("cpanfile");
     if std::fs::read_to_string(&cf).ok().as_deref() == Some(text) {
@@ -796,7 +707,6 @@ pub(crate) fn write_cpanfile(dir: &Path, text: &str) -> Result<(), String> {
     std::fs::write(&cf, text).map_err(|e| format!("{}: {e}", cf.display()))
 }
 
-/// `caravan run`'s -q / -v: the installs it makes say as much as it says
 static RUN_LEVEL: std::sync::OnceLock<Verbosity> = std::sync::OnceLock::new();
 
 pub fn set_run_verbosity(r: &RunArgs) {
@@ -805,14 +715,11 @@ pub fn set_run_verbosity(r: &RunArgs) {
     let _ = RUN_LEVEL.set(level);
 }
 
-/// `caravan run`'s output level; the default, when this isn't a run
 pub(crate) fn run_level() -> Verbosity {
     RUN_LEVEL.get().copied().unwrap_or(Verbosity::Normal)
 }
 
-/// An install of `ctx`'s project, from its root, with what it prints
-/// on stderr: stdout is the script's. For a script's environment, and `caravan run` installing
-/// its project first.
+/// What it prints goes to stderr: stdout is the script's
 pub(crate) fn install_quietly(ctx: Ctx, level: Verbosity, frozen: bool) -> ExitCode {
     let dir = ctx.root();
     let cwd = std::env::current_dir().ok();
@@ -821,7 +728,6 @@ pub(crate) fn install_quietly(ctx: Ctx, level: Verbosity, frozen: bool) -> ExitC
     }
     use std::io::Write;
     let _ = std::io::stdout().flush();
-    // stdout is restored before anything else writes to it
     let to_stderr = crate::platform::StdoutToStderr::start();
     let code = crate::project::run_at(ctx, level, Ok(ProjectCommand::Install { frozen }));
     let _ = std::io::stdout().flush();
@@ -832,8 +738,7 @@ pub(crate) fn install_quietly(ctx: Ctx, level: Verbosity, frozen: bool) -> ExitC
     code
 }
 
-/// `caravan run X`: X goes to the project's perl when it's a perl switch (-e, -MFoo), a .pl or
-/// .t file, or a file starting with a perl #! (which may name another perl); otherwise it's a
+/// A perl switch (-e, -MFoo), a .pl or .t file, or a file with a perl #!; anything else is a
 /// command, as with exec
 fn runs_with_perl(arg: &str) -> bool {
     if arg.starts_with('-') {
@@ -870,12 +775,10 @@ mod tests {
         assert!(parse(v(&["--with"])).is_err());
         assert!(parse(v(&["--frozen", "app.pl", "--frozen"])).unwrap().frozen, "--frozen before the target is caravan's");
         assert_eq!(parse(v(&["app.pl", "--frozen"])).unwrap().rest, v(&["app.pl", "--frozen"]));
-        // caravan's -q and -v before the target; after it they're the script's
         let r = parse(v(&["-q", "-vv", "--verbose", "s.pl", "-q", "-v"])).unwrap();
         assert!(r.quiet && r.verbose == 3);
         assert_eq!(r.rest, v(&["s.pl", "-q", "-v"]));
         assert_eq!(parse(v(&["-q", "--", "-e", "1"])).unwrap().rest, v(&["-e", "1"]));
-        // --test / --no-test before the target are refused: a run's install runs no tests
         assert!(parse(v(&["--test", "app.pl"])).unwrap_err().contains("caravan test-deps"));
         assert!(parse(v(&["--no-test", "app.pl"])).is_err());
         assert_eq!(parse(v(&["app.pl", "--test"])).unwrap().rest, v(&["app.pl", "--test"]));
@@ -932,7 +835,6 @@ mod tests {
         assert!(with_line("1Foo").is_err(), "not a module name");
         assert!(with_line("Foo'; system('x'); '").is_err());
         assert!(with_line(">=1").is_err());
-        // the targets caravan add takes
         assert_eq!(with_line("Foo/Bar.pm").unwrap(), "requires 'Foo::Bar';\n", "a module as perl names its file");
         assert_eq!(with_line("Foo@dist:AUTHOR/Foo-1.0.tar.gz").unwrap(), "requires 'Foo', dist => 'AUTHOR/Foo-1.0.tar.gz';\n");
         assert_eq!(with_line("Foo@git+https://example.com/Foo.git#v1").unwrap(), "requires 'Foo', git => 'https://example.com/Foo.git', ref => 'v1';\n");
@@ -969,7 +871,6 @@ mod tests {
         assert_eq!(perl_for("-e", false), v(&["perl"]));
     }
 
-    /// a `#!/usr/bin/env -S caravan run --script` file runs as perl's main program
     #[test]
     fn run_script_as_main() {
         let dir = crate::testutil::TempDir::new("run-script");
@@ -985,7 +886,6 @@ mod tests {
         assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// what the environment --with adds to a project must keep
     #[test]
     fn layer_checks() {
         use crate::snapshot::{Snapshot, SnapshotDist};
@@ -1017,8 +917,6 @@ mod tests {
         let e = check(&other, ok_env.clone()).unwrap_err();
         assert!(e.contains("pins Foo-1.0") && e.contains("has Foo-1.1"), "{e}");
 
-        // a package of the project's in an extra's dist: refused when the two builds have
-        // the same file, as they're on @INC; fine in a file of the extra's own
         let mut dup = layered.clone();
         dup.add(dist("Baz-3.0", "A/AU/AUTHOR/Baz-3.0.tar.gz", &[("Baz", "3.0"), ("Foo::Util", "3.0")]));
         assert_eq!(check(&dup, ok_env.clone()), Ok(()), "Baz-3.0 isn't on @INC: it hides nothing");

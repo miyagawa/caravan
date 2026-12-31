@@ -1,31 +1,14 @@
-//! What a command installs: a module (`Foo`, `Foo@1.2`, `'Foo>=1,<2'`) or a source, each
-//! typed when it's read. The main CLI's grammar (`caravan lib install`, `caravan lib look`,
-//! `caravan add`):
-//!
-//! ```text
-//! Foo  Foo@1.0  'Foo>=1,<2'        a module
-//! ./fork  ../x.tar.gz  /abs  ~/x   a local directory, or an archive, by what's there
-//! dist:AUTHOR/Foo-1.0.tar.gz       a PAUSE release                 dist => ...
-//! https://host/Foo-1.0.tar.gz      an archive URL                  url => ...
-//! git+https://host/repo[#REF]      a git repository, at a ref      git => ..., ref => ...
-//! Foo@SOURCE                       Foo, from one of those sources
-//! ```
-//!
-//! `dist:` is its keyword and a single colon, so `dist::Foo` is a module. Git is
-//! `git+TRANSPORT`, as pip and npm write it. Nothing else is guessed: an argument that isn't a module or a source is an
-//! error that suggests a spelling, and the filesystem is looked at only to check a source
-//! or to word an error. The front ends (`caravan cpanm`, `caravan cpm`) keep their own spellings,
-//! read by [`legacy`] into the same types. The resolver takes the types as they are
-//! (`Picker::target`).
+//! What a command installs: a module (`Foo`, `Foo@1.2`, `'Foo>=1,<2'`) or a source (`./fork`,
+//! `dist:AUTHOR/FILE`, a URL, `git+URL#REF`), typed when it's read.
+//! Nothing is guessed: the filesystem is looked at only to check a source or to word an error.
+//! The front ends keep their own spellings ([`legacy`]).
 
 use std::path::{Path, PathBuf};
 
-/// Where a target comes from, when it isn't a module looked up in an index
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// a PAUSE path, `AUTHOR/Foo-1.0.tar.gz`
     Dist(String),
-    /// an archive URL: http(s), or (from a front end, or a cpanfile) a `file:` URI
+    /// http(s), or (from a front end, or a cpanfile) a `file:` URI
     Url(String),
     Git { url: String, git_ref: Option<String> },
     /// a local archive, absolute
@@ -34,20 +17,18 @@ pub enum Source {
     Dir(PathBuf),
 }
 
-/// A module, with its requirement as CPAN::Meta::Requirements reads one (`== 1.2`,
-/// `>= 1, < 2`), or a source
+/// `version`: as CPAN::Meta::Requirements reads one (`== 1.2`, `>= 1, < 2`)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Module { name: String, version: Option<String> },
     Source(Source),
-    /// `Foo@SOURCE`: a source that must provide Foo
+    /// a source that must provide `name`
     Named { name: String, source: Source },
 }
 
-/// How a PAUSE path is named: the one place its spelling is set
 pub const DIST: &str = "dist:";
 
-/// `dist:payload` (not `dist::Foo`, a module)
+/// Not `dist::Foo`, a module
 fn dist_payload(arg: &str) -> Option<&str> {
     arg.strip_prefix(DIST).filter(|p| !p.starts_with(':'))
 }
@@ -65,7 +46,6 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// `p` with a leading `~/` (and `~\` on Windows) for the user's home directory
 fn expand_home(p: &str) -> Result<PathBuf, String> {
     let rest = p.strip_prefix("~/").or_else(|| if cfg!(windows) { p.strip_prefix("~\\") } else { None });
     match rest {
@@ -77,8 +57,7 @@ fn expand_home(p: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// A repository URL written without `git+` (`https://host/Foo.git`, `URL.git@REF`), as caravan
-/// spells it: `git+URL[#REF]`. None: it doesn't look like one.
+/// None: it doesn't look like a repository URL
 fn git_respelling(url: &str) -> Option<String> {
     if let Some(i) = url.rfind(".git@") {
         let r = &url[i + 5..];
@@ -97,7 +76,6 @@ pub fn pause_path(s: &str) -> Option<String> {
     ok.then(|| format!("{id}/{tail}"))
 }
 
-/// A git repository URL caravan can clone: a scheme it knows, or git's `user@host:path`
 fn is_repo_url(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     if ["https://", "http://", "ssh://", "git://", "file://"].iter().any(|p| l.starts_with(p)) {
@@ -109,8 +87,6 @@ fn is_repo_url(s: &str) -> bool {
     }
 }
 
-/// A path as written, as npm and pip take one: `./`, `../`, `/`, `~/`, and on Windows `.\`,
-/// `..\`, `\`, `C:\`, `C:/`. A module name never starts so.
 fn path_shaped(arg: &str) -> bool {
     let b = arg.as_bytes();
     let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
@@ -119,7 +95,6 @@ fn path_shaped(arg: &str) -> bool {
         || (cfg!(windows) && (arg.starts_with('\\') || arg.starts_with(".\\") || arg.starts_with("..\\") || arg.starts_with("~\\") || drive))
 }
 
-/// A local path: a directory, else an archive
 fn local(arg: &str) -> Result<Source, String> {
     let p = expand_home(arg)?;
     let abs = std::path::absolute(&p).map_err(|e| format!("{arg}: {e}"))?;
@@ -132,7 +107,6 @@ fn local(arg: &str) -> Result<Source, String> {
     }
 }
 
-/// The release `dist:payload` names, checked
 fn dist_source(payload: &str) -> Result<Source, String> {
     if payload.is_empty() {
         return Err(format!("{DIST} needs a PAUSE path after it, as in {DIST}MIYAGAWA/Plack-1.0050.tar.gz"));
@@ -147,7 +121,6 @@ fn dist_source(payload: &str) -> Result<Source, String> {
     Ok(Source::Dist(p))
 }
 
-/// `git+TRANSPORT[#REF]`'s repository and ref, checked
 fn git_source(payload: &str) -> Result<Source, String> {
     let (repo, git_ref) = match payload.split_once('#') {
         Some((_, "")) => return Err(format!("git+{payload}: no ref after #")),
@@ -168,15 +141,14 @@ fn git_source(payload: &str) -> Result<Source, String> {
     Ok(Source::Git { url: repo.to_string(), git_ref })
 }
 
-/// The source `arg` spells, if it spells one. Err: it looks like a source but isn't one
-/// caravan takes as written, with the spelling to use. Ok(None): it's no source (a module, or
-/// something the caller words an error for).
+/// Err: it looks like a source but isn't one caravan takes as written, with the spelling to
+/// use. Ok(None): it's no source.
 pub fn source(arg: &str) -> Result<Option<Source>, String> {
     let l = arg.to_ascii_lowercase();
     if let Some(payload) = dist_payload(arg) {
         return dist_source(payload).map(Some);
     }
-    // a file URL, or another tool's file:/dir: (a local path is written as one)
+    // a file URL, or another tool's file:/dir:
     for k in ["file:", "dir:", "file+", "dir+"] {
         if let Some(p) = l.strip_prefix(k).filter(|p| !p.starts_with(':')) {
             let p = &arg[arg.len() - p.len()..];
@@ -214,7 +186,6 @@ pub fn source(arg: &str) -> Result<Option<Source>, String> {
         let g = git_respelling(arg).unwrap_or_else(|| format!("git+{arg}"));
         return Err(format!("{arg}: a repository needs git+ before it: {g}"));
     }
-    // another tool's spelling, or a misspelt one: `url+...`, `dist+...`, `drit:...`
     let word = |w: &str| w.len() >= 2 && w.bytes().all(|b| b.is_ascii_lowercase());
     if let Some((kind, payload)) = arg.split_once(['+', ':'])
         && word(kind)
@@ -234,16 +205,14 @@ pub fn source(arg: &str) -> Result<Option<Source>, String> {
             None => format!("{arg}: unknown source kind {given} (caravan takes ./PATH, {DIST}AUTHOR/FILE, git+URL and http(s) URLs)"),
         });
     }
-    // a Windows path's drive letter, elsewhere
     if arg.len() > 2 && arg.as_bytes()[0].is_ascii_alphabetic() && arg.as_bytes()[1] == b':' && matches!(arg.as_bytes()[2], b'\\' | b'/') {
         return Err(format!("{arg}: a Windows path, and this isn't Windows"));
     }
     Ok(None)
 }
 
-/// The hint for `arg`, which has a `/` or names an archive but isn't written as a path or a
-/// source: `prefix` goes before each spelling (`Foo=` in caravan add). Nothing on disk changes
-/// it: `vendor/X.tar.gz` and `AUTHOR/X.tar.gz` look the same.
+/// `prefix` goes before each spelling. Nothing on disk changes the hint: `vendor/X.tar.gz` and
+/// `AUTHOR/X.tar.gz` look the same.
 fn path_hint(arg: &str, prefix: &str) -> String {
     let sep = if arg.contains('\\') && !arg.contains('/') { "\\" } else { "/" };
     let mut h = format!("For a local path: {prefix}.{sep}{arg}");
@@ -257,7 +226,6 @@ fn looks_like_path(arg: &str) -> bool {
     arg.contains(['/', '\\']) || crate::cpanfile_edit::is_archive(arg)
 }
 
-/// A module argument: `Foo`, `Foo@1.2`, `'Foo>=1.0,<2'`
 fn module(arg: &str) -> Result<Target, String> {
     if looks_like_path(arg) {
         return Err(format!("{arg} isn't a module name. {}", path_hint(arg, "")));
@@ -265,9 +233,8 @@ fn module(arg: &str) -> Result<Target, String> {
     crate::cpanfile_edit::parse_spec(arg).map(|s| Target::Module { name: s.module, version: s.version }).map_err(|e| format!("{e:#}"))
 }
 
-/// `arg` with a module written as perl names its file (`Foo/Bar.pm`, as in "Can't locate
-/// Foo/Bar.pm in @INC") as the module (`Foo::Bar`), keeping what follows an `@`. Not a
-/// path (`./x.pm`), nor `lib/Foo/Bar.pm`, which would be `lib::Foo::Bar`.
+/// `Foo/Bar.pm`, as in "Can't locate Foo/Bar.pm in @INC", as `Foo::Bar`, keeping what follows
+/// an `@`. Not a path (`./x.pm`), nor `lib/Foo/Bar.pm`, which would be `lib::Foo::Bar`.
 pub fn module_file(arg: &str) -> std::borrow::Cow<'_, str> {
     let (head, tail) = match arg.find('@') {
         Some(i) => arg.split_at(i),
@@ -285,9 +252,8 @@ pub fn module_file(arg: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// `Foo@SOURCE`, as npm's `name@spec`: the module, and what follows the first `@`, when
-/// that isn't a version (a digit, or `v` and a digit: `Foo@1.2`, `Foo@v1.2.3`). Only the
-/// first `@` splits: `Foo@git+git@host:me/Foo.git`.
+/// As npm's `name@spec`. Only the first `@` splits: `Foo@git+git@host:me/Foo.git`. None when a
+/// version follows it.
 fn split_named(arg: &str) -> Option<(&str, &str)> {
     let (m, rest) = arg.split_once('@')?;
     let b = rest.as_bytes();
@@ -295,7 +261,6 @@ fn split_named(arg: &str) -> Option<(&str, &str)> {
     (crate::module_name::is_package(m) && !rest.is_empty() && !version).then_some((m, rest))
 }
 
-/// `Foo@SOURCE`'s source, or what to write instead
 fn named_source(m: &str, rest: &str) -> Result<Source, String> {
     let repo = |e: String| match git_respelling(rest).filter(|_| rest.contains("://") || rest.contains('@')) {
         Some(g) if !rest.starts_with("git+") => format!("{m}@{rest}: a repository needs git+ before it: {m}@{g}"),
@@ -310,7 +275,7 @@ fn named_source(m: &str, rest: &str) -> Result<Source, String> {
     }
 }
 
-/// `Foo=X`: `=` binds nothing. What to write instead.
+/// `=` binds nothing. What to write instead.
 fn equals_hint(arg: &str) -> Option<String> {
     let (m, rest) = arg.split_once('=')?;
     if !crate::module_name::is_package(m) || rest.starts_with('=') {
@@ -328,8 +293,6 @@ fn equals_hint(arg: &str) -> Option<String> {
     })
 }
 
-/// A `caravan lib install` / `caravan lib look` argument: a module, a source on its own, or
-/// `Foo@SOURCE`, a source that must provide Foo
 pub fn parse_lib(arg: &str) -> Result<Target, String> {
     let arg = &*module_file(arg);
     if let Some(h) = equals_hint(arg) {
@@ -344,13 +307,11 @@ pub fn parse_lib(arg: &str) -> Result<Target, String> {
     module(arg)
 }
 
-/// A `caravan add` argument: a module, or `Foo@SOURCE`. `add_hint`: the module a source given
-/// alone most likely provides, for the error (read from a local dist's META).
+/// `add_hint`: the module a source given alone most likely provides, for the error
 pub fn parse_add(arg: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Result<(Target, Option<Source>), String> {
     parse_add_as(arg, "caravan add", add_hint)
 }
 
-/// [`parse_add`], for `cmd`, which its errors name: `caravan run --with` takes what `caravan add` takes
 pub fn parse_add_as(arg: &str, cmd: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Result<(Target, Option<Source>), String> {
     let arg = &*module_file(arg);
     if let Some(h) = equals_hint(arg) {
@@ -360,7 +321,6 @@ pub fn parse_add_as(arg: &str, cmd: &str, add_hint: impl Fn(&Source) -> Option<S
         return named_source(m, rest).map(|s| (Target::Module { name: m.to_string(), version: None }, Some(s)));
     }
     let src = match source(arg) {
-        // the old URL.git@REF: a repository, named as caravan add writes one
         Err(e) => match git_respelling(arg).filter(|_| !arg.starts_with("git+") && (arg.contains("://") || arg.contains('@'))) {
             Some(g) => return Err(format!("{arg}: a repository needs git+ before it, and {cmd} needs the module's name\nhelp: {cmd} Its::Module@{g}")),
             None => return Err(e),
@@ -374,9 +334,7 @@ pub fn parse_add_as(arg: &str, cmd: &str, add_hint: impl Fn(&Source) -> Option<S
     module(arg).map(|t| (t, None))
 }
 
-/// A front end's argument (`caravan cpanm`, `caravan cpm install`), read as cpanm and cpm read
-/// one: a URL, a git URL (`.git@REF`), a PAUSE path, a local file or directory that
-/// exists, `lib/Foo/Bar.pm`, or a module (`Foo@1.2`, `Foo~RANGE`)
+/// A front end's argument, read as cpanm and cpm read one
 pub fn legacy(arg: &str) -> Target {
     let mut module = arg.to_string();
     if module.to_ascii_lowercase().ends_with(".pm") && !Path::new(&module).exists() {
@@ -397,10 +355,8 @@ pub fn legacy(arg: &str) -> Target {
     if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("ftp://") || s.starts_with("file:") {
         return Target::Source(Source::Url(s.to_string()));
     }
-    // a directory or a file named as a path (`./Foo`, `/x/Foo`, `sub/Foo-1.0.tar.gz`), or a
-    // bare archive name (`Foo-1.0.tar.gz`). A bare word is a module even when a file or a
-    // directory has its name: `strict` with a ./strict file is the module (cpanminus #641,
-    // cpm #217, #252)
+    // A bare word is a module even when a file or a directory has its name: `strict` with a
+    // ./strict file is the module (cpanminus #641, cpm #217, #252)
     let p = Path::new(s);
     if s.starts_with('.') || s.contains('/') || (crate::cpanfile_edit::is_archive(s) && p.is_file()) {
         let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -441,7 +397,6 @@ mod tests {
         assert_eq!(parse_lib("Foo@1.2"), Ok(Target::Module { name: "Foo".into(), version: Some("== 1.2".into()) }));
         assert_eq!(parse_lib("Foo>=1,<2"), Ok(Target::Module { name: "Foo".into(), version: Some(">= 1, < 2".into()) }));
         assert_eq!(parse_lib("Foo==1"), Ok(Target::Module { name: "Foo".into(), version: Some("== 1".into()) }));
-        // a keyword and two colons: a module
         assert!(matches!(parse_lib("File::Spec"), Ok(Target::Module { .. })));
         assert!(matches!(parse_lib("dist::Foo"), Ok(Target::Module { .. })));
         assert!(matches!(parse_lib("file::Something"), Ok(Target::Module { .. })));
@@ -454,7 +409,6 @@ mod tests {
     fn sources() {
         assert_eq!(src("dist:MIYAGAWA/Plack-1.0.tar.gz"), Source::Dist("MIYAGAWA/Plack-1.0.tar.gz".into()));
         assert_eq!(src("dist:M/MI/MIYAGAWA/Plack-1.0.tar.gz"), Source::Dist("MIYAGAWA/Plack-1.0.tar.gz".into()));
-        // a bare http(s) URL is an archive URL, a forge's too: never a repository
         assert_eq!(src("https://x.org/Foo-1.tar.gz"), Source::Url("https://x.org/Foo-1.tar.gz".into()));
         assert_eq!(src("https://github.com/me/Foo/archive/v1.tar.gz"), Source::Url("https://github.com/me/Foo/archive/v1.tar.gz".into()));
         assert_eq!(src("git+https://github.com/me/Foo"), Source::Git { url: "https://github.com/me/Foo".into(), git_ref: None });
@@ -462,7 +416,6 @@ mod tests {
         assert_eq!(src("git+ssh://git@host/r#v1"), Source::Git { url: "ssh://git@host/r".into(), git_ref: Some("v1".into()) });
         assert_eq!(src("git+file:///srv/r.git"), Source::Git { url: "file:///srv/r.git".into(), git_ref: None });
         assert_eq!(src("git+https://u@host/r#a#b"), Source::Git { url: "https://u@host/r".into(), git_ref: Some("a#b".into()) });
-        // Foo@SOURCE: split at the first @
         assert_eq!(parse_lib("Foo@git+git@host:me/Foo.git#v1"), Ok(Target::Named { name: "Foo".into(), source: Source::Git { url: "git@host:me/Foo.git".into(), git_ref: Some("v1".into()) } }));
         assert_eq!(parse_lib("Foo@dist:ETHER/Foo-1.tar.gz"), Ok(Target::Named { name: "Foo".into(), source: Source::Dist("ETHER/Foo-1.tar.gz".into()) }));
         assert_eq!(parse_lib("Foo@https://x.org/Foo-1.tar.gz"), Ok(Target::Named { name: "Foo".into(), source: Source::Url("https://x.org/Foo-1.tar.gz".into()) }));
@@ -488,15 +441,12 @@ mod tests {
         assert!(err("git://host/repo").contains("git+git://host/repo"));
         assert!(err("ssh://host/repo").contains("git+ssh://host/repo"));
         assert!(err("git@github.com:me/Foo.git").contains("git+git@github.com:me/Foo.git"));
-        // a repository's URL without git+, the old spellings too
         assert_eq!(err("https://github.com/me/Foo.git"), "https://github.com/me/Foo.git: a repository needs git+ before it: git+https://github.com/me/Foo.git");
         assert_eq!(err("https://github.com/me/Foo.git@v1"), "https://github.com/me/Foo.git@v1: a repository needs git+ before it: git+https://github.com/me/Foo.git#v1");
         assert_eq!(err("git://host/Foo.git@v1"), "git://host/Foo.git@v1: a repository needs git+ before it: git+git://host/Foo.git#v1");
         assert_eq!(err("git+https://github.com/me/Foo.git@v1"), "git+https://github.com/me/Foo.git@v1: write the ref after #: git+https://github.com/me/Foo.git#v1");
         assert!(matches!(src("git+git@github.com:me/Foo.git"), Source::Git { .. }), "a user@ before the host isn't a ref");
-        // cpanm's file name for a module
         assert_eq!(err("lib/Foo/Bar.pm"), "lib/Foo/Bar.pm: write it as a module: Foo::Bar");
-        // a module as perl names its file
         assert_eq!(parse_lib("Foo/Bar.pm"), Ok(Target::Module { name: "Foo::Bar".into(), version: None }));
         assert_eq!(parse_lib("Foo.pm"), Ok(Target::Module { name: "Foo".into(), version: None }));
         assert_eq!(parse_lib("Foo/Bar.pm@1.0"), parse_lib("Foo::Bar@1.0"));
@@ -532,17 +482,13 @@ mod tests {
         std::fs::create_dir_all(d.join("fork")).unwrap();
         std::fs::write(d.join("X-1.tar.gz"), "").unwrap();
         let p = |s: &str| format!("{}/{s}", d.display());
-        // a path as written: a directory, or an archive, by what's there
         assert_eq!(src(&p("fork")), Source::Dir(d.join("fork")));
         assert_eq!(src(&p("X-1.tar.gz")), Source::File(d.join("X-1.tar.gz")));
         assert!(err(&p("missing")).contains("no such file or directory"));
         // a path, not a URI: %20 is literal
         assert!(err(&p("a%20b.tar.gz")).contains("no such file or directory"));
-        // Foo@PATH
         assert_eq!(parse_lib(&format!("Foo@{}", p("fork"))), Ok(Target::Named { name: "Foo".into(), source: Source::Dir(d.join("fork")) }));
-        // a module, whatever has its name here
         assert_eq!(parse_lib("lib"), Ok(Target::Module { name: "lib".into(), version: None }));
-        // . and .. are paths
         assert!(matches!(src("."), Source::Dir(_)));
         assert!(matches!(src(".."), Source::Dir(_)));
         assert!(matches!(parse_lib("Foo@."), Ok(Target::Named { source: Source::Dir(_), .. })));
@@ -550,7 +496,6 @@ mod tests {
 
     #[test]
     fn windows_drive_letters() {
-        // a drive letter is never a source kind
         assert!(cfg!(windows) || err("C:\\dists\\Foo.tar.gz").contains("a Windows path"));
         assert!(!err("C:\\dists\\Foo.tar.gz").contains("unknown source kind"));
     }
@@ -601,7 +546,6 @@ mod tests {
         assert_eq!(legacy("git://x/y.git@abc"), Target::Source(Source::Git { url: "git://x/y.git".into(), git_ref: Some("abc".into()) }));
         assert_eq!(legacy("git@github.com:a/b.git@v1"), Target::Source(Source::Git { url: "git@github.com:a/b.git".into(), git_ref: Some("v1".into()) }));
         assert_eq!(legacy("https://github.com/a/b.git"), Target::Source(Source::Git { url: "https://github.com/a/b.git".into(), git_ref: None }));
-        // a bare word is a module, with a directory of its name here or not
         assert_eq!(legacy("lib"), Target::Module { name: "lib".into(), version: None });
     }
 }

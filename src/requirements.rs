@@ -1,12 +1,9 @@
-//! CPAN::Meta::Requirements-style version requirements: "1.2" (>= 1.2), "== 1.2",
-//! ">= 1.0, < 2.0, != 1.5", and merging of several requirements for one module.
+//! CPAN::Meta::Requirements-style version requirements, and merging of several for one module.
 
 use crate::version::Version;
 use std::collections::BTreeMap;
 
-/// A version range, modeled on CPAN::Meta::Requirements' _Range::Range / _Range::Exact:
-/// a minimum (>=), a maximum (<=), exclusions (!=), or one exact version (==).
-/// `> x` is stored as minimum x plus exclusion x (and `< x` likewise), as CMR does.
+/// `> x` is stored as minimum x plus exclusion x (and `< x` likewise), as CPAN::Meta::Requirements does.
 #[derive(Clone, Debug, Default)]
 pub struct Requirement {
     pub minimum: Option<Version>,
@@ -17,20 +14,19 @@ pub struct Requirement {
 
 impl Requirement {
 
-    /// Parse a requirement string. "" / "0" / undef mean any version.
+    /// "" / "0" / undef mean any version.
     pub fn parse(s: &str) -> Result<Requirement, String> {
         let mut req = Requirement::default();
         req.add_string(s)?;
         Ok(req)
     }
 
-    /// add_string_requirement: merge a requirement string into this one.
     pub fn add_string(&mut self, s: &str) -> Result<(), String> {
         let s = s.trim();
         if s.is_empty() || s == "undef" {
             return self.add_minimum(Version::zero());
         }
-        // split /\s*,\s*/: trailing empty fields go, any other empty one is an error (CMR)
+        // trailing empty fields go, any other empty one is an error (CMR)
         let mut parts: Vec<&str> = s.split(',').map(str::trim).collect();
         while parts.last().is_some_and(|p| p.is_empty()) {
             parts.pop();
@@ -161,9 +157,8 @@ impl Requirement {
         }
     }
 
-    /// Merge `other` in (CPAN::Meta::Requirements' add_requirements): Err on a conflict
-    /// (`== 1` and `>= 2`, `== 1` and `== 2`, `>= 3` and `< 2`), leaving this one unchanged.
-    /// Ranges that only narrow (`>= 1` and `< 3`) merge.
+    /// Err on a conflict (`== 1` and `>= 2`), leaving this one unchanged. Ranges that only narrow
+    /// merge.
     pub fn try_merge(&mut self, other: &Requirement) -> Result<(), String> {
         let mut r = self.clone();
         if let Some(e) = &other.exact {
@@ -211,15 +206,13 @@ impl Requirement {
     }
 }
 
-/// module => requirement, in a stable order.
 #[derive(Clone, Debug, Default)]
 pub struct Requirements {
     pub map: BTreeMap<String, String>,
 }
 
 impl Requirements {
-    /// add_string_requirement; Err on a conflict or an unparsable requirement (the map is
-    /// left unchanged).
+    /// Err on a conflict or an unparsable requirement, with the map unchanged.
     pub fn try_add(&mut self, module: &str, req: &str) -> Result<(), String> {
         try_add_to(&mut self.map, module, req)
     }
@@ -235,13 +228,9 @@ impl Requirements {
         }
     }
 
-    /// The lenient [`try_add`](Self::try_add), for sets gathered across dists or from built
-    /// artifacts (Carmel's missing requirements, a snapshot's, a built artifact's phases),
-    /// where two dists asking for different ranges is the resolver's to report, as cpanm's
-    /// merge_with warns and leaves it to CPAN::Meta::Check: a conflicting or unparsable
-    /// requirement leaves the one already there (an unparsable one is kept as written when
-    /// it's the only one, and a parsable one replaces it). One dist's own requirements and
-    /// the user's cpanfile are merged strictly (Prereqs::merged_requirements, with_features).
+    /// The lenient [`try_add`](Self::try_add), for sets gathered across dists: a conflicting or
+    /// unparsable requirement leaves the one already there. One dist's own requirements and the
+    /// user's cpanfile are merged strictly.
     pub fn add(&mut self, module: &str, req: &str) {
         let Ok(new) = Requirement::parse(req) else {
             self.map.entry(module.to_string()).or_insert_with(|| req.to_string());
@@ -258,8 +247,6 @@ impl Requirements {
     }
 }
 
-/// add_string_requirement into a module => requirement map: Err on a conflict or an
-/// unparsable requirement, with the map left unchanged.
 pub fn try_add_to(map: &mut BTreeMap<String, String>, module: &str, req: &str) -> Result<(), String> {
     let mut r = match map.get(module) {
         Some(existing) => Requirement::parse(existing)?,
@@ -270,9 +257,8 @@ pub fn try_add_to(map: &mut BTreeMap<String, String>, module: &str, req: &str) -
     Ok(())
 }
 
-/// Err unless each version in a requirement string is one version.pm reads (its LAX form),
-/// as CPAN::Meta::Requirements needs: `1.x` or `1.2abc` die there, where
-/// [`Version::parse`] reads their leading digits.
+/// Err unless version.pm reads each version (its LAX form): `1.x` dies there, where
+/// [`Version::parse`] reads the leading digits.
 pub fn check_versions(req: &str) -> Result<(), String> {
     for part in req.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let v = part.trim_start_matches(['<', '>', '=', '!']).trim();
@@ -283,13 +269,12 @@ pub fn check_versions(req: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A requirement as a message shows it: `>= 2` rather than CMR's bare `2`.
+/// `>= 2` rather than CMR's bare `2`.
 pub fn display(req: &str) -> String {
     let r = req.trim();
     if r.starts_with(['<', '>', '=', '!']) { r.to_string() } else { format!(">= {r}") }
 }
 
-/// Merge two requirement strings (as CPAN::Meta::Requirements::add_string_requirement).
 pub fn merge_strings(a: &str, b: &str) -> String {
     match (Requirement::parse(a), Requirement::parse(b)) {
         (Ok(mut x), Ok(y)) => {
@@ -318,7 +303,6 @@ mod tests {
         assert!(!Requirement::parse("> 2").unwrap().accepts_str("1.200"));
     }
 
-    /// `undef` in a list is version->new("undef"): 0, as CPAN::Meta::Requirements prints it
     #[test]
     fn undef_in_a_list_prints_as_zero() {
         for (req, shown) in [("undef,", "0"), ("undef, 1", "1"), ("undef", "0"), (">= undef, < 2", "< 2"), ("== undef", "== 0")] {
@@ -346,7 +330,6 @@ mod tests {
 
     #[test]
     fn conflicts_fail_and_narrowing_merges() {
-        // as CPAN::Meta::Requirements 2.145: these croak
         for (a, b) in [("== 1.00", ">= 2"), ("== 1", "== 2"), (">= 3", "< 2"), ("== 1", "!= 1"), ("< 1", "== 2")] {
             let mut x = Requirement::parse(a).unwrap();
             assert!(x.try_merge(&Requirement::parse(b).unwrap()).is_err(), "{a} + {b}");
@@ -356,7 +339,6 @@ mod tests {
             assert!(r.try_add("M", b).is_err(), "{a} + {b}");
             assert_eq!(r.get("M"), Some(Requirement::parse(a).unwrap().as_string().as_str()));
         }
-        // and these narrow
         for (a, b, want) in [(">= 1", "< 3", ">= 1, < 3"), ("== 1.00", ">= 0.5", "== 1.00"), ("1", "2", "2"), (">= 1, < 3", "!= 2", ">= 1, < 3, != 2")] {
             let mut r = Requirements::default();
             r.try_add("M", a).unwrap();
@@ -382,14 +364,12 @@ mod tests {
 
     #[test]
     fn lenient_add_keeps_what_it_has() {
-        // a dist's META: a conflict keeps the first, never "any"
         let mut r = Requirements::default();
         r.add("M", "== 1.00");
         r.add("M", ">= 2");
         assert_eq!(r.get("M"), Some("== 1.00"));
         r.add("M", "garbage ==");
         assert_eq!(r.get("M"), Some("== 1.00"));
-        // an unparsable one alone is kept as written; a parsable one replaces it
         r.add("N", "== ");
         assert_eq!(r.get("N"), Some("== "));
         r.add("N", "1.5");

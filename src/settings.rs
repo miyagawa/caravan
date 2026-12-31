@@ -1,13 +1,7 @@
-//! The settings read below the project's install, where no `Ctx` reaches: `disable` (the
-//! engine, the rollout, unpacking, distroprefs), `perl.download` (perl selection), the
-//! cooldown (the picker) and the step timeouts (the engine). A `Settings` is the command
-//! line's and the CARAVAN_ variables' values (CARAVAN_DISABLE, CARAVAN_NO_PERL_DOWNLOAD, CARAVAN_COOLDOWN,
-//! CARAVAN_COOLDOWN_EXEMPT, CARAVAN_CONFIGURE_TIMEOUT, CARAVAN_BUILD_TIMEOUT, CARAVAN_TEST_TIMEOUT,
-//! CARAVAN_RETRIES, CARAVAN_INDEX_MAX_AGE), and for a
-//! main CLI project its caravan.toml under them. Each install carries its own (`Ctx::settings`,
-//! then `Options::settings` into the engine and the Picker), so only the project's work sees
-//! its caravan.toml: the front ends, `caravan lib`, scripts' and tools' environments get
-//! `Settings::env()`. Each value is worked out once, when first read.
+//! The settings read below the project's install, where no `Ctx` reaches: the command line's
+//! and the CARAVAN_ variables' values, and a project's caravan.toml under them.
+//! Each install carries its own, so only the project's work sees its caravan.toml: the rest get
+//! `Settings::env()`.
 
 use crate::caravan_toml::{env_bool, env_list, pick, show_list, Config, Setting};
 use std::sync::{Arc, OnceLock};
@@ -16,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 pub struct Settings(Arc<Inner>);
 
 struct Inner {
-    /// the project's caravan.toml; None: the command line and the environment alone
+    /// None: the command line and the environment alone
     file: Option<Arc<Config>>,
     disable: OnceLock<Vec<String>>,
     enable: OnceLock<Vec<String>>,
@@ -27,8 +21,6 @@ struct Inner {
     index_max_age: OnceLock<Result<u64, String>>,
 }
 
-/// The names in `list` (from `from`, CARAVAN_DISABLE or a caravan.toml line) that aren't build
-/// shortcuts: a warning each, once a run, and the run goes on without them
 fn warn_unknown_names(list: &[String], from: &str) {
     static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let mut warned = crate::sync::lock(&WARNED);
@@ -42,21 +34,18 @@ fn warn_unknown_names(list: &[String], from: &str) {
     }
 }
 
-/// The names in a disable or enable list that are neither `all` nor a build shortcut's
-/// (`reference::DISABLE` and `reference::ENABLE`: either list takes the names of both, so a
-/// shortcut can be named whichever way it is by default)
+/// Either list takes the names of both, so a shortcut can be named whichever way it is by
+/// default.
 fn unknown_names(list: &[String]) -> impl Iterator<Item = &str> {
     list.iter().map(String::as_str).filter(|n| *n != "all" && !crate::reference::DISABLE.iter().chain(crate::reference::ENABLE).any(|(k, _)| k == n))
 }
 
-/// A setting that's wrong and that no one checked at startup (`Settings::check`) ends the command
+/// For a caller that didn't `check` at startup
 fn bad_setting(e: &str) -> ! {
     eprintln!("error: {e}");
     std::process::exit(2)
 }
 
-/// The variable's value and its name, unless it's unset or blank; an error when it isn't
-/// `what` it must be
 fn env_parsed<T>(var: &str, what: &str, parse: impl Fn(&str) -> Option<T>) -> Result<Option<(T, String)>, String> {
     match std::env::var(var) {
         Ok(v) if !v.trim().is_empty() => match parse(&v) {
@@ -67,11 +56,10 @@ fn env_parsed<T>(var: &str, what: &str, parse: impl Fn(&str) -> Option<T>) -> Re
     }
 }
 
-/// How many more times a download that failed in a way that can pass (a 5xx or 429, a
-/// timeout, a dropped connection) is tried, by default
+/// For a 5xx or 429, a timeout or a dropped connection
 pub const RETRIES: u32 = 2;
 
-/// Seconds a configure, build or test step may go without output; 0: no limit
+/// Seconds a step may go without output; 0: no limit
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timeouts {
     pub configure: u64,
@@ -80,9 +68,8 @@ pub struct Timeouts {
 }
 
 impl Default for Timeouts {
-    /// cpanm's for a build and its tests. A configure gets 300s, not cpanm's 60: a
-    /// Makefile.PL that compiles a library without a word (JavaScript::QuickJS) can take
-    /// over 60s while other dists build beside it.
+    /// cpanm's, but a configure gets 300s, not 60: a Makefile.PL that compiles a library without a
+    /// word (JavaScript::QuickJS) can take over 60s while other dists build beside it.
     fn default() -> Timeouts {
         Timeouts { configure: 300, build: 3600, test: 1800 }
     }
@@ -101,13 +88,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The command line's and the environment's, for work that isn't a main CLI project's
+    /// For work that isn't a main CLI project's
     pub fn env() -> Settings {
         static ENV: OnceLock<Settings> = OnceLock::new();
         ENV.get_or_init(|| Settings::new(None)).clone()
     }
 
-    /// A main CLI project's: its caravan.toml under the command line and the environment
     pub fn project(file: Arc<Config>) -> Settings {
         Settings::new(Some(file))
     }
@@ -120,17 +106,15 @@ impl Settings {
         self.0.file.as_deref()
     }
 
-    /// CARAVAN_TRACE names where a project's settings come from; the rest have no caravan.toml
+    /// Only a project's settings are traced: the rest have no caravan.toml
     fn traced(&self) -> bool {
         self.0.file.is_some()
     }
 
-    /// CARAVAN_DISABLE, else caravan.toml's `disable`, else none
     pub fn disable(&self) -> &[String] {
         self.0.disable.get_or_init(|| self.shortcut_names("install.disable", "CARAVAN_DISABLE", |c| &c.disable))
     }
 
-    /// CARAVAN_ENABLE, else caravan.toml's `enable`, else none
     pub fn enable(&self) -> &[String] {
         self.0.enable.get_or_init(|| self.shortcut_names("install.enable", "CARAVAN_ENABLE", |c| &c.enable))
     }
@@ -146,24 +130,18 @@ impl Settings {
         list
     }
 
-    /// One of the names in `reference::ENABLE` (or all) is in CARAVAN_ENABLE or caravan.toml's
-    /// `enable`: a build shortcut that's off unless asked for. `disable` wins when it names
-    /// it too, or all.
+    /// `disable` wins when it names the shortcut too, or all.
     pub fn enabled(&self, name: &str) -> bool {
         debug_assert!(crate::reference::ENABLE.iter().any(|(n, _)| *n == name), "{name} isn't in reference::ENABLE");
         self.enable().iter().any(|s| s == name || s == "all") && !self.disable().iter().any(|s| s == name || s == "all")
     }
 
-    /// One of the names in `reference::DISABLE` (or all) is in CARAVAN_DISABLE or caravan.toml's
-    /// `disable`: turn off one of caravan's departures from cpanm's build, to measure what it's
-    /// worth
+    /// Turns off one of caravan's departures from cpanm's build, to measure what it's worth
     pub fn disabled(&self, name: &str) -> bool {
         debug_assert!(crate::reference::DISABLE.iter().any(|(n, _)| *n == name), "{name} isn't in reference::DISABLE");
         self.disable().iter().any(|s| s == name || s == "all")
     }
 
-    /// Whether caravan may download a perl it needs, and why not: CARAVAN_NO_PERL_DOWNLOAD, else
-    /// caravan.toml's `perl.download`, else it may
     fn perl_download(&self) -> &(bool, String) {
         self.0.perl_download.get_or_init(|| {
             let env = env_bool("CARAVAN_NO_PERL_DOWNLOAD").map(|no| ((!no, "CARAVAN_NO_PERL_DOWNLOAD is set".to_string()), "CARAVAN_NO_PERL_DOWNLOAD".to_string()));
@@ -172,23 +150,18 @@ impl Settings {
         })
     }
 
-    /// Why a missing perl isn't downloaded; None when it may be
+    /// None when a missing perl may be downloaded
     pub fn perl_download_off(&self) -> Option<&str> {
         let (on, why) = self.perl_download();
         (!on).then_some(why.as_str())
     }
 
-    /// The cooldown in effect; one that doesn't parse ends the command (`check` says so at
-    /// startup; this is for a caller that didn't)
     pub fn cooldown(&self) -> &crate::cooldown::Policy {
         self.0.cooldown.get_or_init(|| {
             crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref()).unwrap_or_else(|e| bad_setting(&e))
         })
     }
 
-    /// The step timeouts: CARAVAN_CONFIGURE_TIMEOUT / CARAVAN_BUILD_TIMEOUT / CARAVAN_TEST_TIMEOUT,
-    /// else caravan.toml's `configure-timeout` / `build-timeout` / `test-timeout`, else the
-    /// defaults. An error when a variable isn't a number (`check` says so at startup)
     fn timeouts_checked(&self) -> &Result<Timeouts, String> {
         self.0.timeouts.get_or_init(|| {
             let d = Timeouts::default();
@@ -205,14 +178,10 @@ impl Settings {
         })
     }
 
-    /// The step timeouts in effect (`timeouts_checked`); a bad variable a caller didn't
-    /// `check` ends the command
     pub fn timeouts(&self) -> Timeouts {
         self.timeouts_checked().clone().unwrap_or_else(|e| bad_setting(&e))
     }
 
-    /// The download retries: CARAVAN_RETRIES, else caravan.toml's `install.retries`, else
-    /// `RETRIES`. An error when the variable isn't a number (`check` says so at startup)
     fn retries_checked(&self) -> &Result<u32, String> {
         self.0.retries.get_or_init(|| {
             let env = env_parsed("CARAVAN_RETRIES", "a number of retries (0: none)", |v| v.trim().parse().ok())?;
@@ -221,16 +190,12 @@ impl Settings {
         })
     }
 
-    /// The download retries in effect (`retries_checked`); a bad CARAVAN_RETRIES a caller
-    /// didn't `check` ends the command
     pub fn retries(&self) -> u32 {
         self.retries_checked().clone().unwrap_or_else(|e| bad_setting(&e))
     }
 
-    /// How long a package index's cached copy is used without asking its server whether
-    /// it's still current, in seconds: CARAVAN_INDEX_MAX_AGE, else caravan.toml's
-    /// `install.index-max-age`, else 0 (asked on every run that looks modules up). An error
-    /// when the variable isn't an age (`check` says so at startup)
+    /// Seconds an index's cached copy is used without asking its server; 0: asked on every run that
+    /// looks modules up
     fn index_max_age_checked(&self) -> &Result<u64, String> {
         self.0.index_max_age.get_or_init(|| {
             let env = env_parsed("CARAVAN_INDEX_MAX_AGE", "a time such as 1h or 30m, or a number of seconds (0: check on every run)", |v| crate::caravan_toml::parse_age(v).ok())?;
@@ -239,16 +204,12 @@ impl Settings {
         })
     }
 
-    /// The index max age in effect (`index_max_age_checked`); a bad CARAVAN_INDEX_MAX_AGE a
-    /// caller didn't `check` ends the command
     pub fn index_max_age(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.index_max_age_checked().clone().unwrap_or_else(|e| bad_setting(&e)))
     }
 
-    /// Check the settings that can be wrong, at startup: a bad CARAVAN_COOLDOWN or caravan.toml
-    /// `cooldown` fails the command before it does anything, not when the first release is
-    /// looked up, a bad CARAVAN_*_TIMEOUT before the first build, and a bad
-    /// CARAVAN_RETRIES or CARAVAN_INDEX_MAX_AGE before the first download
+    /// At startup, so a bad setting fails the command before it does anything, not at the first
+    /// lookup, build or download.
     pub fn check(&self) -> Result<(), String> {
         crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref())?;
         self.retries_checked().clone()?;
@@ -256,8 +217,6 @@ impl Settings {
         self.timeouts_checked().clone().map(|_| ())
     }
 
-    /// CARAVAN_TRACE: the settings in effect and where each came from, as a project command
-    /// starts (`enter_project`)
     pub fn trace(&self) {
         crate::trace::mark(|| self.cooldown().describe());
         self.disable();

@@ -2,35 +2,27 @@
 
 use super::*;
 
-/// Which cpanfile features a main CLI command installs
 #[derive(Clone, Default)]
 pub enum FeatureChoice {
-    /// caravan update, add, run...: what the last install chose, when it was chosen explicitly;
-    /// otherwise what it inherited, as it reads now (`Default`)
+    /// what the last install chose explicitly, else as `Default`
     #[default]
     Keep,
-    /// a plain caravan install: caravan.toml's `features`, else none
+    /// caravan.toml's `features`, else none
     Default,
-    /// caravan install --feature NAME (repeated) / --no-features
     Explicit(Vec<String>),
-    /// caravan install --all-features
     All,
 }
 
-/// Where a feature selection came from, as env.json's `features_from` records it: chosen on
-/// the command line ("explicit"), or inherited ("CARAVAN_FEATURES", "caravan.toml", or "default":
-/// none). An inherited one follows them when they change; an explicit one stays until the
-/// next caravan install chooses again.
+/// env.json's `features_from` for a selection made on the command line: it stays until the next
+/// caravan install chooses again. An inherited one follows what it came from.
 pub(crate) const FEATURES_EXPLICIT: &str = "explicit";
 
-/// The first of `want` that isn't in `names`, as an error names it, with the ones there are
 fn unknown_feature(want: &[String], names: &[String]) -> Option<String> {
     let bad = want.iter().find(|w| !names.contains(w))?;
     let list = if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) };
     Some(format!("'{bad}'{list}"))
 }
 
-/// The features a project inherits (`Ctx::inherited_features`), each one the cpanfile's
 fn default_features(ctx: &Ctx, names: &[String]) -> Result<(Vec<String>, &'static str, String)> {
     let (want, Some(at)) = ctx.inherited_features() else {
         return Ok((vec![], "default", "default".into()));
@@ -41,8 +33,7 @@ fn default_features(ctx: &Ctx, names: &[String]) -> Result<(Vec<String>, &'stati
     Ok((want, if at == "CARAVAN_FEATURES" { "CARAVAN_FEATURES" } else { "caravan.toml" }, at))
 }
 
-/// The features env.json records and whether they were chosen explicitly; an env.json from
-/// before `features_from` counts a selection as explicit, unless it's empty (the default)
+/// An env.json from before `features_from` counts a selection as explicit, unless it's empty
 pub(crate) fn recorded_features(env: &serde_json::Value) -> (Vec<String>, bool) {
     let list: Vec<String> = env["features"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
     let explicit = match env["features_from"].as_str() {
@@ -52,7 +43,6 @@ pub(crate) fn recorded_features(env: &serde_json::Value) -> (Vec<String>, bool) 
     (list, explicit)
 }
 
-/// The line naming the modules of the cpanfile's `recommends` and `suggests` an install skipped
 fn optional_note(recommends: &BTreeSet<&str>, suggests: &BTreeSet<&str>) -> Option<String> {
     let rels: Vec<(&str, &BTreeSet<&str>)> = [("recommends", recommends), ("suggests", suggests)].into_iter().filter(|(_, m)| !m.is_empty()).collect();
     if rels.is_empty() {
@@ -63,17 +53,11 @@ fn optional_note(recommends: &BTreeSet<&str>, suggests: &BTreeSet<&str>) -> Opti
     Some(format!("Skipped the cpanfile's {}. {}", named.join("; "), optional_advice(&lines.join(" and "))))
 }
 
-/// How to have caravan install take what a cpanfile's `recommends` or `suggests` lines name
 pub(crate) fn optional_advice(lines: &str) -> String {
     format!("To install them, change the {lines} lines to `requires`, inside a cpanfile `feature` if they're optional")
 }
 
 impl App {
-    /// the main CLI: the cpanfile features installed (on @INC, in local/), as uv
-    /// installs extras: caravan.toml's `features`, else none, unless asked for. `caravan install
-    /// --feature NAME` / `--all-features` / `--no-features` choose them; the other commands
-    /// keep what the last install chose explicitly (.caravan/env.json), and follow caravan.toml
-    /// when the last install inherited them (`FeatureChoice`).
     pub(super) fn selected_features(&self) -> Result<Vec<String>> {
         Ok(self.selected_features_from()?.0)
     }
@@ -84,7 +68,6 @@ impl App {
         Ok(self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect())
     }
 
-    /// `selected_features`, and env.json's `features_from` for them
     pub(super) fn selected_features_from(&self) -> Result<(Vec<String>, &'static str)> {
         if let Some(f) = self.ctx.features.get() {
             return Ok(f.clone());
@@ -111,10 +94,7 @@ impl App {
         Ok(self.ctx.features.get_or_init(|| (chosen, from)).clone())
     }
 
-    /// `caravan install`'s note after its summary: the modules the cpanfile's `recommends` and
-    /// `suggests` lines name, which an install skips, for its phases and the features
-    /// selected. Not one the cpanfile requires too, or that a dependency brought in or this
-    /// perl's core has at the version asked. What the dependencies recommend isn't said.
+    /// Not a module that a dependency brought in or this perl's core has at the version asked.
     pub(super) fn note_optional(&self) -> Result<()> {
         if crate::event::errors_only() {
             return Ok(());
@@ -143,8 +123,7 @@ impl App {
         Ok(())
     }
 
-    /// The main CLI's install summary: a dist added or changed in the snapshot only for a
-    /// cpanfile feature the install didn't select (so not on @INC) says which, as
+    /// Marks what changed only for a feature that isn't selected, as
     /// `+ Cpanel-JSON-XS 4.86 (feature json, not selected)`
     pub(super) fn mark_unselected_features(&self, graph: &ResolvedGraph, changes: &mut [crate::event::Change]) -> Result<()> {
         let left_out = self.unselected_features()?;

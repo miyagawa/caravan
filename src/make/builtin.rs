@@ -1,13 +1,7 @@
-//! The commands of a MakeMaker Makefile that make does in its own process, where their
-//! behaviour is known exactly: `true`, `touch`, `chmod`, `rm -f`, `cp`, `mv`, `mkdir -p`,
-//! `echo`, and perl's `ExtUtils::Command` (`mkpath`, `touch`, `rm_f`, `rm_rf`, `cp`, `mv`,
-//! `chmod`), `ExtUtils::Install::pm_to_blib`, `MY->fixin`, `ExtUtils::Mkbootstrap` and
-//! `ExtUtils::Command::MM::cp_nonempty`.
+//! The commands of a MakeMaker Makefile that make does in its own process.
 //!
-//! Each returns None for anything outside the plain case it knows (an option, a directory
-//! where a file was expected, an error of any kind), and the real command then runs, with
-//! its own messages and exit status. So each does nothing the real command wouldn't redo
-//! the same way.
+//! Each returns None for anything outside the plain case it knows, and the real command then
+//! runs. So each does nothing the real command wouldn't redo the same way.
 
 use super::job::Ctx;
 use std::path::{Path, PathBuf};
@@ -22,21 +16,18 @@ pub fn run(ctx: &Ctx, argv: &[String]) -> Option<i32> {
     unix::run(ctx, argv)
 }
 
-/// Whether AutoSplit could split a module: only one that names AutoLoader. perl, which
-/// reads the module's header to decide, then runs the command
+/// AutoSplit could only split a module that names AutoLoader: perl then runs the command
 pub fn uses_autoloader(text: &[u8]) -> bool {
     text.windows(10).any(|w| w == b"AutoLoader")
 }
 
-/// perl's `\s` on a line
 fn trim_start(s: &[u8]) -> &[u8] {
     let n = s.iter().take_while(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x0b)).count();
     &s[n..]
 }
 
-/// The first line of a script as `MY->fixin` rewrites it (ExtUtils::MM_Unix 7.10 and
-/// later), for an interpreter named perl. None: the file stays as it is, or this isn't a
-/// case decided here
+/// As `MY->fixin` rewrites it (ExtUtils::MM_Unix 7.10 and later). Some(None): the file stays as
+/// it is. None: this isn't a case decided here
 pub fn fixed_shebang(first_line: &[u8], startperl: &str, perlpath: &str, sharpbang: &str) -> Option<Option<Vec<u8>>> {
     // $line =~ s/^\s*\#!\s*// or it's not a script
     let t = trim_start(first_line);
@@ -70,21 +61,16 @@ pub fn fixed_shebang(first_line: &[u8], startperl: &str, perlpath: &str, sharpba
     Some(Some(out))
 }
 
-/// The second field of perl's `split ' ', $s, 2`, given what follows the first: None when
-/// there's none
 fn trim_start_split(rest: &[u8]) -> Option<&[u8]> {
     let n = rest.iter().take_while(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)).count();
     (n > 0).then(|| &rest[n..])
 }
 
-/// `-e` scripts of the perl commands done here
 #[derive(Debug, PartialEq)]
 pub enum PerlCall<'a> {
     Command(&'a str),
-    /// autodir; the arguments are the from/to pairs
     PmToBlib(&'a str),
     Fixin,
-    /// BASEEXT
     Mkbootstrap(&'a str),
     CpNonempty,
 }
@@ -92,8 +78,6 @@ pub enum PerlCall<'a> {
 const PM_FILTER_LINES: [&str; 4] =
     ["$i=0; $n=$#ARGV; $i++ until $i > $n or $ARGV[$i] eq q{--};", "die q{Failed to find -- in }.join(q{|},@ARGV) if $i > $n;", "@parts=splice @ARGV,0,$i+1;", "pop @parts; $filter=join q{ }, map qq{\"$_\"}, @parts;"];
 
-/// A `perl [-I...] -MModule -e SCRIPT [--] ARGS` command line as one of the calls done
-/// here, its `-I` directories and its arguments
 pub fn perl_call(argv: &[String]) -> Option<(PerlCall<'_>, Vec<&str>, &[String])> {
     let name = Path::new(&argv[0]).file_name()?.to_str()?;
     if !argv[0].starts_with('/') || !name.starts_with("perl") || !Path::new(&argv[0]).is_file() {
@@ -141,8 +125,7 @@ pub fn perl_call(argv: &[String]) -> Option<(PerlCall<'_>, Vec<&str>, &[String])
     let call = match module {
         "ExtUtils::Command" if matches!(script, "mkpath" | "touch" | "rm_f" | "rm_rf" | "cp" | "mv" | "chmod") => PerlCall::Command(script),
         "ExtUtils::Install" => {
-            // pm_to_blib({@ARGV}, 'blib/lib/auto', q[FILTER], '755'), the filter also as
-            // '...' and the mode left out by older MakeMakers; only without a filter
+            // older MakeMakers write the filter as '...' and leave the mode out
             let s = script.strip_prefix("pm_to_blib({@ARGV}, '")?.strip_suffix(")")?;
             let (autodir, s) = s.split_once("', ")?;
             let s = if filter_in_argv { s.strip_prefix("$filter")? } else { s.strip_prefix("q[]").or_else(|| s.strip_prefix("''"))? };
@@ -166,24 +149,19 @@ pub fn perl_call(argv: &[String]) -> Option<(PerlCall<'_>, Vec<&str>, &[String])
     Some((call, inc, rest))
 }
 
-/// Whether one of the directories has its own copy of a module, which the command would
-/// load in place of perl's
+/// Its own copy of a module, which the command would load in place of perl's
 fn shadowed(ctx: &Ctx, inc: &[&str], module_path: &str) -> bool {
     let env: Vec<String> = ["PERL5LIB", "PERLLIB"].iter().filter_map(|k| ctx.env_get(k)).collect();
     let sep = if cfg!(windows) { ';' } else { ':' };
     inc.iter().copied().chain(env.iter().flat_map(|v| v.split(sep))).filter(|d| !d.is_empty()).any(|d| ctx.cwd.join(d).join(module_path).exists())
 }
 
-/// The mode ExtUtils::Install's pm_to_blib makes directories with, read from the copy of
-/// the module that the perl would load (`-I`, PERL5LIB, then its own libraries): 0755,
-/// or 0777 where a distribution's perl leaves the mode out (Debian's does). None when the
-/// module isn't found, makes them some other way, or is a version caravan make isn't checked
-/// with (`INSTALL_CHECKED`): perl then runs the command.
+/// The mode ExtUtils::Install's pm_to_blib makes directories with: 0755, or 0777 where a
+/// distribution's perl leaves the mode out (Debian's does). None: perl runs the command.
 fn pm_to_blib_dir_mode(ctx: &Ctx, perl: &str, inc: &[&str]) -> Option<u32> {
     let cfg = ctx.host.perl_config(Path::new(perl))?;
     let (version, archname) = (cfg.get("version").filter(|v| !v.is_empty())?, cfg.get("archname").filter(|a| !a.is_empty())?);
-    // a directory of -I or PERL5LIB comes after its own version and architecture
-    // subdirectories, as perl puts them in @INC
+    // as perl puts them in @INC: its version and architecture subdirectories first
     let with_subdirs = |d: &str, dirs: &mut Vec<PathBuf>| {
         let d = ctx.cwd.join(d);
         dirs.extend([d.join(version).join(archname), d.join(version), d.join(archname)]);
@@ -191,8 +169,8 @@ fn pm_to_blib_dir_mode(ctx: &Ctx, perl: &str, inc: &[&str]) -> Option<u32> {
     };
     let mut dirs: Vec<PathBuf> = vec![];
     inc.iter().for_each(|d| with_subdirs(d, &mut dirs));
-    // PERL5OPT's -I come next (Caravan's own are there); with any other switch but
-    // Caravan's own -M, or with PERLLIB in use, what perl loads is perl's to say
+    // with any switch in PERL5OPT but -I and Caravan's own -M, or with PERLLIB in use, what
+    // perl loads is perl's to say
     for word in ctx.env_get("PERL5OPT").unwrap_or_default().split_whitespace() {
         match word.strip_prefix("-I") {
             Some(d) if !d.is_empty() => with_subdirs(d, &mut dirs),
@@ -205,7 +183,6 @@ fn pm_to_blib_dir_mode(ctx: &Ctx, perl: &str, inc: &[&str]) -> Option<u32> {
         None if ctx.env_get("PERLLIB").is_some_and(|l| !l.is_empty()) => return None,
         None => {}
     }
-    // then the perl's own @INC as it was read, else its library directories
     match cfg.get("inc").filter(|i| !i.is_empty()) {
         Some(inc) => dirs.extend(inc.lines().filter(|d| !d.is_empty() && *d != ".").map(|d| ctx.cwd.join(d))),
         None => dirs.extend(["sitearchexp", "sitelibexp", "vendorarchexp", "vendorlibexp", "archlibexp", "privlibexp"].iter().filter_map(|k| cfg.get(*k)).filter(|d| !d.is_empty()).map(PathBuf::from)),
@@ -213,12 +190,11 @@ fn pm_to_blib_dir_mode(ctx: &Ctx, perl: &str, inc: &[&str]) -> Option<u32> {
     let file = dirs.iter().map(|d| d.join("ExtUtils/Install.pm")).find(|f| f.is_file())?;
     let meta = file.metadata().ok()?;
     let key = (file.clone(), meta.len(), meta.modified().ok());
-    // what the file says: the mode, and whether its version is a checked one
     type Seen = std::sync::Mutex<Vec<((PathBuf, u64, Option<std::time::SystemTime>), (Option<u32>, bool))>>;
     static SEEN: Seen = std::sync::Mutex::new(vec![]);
     let seen = SEEN.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
     let read = || -> Option<(Option<u32>, bool)> {
-        // not cached when it can't be read; its POD may not be UTF-8
+        // its POD may not be UTF-8
         let bytes = std::fs::read(&file).ok()?;
         let text = String::from_utf8_lossy(&bytes);
         let has = |s: &str| text.contains(s);
@@ -240,7 +216,6 @@ fn pm_to_blib_dir_mode(ctx: &Ctx, perl: &str, inc: &[&str]) -> Option<u32> {
     mode.filter(|_| checked || ctx.env_get("CARAVAN_MAKE_NO_FALLBACK").is_some())
 }
 
-/// `$VERSION` as ExtUtils/Install.pm sets it (`our $VERSION = '2.22';`)
 fn install_version(text: &str) -> Option<&str> {
     let line = text.lines().find(|l| l.trim_start().trim_start_matches("our ").starts_with("$VERSION"))?;
     let value = line.split_once('=')?.1.trim_start();
@@ -302,7 +277,6 @@ mod unix {
         CString::new(p.as_os_str().as_bytes()).ok()
     }
 
-    /// Set a file's times: None for now
     fn utimes(p: &Path, times: Option<(i64, i64)>) -> Option<()> {
         let c = cpath(p)?;
         let ts = times.map(|(a, m)| [libc::timespec { tv_sec: a as libc::time_t, tv_nsec: 0 }, libc::timespec { tv_sec: m as libc::time_t, tv_nsec: 0 }]);
@@ -311,8 +285,7 @@ mod unix {
         (r == 0).then_some(())
     }
 
-    /// touch(1) without options, or ExtUtils::Command::touch with `secs` (it sets whole
-    /// seconds): make the file if it isn't there, else set its times
+    /// With `secs`, as ExtUtils::Command::touch: it sets whole seconds
     fn touch(p: &Path, secs: Option<i64>) -> Option<()> {
         match p.metadata() {
             Ok(m) if secs.is_none() && m.is_dir() => return utimes(p, None),
@@ -322,12 +295,10 @@ mod unix {
         std::fs::OpenOptions::new().append(true).create(true).mode(0o666).open(p).ok()?;
         match secs {
             Some(t) => utimes(p, Some((t, t))),
-            // a new file has the time it was made
             None => Some(()),
         }
     }
 
-    /// rm -f / rm -rf of something that isn't a directory
     fn remove_file(p: &Path) -> Option<()> {
         match p.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(()),
@@ -336,8 +307,8 @@ mod unix {
         }
     }
 
-    /// cp(1) of one regular file (`keep_mode`: a new file gets the source's mode, under
-    /// the umask), or File::Copy::copy (a new file is 0666 under the umask)
+    /// `keep_mode`: a new file gets the source's mode under the umask, as cp(1) has it; else
+    /// 0666, as File::Copy::copy has it
     fn cp(from: &Path, to: &Path, keep_mode: bool) -> Option<()> {
         let fm = from.metadata().ok().filter(|m| m.is_file())?;
         let to = match to.metadata() {
@@ -375,7 +346,6 @@ mod unix {
         std::fs::rename(from, &to).ok()
     }
 
-    /// `mkdir -p` and File::Path::mkpath: whether it made anything
     fn mkpath(p: &Path, mode: u32) -> Option<bool> {
         if p.is_dir() {
             return Some(false);
@@ -387,11 +357,9 @@ mod unix {
     fn perl(ctx: &Ctx, argv: &[String]) -> Option<i32> {
         let (call, inc, args) = perl_call(argv)?;
         let at = |a: &str| ctx.cwd.join(a);
-        // perl's own wildcard expansion (ExtUtils::Command::expand_wildcards)
         if !matches!(call, PerlCall::PmToBlib(_)) && args.iter().any(|a| a.contains(['*', '?'])) {
             return None;
         }
-        // a switch in PERL5OPT other than Caravan's own is perl's to act on
         if !ctx.env_get("PERL5OPT").unwrap_or_default().split_whitespace().all(|w| w.starts_with("-I") || w.starts_with("-MCaravan::")) {
             return None;
         }
@@ -406,9 +374,7 @@ mod unix {
                         let t = now_secs();
                         all(args, |a| touch(&at(a), Some(t)))
                     }
-                    // `next unless -f $file`
                     "rm_f" => all(args, |a| if at(a).is_file() { std::fs::remove_file(at(a)).ok() } else { Some(()) }),
-                    // rmtree of what exists (`-e`), here only of a file
                     "rm_rf" => all(args, |a| if at(a).exists() { remove_file(&at(a)) } else { Some(()) }),
                     "cp" if args.len() == 2 => cp(&at(&args[0]), &at(&args[1]), false).map(|_| 0),
                     "mv" if args.len() == 2 => mv(&at(&args[0]), &at(&args[1])).map(|_| 0),
@@ -449,7 +415,6 @@ mod unix {
                 if shadowed(ctx, &inc, "ExtUtils/Command/MM.pm") || args.len() != 3 {
                     return None;
                 }
-                // `return 0 unless -s $args[0]`
                 if !at(&args[0]).metadata().is_ok_and(|m| m.len() > 0) {
                     return Some(0);
                 }
@@ -476,9 +441,7 @@ mod unix {
         (unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0).then_some(())
     }
 
-    /// ExtUtils::Install::pm_to_blib without a filter: copy each `from` to its `to` unless
-    /// it's there unchanged, with the source's times (whole seconds) and mode 0444, plus
-    /// the execute bits if the source has any. A module that AutoSplit would split leaves
+    /// ExtUtils::Install::pm_to_blib without a filter. A module that AutoSplit would split leaves
     /// the whole command to perl.
     fn pm_to_blib(ctx: &Ctx, autodir: &str, args: &[String], dir_mode: u32) -> Option<i32> {
         if args.len() % 2 != 0 {
@@ -503,7 +466,6 @@ mod unix {
             if from.ends_with(".pm") != to.ends_with(".pm") {
                 return None;
             }
-            // a destination that isn't a file, before anything is written
             let dst = ctx.cwd.join(to);
             if dst.symlink_metadata().is_ok() && !dst.metadata().is_ok_and(|m| m.is_file()) {
                 return None;
@@ -558,7 +520,6 @@ mod unix {
         Some(0)
     }
 
-    /// `MY->fixin(FILE)`: rewrite a script's `#!` line to this perl
     fn fixin(ctx: &Ctx, perl: &str, file: &Path) -> Option<i32> {
         let cfg = ctx.host.perl_config(Path::new(perl))?;
         if cfg.get("eunicefix").map(String::as_str) != Some(":") {
@@ -618,19 +579,15 @@ mod tests {
         assert_eq!(fix("#!/usr/bin/perl5.36"), Some(Some(b"#!/opt/perl/bin/perl\n".to_vec())));
         assert_eq!(fix("use strict;"), Some(None));
         assert_eq!(fix(""), Some(None));
-        // another interpreter is looked up on PATH: perl's to do
         assert_eq!(fix("#!/bin/sh"), None);
         assert_eq!(fix("#!/usr/bin/env perl"), None);
         assert_eq!(fix("#!/usr/bin/perlbrew"), None);
-        // a startperl that isn't a plain #! line (`eval 'exec ...'`) gives perlpath
         assert_eq!(fixed_shebang(b"#!perl", "eval 'exec perl -S $0'", "/p/perl", "#!"), Some(Some(b"#!/p/perl\n".to_vec())));
     }
 
-    // a perl is named by an absolute path with `/`
     #[cfg(unix)]
     #[test]
     fn perl_calls() {
-        // a file named perl that's there stands in for one
         let dir = crate::testutil::TempDir::new("make-perl-call");
         std::fs::write(dir.join("perl"), "").unwrap();
         let perl = dir.join("perl").to_string_lossy().into_owned();
@@ -642,7 +599,6 @@ mod tests {
         let a = v(&[perl, "-Iinc", "-MExtUtils::Install", "-e", "pm_to_blib({@ARGV}, 'blib/lib/auto', q[], '755')", "--", "a", "b"]);
         let (call, inc, rest) = perl_call(&a).unwrap();
         assert_eq!((call, inc, rest.len()), (PerlCall::PmToBlib("blib/lib/auto"), vec!["inc"], 2));
-        // MakeMaker 7.76's, without and with a PM_FILTER
         let mut a = v(&[perl, "-MExtUtils::Install"]);
         for line in PM_FILTER_LINES {
             a.extend(v(&["-e", line]));

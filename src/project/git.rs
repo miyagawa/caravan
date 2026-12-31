@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// Which of the cpanfile's git sources `caravan update` asks for their ref's commit again
 #[derive(Default)]
 pub(super) enum GitRefresh {
     #[default]
@@ -12,24 +11,17 @@ pub(super) enum GitRefresh {
     Named(HashSet<String>),
 }
 
-/// What a run knows of the cpanfile's git sources
 #[derive(Default)]
 pub(super) struct GitState {
-    /// the commit each one builds, shared with the Pickers: the snapshot's, a full commit ID
-    /// the ref is, what `git ls-remote` said the ref names (`resolve_git_pins`), or what a
-    /// clone found
+    /// the commit each one builds, shared with the Pickers
     pub(super) revs: crate::resolve::picker::GitRevs,
-    /// `caravan update`: which ones ask their repository again rather than keep the
-    /// snapshot's commit
     pub(super) refresh: RefCell<GitRefresh>,
     /// the ones whose repository was asked this run (`git_key`)
     asked: RefCell<HashSet<String>>,
-    /// the snapshot's dists with no PAUSE path, read once (`snapshot_unindexed`)
     unindexed: OnceLock<Vec<SnapshotDist>>,
 }
 
 impl App {
-    /// The snapshot's dist built from git that provides `module`
     pub(super) fn snapshot_git(&self, module: &str) -> Option<&SnapshotDist> {
         self.snapshot_unindexed(module).filter(|d| d.git.is_some())
     }
@@ -40,7 +32,6 @@ impl App {
         dists.iter().find(|d| d.provides.contains_key(module))
     }
 
-    /// Does `caravan update` ask the repository of `module`'s git source again
     fn git_refreshes(&self, module: &str) -> bool {
         match &*self.state.git.refresh.borrow() {
             GitRefresh::None => false,
@@ -49,10 +40,7 @@ impl App {
         }
     }
 
-    /// The commit a cpanfile git source builds, as far as it's known without asking its
-    /// repository: already worked out this run, the ref when it's a full commit
-    /// ID, or the snapshot's commit when it was recorded for this URL and ref (not when
-    /// `caravan update` asks again)
+    /// The commit a cpanfile git source builds, as far as it's known without asking its repository
     pub(super) fn git_rev_known(&self, module: &str, url: &str, git_ref: Option<&str>) -> Option<String> {
         let key = crate::resolve::picker::git_key(url, git_ref);
         if let Some(c) = self.state.git.revs.lock().unwrap().get(&key) {
@@ -73,14 +61,9 @@ impl App {
         Some(c)
     }
 
-    /// Before a resolve builds anything: the commit of each cpanfile git source the snapshot
-    /// doesn't record (a new one, a changed URL or ref, an older caravan's snapshot) or that
-    /// `caravan update` asks for again, from `git ls-remote`, which clones nothing, so a commit
-    /// that's built already is used as it is. A ref ls-remote can't name (an abbreviated
-    /// commit ID) or a repository it can't reach is left to the clone, which finds the
-    /// commit. `--frozen` takes the snapshot's commit; one recorded for another URL or ref
-    /// than the cpanfile's is an error, and a snapshot with none (an older caravan's) builds
-    /// what the ref names now, with a warning.
+    /// `git ls-remote` clones nothing, so a commit that's built already is used as it is. A ref it
+    /// can't name (an abbreviated commit ID) or a repository it can't reach is left to the clone.
+    /// With `--frozen`, a snapshot with no commit (an older caravan's) builds what the ref names now.
     pub(super) fn resolve_git_pins(&self) -> Result<()> {
         let Ok(cf) = self.cpanfile() else { return Ok(()) };
         for (m, o) in &cf.options {
@@ -121,7 +104,6 @@ impl App {
                     }
                     self.state.git.revs.lock().unwrap().insert(key, c);
                 }
-                // the clone checks the ref out and finds its commit
                 Ok(None) => {}
                 Err(e) => {
                     if refresh {
@@ -133,9 +115,7 @@ impl App {
         Ok(())
     }
 
-    /// What the snapshot records for a build from git: its repository (credentials
-    /// masked), the ref the cpanfile asks for it at, and the commit. None for a build an
-    /// older caravan made, which didn't record its commit.
+    /// None for a build an older caravan made, which didn't record its commit.
     pub(super) fn snapshot_git_source(&self, a: &Artifact) -> Option<crate::snapshot::GitSource> {
         let (url, built_ref) = a.git()?;
         let rev = a.git_rev()?.to_string();

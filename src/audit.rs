@@ -1,39 +1,8 @@
-//! `caravan audit`: cpanfile.snapshot's dists against the CPAN Security Group's
-//! advisories.
-//!
-//! Two feeds, both the CPAN Security Group's, each cached in caravan's cache dir. `caravan audit`,
-//! `audit fix`, `update` and `list --outdated` ask for each again on every run, with the
-//! validators the server sent (a 304 costs a tenth of a second or so); `caravan diff` and
-//! `audit --offline` read the cache only. `CARAVAN_NO_AUDIT=1` turns off the checks other
-//! commands make on the side (update, list --outdated, diff); `caravan audit` still runs.
-//!
-//! * the cpan-security-advisory release file (a GitHub release every week or two): every
-//!   advisory, those against C libraries a dist bundles (DBD-SQLite's sqlite, Tk's libpng)
-//!   among them, with fixed_versions. CPAN::Audit ships the same data.
-//! * the live feed MetaCPAN indexes (butterfly.cpansec.org): new CVEs as they're published,
-//!   some before they have a CPANSA id, but without the bundled-library advisories. Fetched
-//!   through cpanmetadb.plackperl.org's CDN, which caches it for up to an hour and gzips it
-//!   (7.4 MB, about 780 KB compressed), answering conditional requests with 304.
-//!
-//! An advisory in both (the same CPANSA id, or a CVE the same dist already has) comes from
-//! the live feed, the newer of the two.
-//!
-//! A dist is affected as CPAN::Audit decides (Query::advisories_for, Version::in_range):
-//! one of the affected ranges includes its version and none of the fixed ones does; a range
-//! is ANDed comparisons (`>=1.0,<2`), a bare version means `>=`, versions compare as
-//! version.pm does, and a range that doesn't parse includes nothing. The live feed's `=V`
-//! reads as `==V`, as MetaCPAN reads it. Unlike CPAN::Audit, the snapshot's version itself
-//! is checked, not the releases the data lists, so a release newer than the data is still
-//! caught by an open range.
-//!
-//! A project's caravan.toml acknowledges single advisories (`[[audit.ignore]]`): an
-//! entry's id, the advisory's own or one of its CVEs, isn't reported for any dist, by `caravan audit`, `audit fix` or the checks other
-//! commands make, and doesn't count toward `caravan audit`'s exit status; `caravan audit` says
-//! how many it hid, and `--json` lists them. An entry's `until` date is UTC, and its
-//! acknowledgement ends as that date starts: from then on the advisory reports again,
-//! saying the acknowledgement expired. An entry whose id affects no snapshot dist is
-//! warned about (once both feeds were read), not an error. `caravan audit ack ID` adds an
-//! entry: a CVE id it's given is written as the advisory's own id.
+//! `caravan audit`: cpanfile.snapshot's dists against the CPAN Security Group's advisories.
+//! The live feed has new CVEs first; only the release file has fixed_versions and the advisories
+//! against C libraries a dist bundles.
+//! A dist is affected as CPAN::Audit decides, but the snapshot's version itself is checked, not the
+//! releases the data lists, so an open range still catches a release newer than the data.
 
 use crate::version::{is_lax, Version};
 use anyhow::{anyhow, Result};
@@ -44,18 +13,14 @@ use std::path::{Path, PathBuf};
 const RELEASE_URL: &str = "https://github.com/briandfoy/cpan-security-advisory/releases/latest/download/cpan-security-advisory.json";
 const LIVE_URL: &str = "https://cpanmetadb.plackperl.org/cpansa/cpansa.json";
 
-/// How a command gets the advisory data
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fetch {
-    /// a conditional request for each feed (audit, audit fix, update, list --outdated)
     Refresh,
-    /// the cached copies only, no network (diff, audit --offline); a feed not cached yet is
-    /// left out without a warning (Data::missing names it)
+    /// no network; a feed not cached yet is left out without a warning (Data::missing names it)
     CachedOnly,
 }
 
-/// The checks commands other than `caravan audit` make on the side (update's report, list
-/// --outdated's notes, diff's section) are on unless CARAVAN_NO_AUDIT is set.
+/// The checks commands other than `caravan audit` make on the side
 pub fn passive_enabled() -> bool {
     std::env::var_os("CARAVAN_NO_AUDIT").is_none_or(|v| v.is_empty() || v == "0")
 }
@@ -72,7 +37,6 @@ pub struct Advisory {
     pub affected: Vec<String>,
     pub fixed: Vec<String>,
     pub references: Vec<String>,
-    /// "release" or "live"
     pub source: &'static str,
 }
 
@@ -82,7 +46,6 @@ impl Advisory {
         severity_rank(self.severity.as_deref())
     }
 
-    /// "critical", "high", "medium", "low" or "unrated"
     fn severity_label(&self) -> String {
         if self.rank() < 4 { self.severity.as_deref().unwrap_or_default().to_ascii_lowercase() } else { "unrated".into() }
     }
@@ -91,13 +54,11 @@ impl Advisory {
         includes(&self.affected, version) && !includes(&self.fixed, version)
     }
 
-    /// No release fixes it, as far as the advisory says: its affected range is open above
-    /// and no fixed range is given
+    /// As far as the advisory says: its affected range is open above and no fixed range is given
     pub fn unfixed(&self) -> bool {
         self.affects("999999999")
     }
 
-    /// the description's first line, cut at a word near 110 characters (--json has it all)
     fn summary(&self) -> String {
         let line = self.description.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
         if line.chars().count() <= 110 {
@@ -178,9 +139,8 @@ pub fn from_live(v: &Value) -> Vec<Advisory> {
     out
 }
 
-/// The live feed's advisories, then the release file's that it doesn't have. The live feed
-/// has no fixed versions: a live advisory takes the release file's for the same one (by id,
-/// else by dist and CVE) when both give the same affected versions, so they agree.
+/// The live feed wins. It has no fixed versions: a live advisory takes the release file's when both
+/// give the same affected versions.
 pub fn merge(release: Vec<Advisory>, live: Vec<Advisory>) -> Vec<Advisory> {
     let ids: HashSet<String> = live.iter().map(|a| a.id.clone()).collect();
     let cves: HashSet<(String, String)> = live.iter().flat_map(|a| a.cves.iter().map(|c| (a.dist.clone(), c.clone()))).collect();
@@ -203,10 +163,8 @@ pub fn merge(release: Vec<Advisory>, live: Vec<Advisory>) -> Vec<Advisory> {
     out
 }
 
-/// version->parse: what it accepts, else nothing. Leading space is skipped; the version
-/// may be followed by space or `;`, `{` or `}`, nothing else ("1.0-TRIAL" dies); a dotted
-/// version may end in a bare `_` (`v0.1.5_`, which old PDF-API2 releases have) where
-/// is_lax wants digits after it.
+/// As version->parse: a dotted version may end in a bare `_` (`v0.1.5_`, which old PDF-API2
+/// releases have), which is_lax refuses
 fn parse(s: &str) -> Option<Version> {
     let s = s.trim_start();
     let end = s.find(|c: char| c.is_whitespace() || matches!(c, ';' | '{' | '}')).unwrap_or(s.len());
@@ -223,8 +181,7 @@ fn parse(s: &str) -> Option<Version> {
 /// CPAN::Audit::Version::in_range, with `=` for `==` as well
 pub fn in_range(version: &str, range: &str) -> bool {
     let Some(v) = parse(version) else { return false };
-    // split /\s*,\s*/: the whitespace next to a comma goes, the string's own ends keep
-    // theirs; trailing empty fields go, a leading or middle one stays (and matches nothing)
+    // split /\s*,\s*/: trailing empty fields go, a leading or middle one stays (and matches nothing)
     let parts: Vec<&str> = range.split(',').collect();
     let last = parts.len() - 1;
     let mut ands: Vec<&str> = parts
@@ -269,11 +226,9 @@ pub fn includes(ranges: &[String], version: &str) -> bool {
     ranges.iter().any(|r| in_range(version, r))
 }
 
-/// A feed's cached copy, asked for again first unless the cache alone is wanted. A failed
-/// fetch falls back to the copy there is, with a warning.
 fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &str) -> Result<Value> {
-    // the copy we have, kept when a download comes back empty or cut short: a bad file in
-    // its place would leave every later run without the feed
+    // kept for when a download comes back empty or cut short: a bad file in its place would leave
+    // every later run without the feed
     let cached = || crate::paths::read_json(file);
     let before = if fetch == Fetch::Refresh { cached() } else { None };
     if fetch == Fetch::Refresh {
@@ -296,7 +251,6 @@ fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &s
                     Ok(v)
                 }
                 None => {
-                    // nothing to fall back to: drop it, so the next run fetches it again
                     let _ = std::fs::remove_file(file);
                     Err(anyhow!("{}: {e}", file.display()))
                 }
@@ -305,7 +259,6 @@ fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &s
     }
 }
 
-/// A feed with no copy in the cache
 #[derive(Debug)]
 struct Missing(String);
 
@@ -317,20 +270,17 @@ impl std::fmt::Display for Missing {
 
 impl std::error::Error for Missing {}
 
-/// An advisory a project's caravan.toml acknowledges (`[[audit.ignore]]`)
 #[derive(Clone, Debug)]
 pub struct Ack {
     pub id: String,
     pub reason: String,
     /// "YYYY-MM-DD" (UTC): reported again from this date on
     pub until: Option<String>,
-    /// `path:line` of the entry
     pub at: String,
 }
 
 impl Ack {
-    /// The entry names the advisory: its id, or one of its CVEs (so an entry written as a
-    /// CVE still matches once the advisory has a CPANSA id)
+    /// By CVE too, so an entry written as one still matches once the advisory has a CPANSA id
     pub fn names(&self, a: &Advisory) -> bool {
         self.id == a.id || a.cves.contains(&self.id)
     }
@@ -339,26 +289,20 @@ impl Ack {
 #[derive(Default)]
 pub struct Data {
     pub advisories: BTreeMap<String, Vec<Advisory>>,
-    /// the release file's date, and the newest advisory in the live feed
     pub release_date: Option<String>,
     pub live_newest: Option<String>,
-    /// with Fetch::CachedOnly: the feeds that aren't cached yet
     pub missing: Vec<String>,
     /// a feed couldn't be read: stale acknowledgements aren't warned about
     pub partial: bool,
-    /// the project's caravan.toml acknowledgements
     pub acks: Vec<Ack>,
     /// "YYYY-MM-DD", UTC: what `until` is compared with
     pub today: String,
 }
 
-/// Today's date in UTC, "YYYY-MM-DD"
 pub fn today_utc() -> String {
     crate::clock::ymd(crate::clock::now_secs())
 }
 
-/// The advisory data, with the acknowledgements of the project's caravan.toml (`toml`): every
-/// command that reports advisories gets them here
 pub fn load_data(cache: &Path, fetch: Fetch, toml: Option<&crate::caravan_toml::Config>) -> Result<Data> {
     let mut data = load_feeds(cache, fetch)?;
     data.acks = toml.map(|c| c.audit_ignore.iter().map(|i| Ack { id: i.id.clone(), reason: i.reason.clone(), until: i.until.clone(), at: c.at(i.line) }).collect()).unwrap_or_default();
@@ -367,14 +311,12 @@ pub fn load_data(cache: &Path, fetch: Fetch, toml: Option<&crate::caravan_toml::
 }
 
 fn load_feeds(cache: &Path, fetch: Fetch) -> Result<Data> {
-    // --cached is offline: the copies cached before. Mirror-only fetches them, as
-    // the feeds are fetched whole and send no package names
+    // --cached is offline. Mirror-only fetches the feeds: they send no package names
     let fetch = if crate::sources::allowed(crate::sources::Service::Cpansa) { fetch } else { Fetch::CachedOnly };
     let http = crate::http::Http::new();
     let dir = cache.join("audit");
     let rel_url = std::env::var("CARAVAN_AUDIT_RELEASE_URL").unwrap_or_else(|_| RELEASE_URL.into());
     let live_url = std::env::var("CARAVAN_AUDIT_FEED_URL").unwrap_or_else(|_| LIVE_URL.into());
-    // both at once: each is a round trip or two even when it hasn't changed
     let (rel, live) = std::thread::scope(|s| {
         let rel = s.spawn(|| load(&http, &rel_url, &dir.join("cpan-security-advisory.json"), fetch, "advisory release file"));
         let live = load(&http, &live_url, &dir.join("cpansa-feed.json"), fetch, "live advisory feed");
@@ -420,7 +362,6 @@ fn severity_rank(s: Option<&str>) -> usize {
     }
 }
 
-/// A snapshot dist an advisory affects
 pub struct Hit<'a> {
     pub dist: String,
     pub version: String,
@@ -430,40 +371,32 @@ pub struct Hit<'a> {
 }
 
 impl Data {
-    /// The advisories affecting `version` of `dist` that caravan.toml doesn't acknowledge, most
-    /// severe first
     pub fn affecting(&self, dist: &str, version: &str) -> Vec<&Advisory> {
         let mut found = self.affecting_all(dist, version);
         found.retain(|a| self.acknowledged(a).is_none());
         found
     }
 
-    /// Every advisory affecting `version` of `dist`, acknowledged or not
     fn affecting_all(&self, dist: &str, version: &str) -> Vec<&Advisory> {
         let mut found: Vec<&Advisory> = self.advisories.get(dist).into_iter().flatten().filter(|a| a.affects(version)).collect();
         found.sort_by(|a, b| severity_rank(a.severity.as_deref()).cmp(&severity_rank(b.severity.as_deref())).then(b.reported.cmp(&a.reported)).then(a.id.cmp(&b.id)));
         found
     }
 
-    /// caravan.toml's acknowledgement of advisory `a`, while in effect (before its `until`):
-    /// of several, the one that lasts longest (no `until` first)
+    /// Of several in effect, the one that lasts longest (no `until` first)
     pub fn acknowledged(&self, a: &Advisory) -> Option<&Ack> {
         self.acks.iter().filter(|k| k.names(a) && k.until.as_ref().is_none_or(|u| self.today < *u)).max_by_key(|k| (k.until.is_none(), k.until.clone()))
     }
 
-    /// caravan.toml's acknowledgement of advisory `a`, once its `until` has come (none while
-    /// another entry for it is in effect)
+    /// None while another entry for it is in effect
     pub fn expired(&self, a: &Advisory) -> Option<&Ack> {
         if self.acknowledged(a).is_some() {
             return None;
         }
-        // the one that ended last: the advisory reports from then on
         self.acks.iter().filter(|k| k.names(a) && k.until.as_ref().is_some_and(|u| self.today >= *u)).max_by(|x, y| x.until.cmp(&y.until))
     }
 
-    /// The advisories affecting a snapshot dist that `id` names (an advisory id or a CVE, or
-    /// a pattern of one where `*` is any text: `CPANSA-Net-Server-*`), with the dist's name and
-    /// version
+    /// `id` is an advisory id or a CVE, where `*` is any text
     pub fn named_in<'a>(&'a self, snapshot: &crate::snapshot::Snapshot, id: &str) -> Vec<(&'a Advisory, String, String)> {
         let mut out = vec![];
         for d in &snapshot.dists {
@@ -481,7 +414,6 @@ impl Data {
     }
 }
 
-/// A snapshot dist's advisory that caravan.toml acknowledges
 pub struct Acked<'a> {
     pub dist: String,
     pub version: String,
@@ -490,8 +422,7 @@ pub struct Acked<'a> {
     pub ack: &'a Ack,
 }
 
-/// The snapshot's advisories caravan.toml acknowledges, and the acknowledgements whose id
-/// affects no snapshot dist (none when a feed couldn't be read: the id may be in it)
+/// The second list is empty when a feed couldn't be read: the id may be in it
 pub fn acknowledged<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) -> (Vec<Acked<'a>>, Vec<&'a Ack>) {
     let mut acked = vec![];
     let mut seen: HashSet<&str> = HashSet::new();
@@ -513,7 +444,6 @@ pub fn acknowledged<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) ->
     (acked, stale)
 }
 
-/// `caravan audit`'s line for the advisories caravan.toml hid, and a warning for each stale entry
 pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot, ids: bool) -> Option<String> {
     let (acked, stale) = acknowledged(data, snapshot);
     for k in stale {
@@ -531,7 +461,6 @@ pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot, id
     Some(format!("{line}: {}", ids.join(", ")))
 }
 
-/// `id` is `pattern`, where a `*` in the pattern is any text
 pub fn id_matches(pattern: &str, id: &str) -> bool {
     let mut parts = pattern.split('*');
     let first = parts.next().unwrap_or_default();
@@ -547,8 +476,6 @@ pub fn id_matches(pattern: &str, id: &str) -> bool {
     rest.len() >= last.len() && rest.ends_with(last)
 }
 
-/// caravan.toml's text `old` with an `[[audit.ignore]]` entry for each of `ids` added at its
-/// end, a blank line before each
 pub fn with_acks(old: &str, ids: &[&str], reason: &str, until: Option<&str>) -> String {
     let s = crate::indexes::toml_string;
     let mut text = old.to_string();
@@ -562,13 +489,11 @@ pub fn with_acks(old: &str, ids: &[&str], reason: &str, until: Option<&str>) -> 
     text
 }
 
-/// A snapshot dist's name and version (`SnapshotDist::info`)
 pub fn dist_version(d: &crate::snapshot::SnapshotDist) -> (String, String) {
     let info = d.info();
     (info.dist, info.version)
 }
 
-/// The snapshot's affected dists, and how many dists it has
 pub fn affected<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) -> (Vec<Hit<'a>>, usize) {
     let mut hits = vec![];
     let mut checked = 0;
@@ -591,7 +516,6 @@ pub fn count(advisories: &[&Advisory]) -> String {
     count_with(advisories, &|_, t| t.to_string())
 }
 
-/// count, with each "2 critical" passed through paint with its severity's rank
 fn count_with(advisories: &[&Advisory], paint: &dyn Fn(usize, &str) -> String) -> String {
     let n = advisories.len();
     let mut by: BTreeMap<usize, (String, usize)> = BTreeMap::new();
@@ -603,8 +527,6 @@ fn count_with(advisories: &[&Advisory], paint: &dyn Fn(usize, &str) -> String) -
     format!("{n} advisor{} ({})", if n == 1 { "y" } else { "ies" }, parts.join(", "))
 }
 
-/// The terminal colours of `caravan audit`'s report, when stdout is a terminal that takes
-/// them (see event::color_ok)
 struct Paint(bool);
 
 impl Paint {
@@ -612,7 +534,6 @@ impl Paint {
         if self.0 { format!("\x1b[{code}m{t}\x1b[0m") } else { t.to_string() }
     }
 
-    /// critical bold red, high red, medium yellow; low and unrated as they are
     fn severity(&self, rank: usize, t: &str) -> String {
         match rank {
             0 => self.sgr("1;31", t),
@@ -631,7 +552,7 @@ impl Paint {
     }
 }
 
-/// `caravan audit [--json | --short] [--offline]`: Ok(true) when a dist is affected
+/// Ok(true) when a dist is affected
 pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&Archives>, json_out: bool, short: bool) -> Result<bool> {
     let forged = archives.is_some_and(|a| !a.failed.is_empty());
     for m in &data.missing {
@@ -662,8 +583,6 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
         return Ok(!hits.is_empty() || forged);
     }
     let paint = Paint(crate::event::color_ok(std::io::IsTerminal::is_terminal(&std::io::stdout())));
-    // the worst first: by each dist's most severe advisory, then by name; within a dist by
-    // severity, then the newest report first
     let mut hits = hits;
     for h in &mut hits {
         h.3.sort_by(|a, b| a.rank().cmp(&b.rank()).then_with(|| b.reported.cmp(&a.reported)).then_with(|| a.id.cmp(&b.id)));
@@ -681,7 +600,6 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
     }
     let heading = |dist: &str, ver: &str, adv: &[&Advisory]| format!("{}: {}", paint.bold(&format!("{dist} {ver}")), count_with(adv, &|r, t| paint.severity(r, t)));
     for (i, (dist, ver, _, adv)) in hits.iter().enumerate() {
-        // a blank line before each dist; with --short, before the list
         if !short || i == 0 {
             println!();
         }
@@ -723,12 +641,9 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
     Ok(!hits.is_empty() || forged)
 }
 
-/// cpanfile.snapshot.sha256's entries against PAUSE's signed CHECKSUMS (`pause`), by pathname
 #[derive(Default)]
 pub struct Archives {
-    /// how many PAUSE signed
     pub signed: usize,
-    /// not checked, and why
     pub unchecked: Vec<(String, String)>,
     /// another hash than PAUSE's, or no signature that says it's right
     pub failed: Vec<(String, String)>,
@@ -755,7 +670,6 @@ impl Archives {
                 println!("  and {} more (--json lists them)", self.unchecked.len() - SHOWN);
             }
         }
-        // the ones to act on: all of them
         if !self.failed.is_empty() {
             println!("{} FAILED the check:", archives(self.failed.len()));
             self.failed.iter().for_each(|(p, w)| println!("  {p}: {w}"));
@@ -764,9 +678,7 @@ impl Archives {
     }
 }
 
-/// `caravan debug audit-match FILE`: for each dist in a release file and each release version
-/// it lists, the advisories that affect it, by the rules above (tests/audit-diff compares
-/// these with CPAN::Audit's).
+/// tests/audit-diff compares these with CPAN::Audit's
 pub fn debug_match(file: &PathBuf) -> Result<()> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
     let mut by_dist: BTreeMap<String, Vec<Advisory>> = BTreeMap::new();
@@ -919,7 +831,6 @@ mod tests {
             today: "2027-06-29".into(),
             ..Data::default()
         };
-        // C's until is today: it reports again as the day starts
         let ids: Vec<&str> = data.affecting("Foo", "1.0").iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["C"]);
         let by = |id: &str| data.advisories["Foo"].iter().find(|a| a.id == id).unwrap();
@@ -951,10 +862,8 @@ mod tests {
             today: "2027-06-29".into(),
             ..Data::default()
         };
-        // an entry written as a CVE still names the advisory once it has a CPANSA id
         assert!(data.affecting("Foo", "1.0").is_empty());
         let foo2 = &data.advisories["Foo"][1];
-        // the expired CVE entry isn't reported while the CPANSA one is in effect
         assert_eq!(data.acknowledged(foo2).map(|k| k.id.as_str()), Some("CPANSA-Foo-2"));
         assert!(data.expired(foo2).is_none());
     }

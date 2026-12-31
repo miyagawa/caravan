@@ -1,10 +1,8 @@
-//! Perl version semantics (version.pm): decimal versions ("1.23"), dotted versions
-//! ("v1.2.3", "1.2.3"), alpha versions ("1.23_01"), and comparison between them.
+//! Perl version semantics (version.pm): decimal, dotted and alpha versions, and comparison.
 
 use std::cmp::Ordering;
 use std::fmt;
 
-/// A version as something to compare with: none is 0
 pub fn or_zero(v: &str) -> &str {
     if v.is_empty() { "0" } else { v }
 }
@@ -16,16 +14,14 @@ pub struct Version {
 }
 
 impl Version {
-    /// Parse a version string the way version->parse does, leniently: leading/trailing
-    /// spaces are ignored, "undef" or "" is 0 ("undef" prints as 0 too), and trailing garbage after a valid prefix is
-    /// dropped ("1.23-TRIAL" is 1.23, where version.pm dies: `is_lax` is its check).
+    /// Lenient: "undef" or "" is 0, and trailing garbage is dropped ("1.23-TRIAL" is 1.23, where
+    /// version.pm dies: `is_lax` is its check).
     pub fn parse(s: &str) -> Option<Version> {
         let orig = s.trim();
         let mut s = orig;
         if s.is_empty() {
             return Some(Version { original: orig.to_string(), parts: vec![0] });
         }
-        // version->new("undef") is 0, and prints as 0
         if s == "undef" {
             return Some(Version::zero());
         }
@@ -40,8 +36,7 @@ impl Version {
         let s = s.trim_end_matches(['.', '_']);
         let dots = s.matches('.').count();
         let parts = if dotted_v || dots >= 2 {
-            // dotted-decimal: each component is an integer; an alpha's '_' is dropped, as
-            // version.pm (0.9913+) does: v1.2_3 is v1.23
+            // an alpha's '_' is dropped, as version.pm (0.9913+) does: v1.2_3 is v1.23
             s.replace('_', "").split('.').map(component).collect()
         } else {
             // decimal: integer part, then the fraction in groups of three digits
@@ -67,9 +62,8 @@ impl Version {
         Version { original: "0".into(), parts: vec![0] }
     }
 
-    /// The form CPAN::Meta::Requirements prints: a dotted version as ->normal (v1.2 is
-    /// v1.2.0, 1.02.03 is v1.2.3, v1.2_3 is v1.23.0), a decimal as written, with a 0 before
-    /// a leading '.'.
+    /// The form CPAN::Meta::Requirements prints: a dotted version as ->normal (v1.2 is v1.2.0), a
+    /// decimal as written, with a 0 before a leading '.'.
     pub fn canonical(&self) -> String {
         let o = self.original.as_str();
         if o.starts_with('v') || o.matches('.').count() >= 2 {
@@ -85,7 +79,6 @@ impl Version {
         }
     }
 
-    /// The numeric components it compares by (decimal fractions in groups of three)
     pub fn parts(&self) -> &[u64] {
         &self.parts
     }
@@ -129,8 +122,7 @@ impl fmt::Display for Version {
     }
 }
 
-/// A version component: past 2^31-1 it's clamped there, as version.pm does (and not 0 past
-/// u64); an empty one is 0.
+/// Clamped at 2^31-1, as version.pm does; an empty one is 0.
 fn component(p: &str) -> u64 {
     if p.is_empty() {
         return 0;
@@ -138,8 +130,7 @@ fn component(p: &str) -> u64 {
     p.parse::<u64>().unwrap_or(u64::MAX).min(0x7FFF_FFFF)
 }
 
-/// version.pm's `is_lax` (its LAX regex), on the string with surrounding spaces removed as
-/// version->new does: what version->new accepts without dying.
+/// version.pm's `is_lax`: what version->new accepts without dying.
 pub fn is_lax(s: &str) -> bool {
     let s = s.trim();
     if s == "undef" {
@@ -152,7 +143,6 @@ pub fn is_lax(s: &str) -> bool {
         }
         *i > st
     }
-    // a run of `.digits`; returns how many
     fn dotted(b: &[u8], i: &mut usize) -> usize {
         let mut n = 0;
         while *i < b.len() && b[*i] == b'.' {
@@ -246,7 +236,7 @@ mod tests {
         assert!(v("1.2.3") == v("v1.2.3"));
         assert!(v("0.01") < v("0.1"));
         assert!(v("1.23_01") > v("1.23"));
-        // a core copy patched in perl (MIME::Base64 3.16_01 in 5.44) is newer than CPAN's 3.16
+        // MIME::Base64 3.16_01 in perl 5.44 is newer than CPAN's 3.16
         assert!(v("3.16_01") > v("3.16") && v("3.16_01") < v("3.17"));
         assert!(crate::engine::satisfy_version("3.16_01", "3.16") && !crate::engine::satisfy_version("3.16", "3.16_01"));
         assert!(v("2") > v("1.999"));
@@ -255,7 +245,6 @@ mod tests {
         assert!(v("1.0") == v("1"));
         assert!(v("5.010001") == v("v5.10.1"));
         assert!(v("v3.2_1") == v("v3.21"));
-        // version->new("undef") stringifies as 0
         assert_eq!(v("undef").to_string(), "0");
         assert_eq!(v("undef").canonical(), "0");
         assert!(v("1.2.3_4") == v("v1.2.34"));

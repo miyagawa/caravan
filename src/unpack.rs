@@ -1,9 +1,7 @@
-//! Archive extraction (tar.gz, tar.bz2, tar, zip) in pure Rust, with path sanitizing.
+//! Archive extraction (tar.gz, tar.bz2, tar, zip) in pure Rust.
 //!
-//! Entries that would land outside the unpack directory (absolute paths, `..`, paths
-//! through a symlink, symlinks whose target leaves it) and special files are not
-//! extracted; each one is named in the warnings `take_warnings` returns, never dropped
-//! silently.
+//! Entries that would land outside the unpack directory and special files are not extracted;
+//! each one is named in `take_warnings`, never dropped silently.
 
 use crate::platform;
 use anyhow::{anyhow, bail, Context, Result};
@@ -29,7 +27,6 @@ fn safe_rel(p: &Path) -> Option<PathBuf> {
     }
 }
 
-/// What an archive holds, by its first bytes (by its name when they don't say)
 #[derive(Debug, PartialEq)]
 enum Kind {
     Zip,
@@ -38,9 +35,7 @@ enum Kind {
     Tar,
 }
 
-/// The names cpanm unpacks: `.zip` with unzip, anything else with tar, whose own sniffing
-/// takes gzip, bzip2 and plain tar whatever the file is called (.tar.gz, .tgz, .tar.bz2,
-/// .tbz, .tbz2, .tar)
+/// By content first, as the tar that cpanm runs sniffs it whatever the file is called
 fn kind(file: &Path) -> Result<Kind> {
     let mut magic = [0u8; 6];
     let mut n = 0;
@@ -71,8 +66,7 @@ fn kind(file: &Path) -> Result<Kind> {
     })
 }
 
-/// The decompressed tar stream of `file`. Gzip may come in several members (as from
-/// `cat a.gz b.gz` or pigz), all of which are read.
+/// Gzip may come in several members (as from `cat a.gz b.gz` or pigz), all of which are read
 fn tar_reader(file: &Path, kind: &Kind) -> Result<Box<dyn Read>> {
     if *kind == Kind::TarBz2 {
         return Ok(Box::new(Bzip2Streams::new(std::fs::read(file).with_context(|| format!("reading {}", file.display()))?)));
@@ -84,14 +78,11 @@ fn tar_reader(file: &Path, kind: &Kind) -> Result<Box<dyn Read>> {
     })
 }
 
-/// bzip2-rs stops at the end of the first bzip2 stream, so a file of several (pbzip2's,
-/// or `cat a.bz2 b.bz2`) is decoded stream by stream. Each stream starts on a byte
-/// boundary with "BZh", the level, and a block's or the end's 48-bit magic; that's 10
-/// fixed bytes, which compressed data doesn't otherwise hold at a byte boundary (and if
-/// it did, the stream cut there would fail to decode: an error, not missing files).
+/// bzip2-rs stops at the end of the first bzip2 stream, so a file of several (pbzip2's) is decoded
+/// stream by stream. Each starts with 10 fixed bytes, which compressed data doesn't otherwise hold
+/// at a byte boundary (if it did, the cut stream would fail to decode: an error, not missing files).
 struct Bzip2Streams {
     data: Vec<u8>,
-    /// where each stream starts, the next first
     starts: std::collections::VecDeque<usize>,
     cur: Option<bzip2_rs::DecoderReader<std::io::Cursor<Vec<u8>>>>,
 }
@@ -122,8 +113,6 @@ impl Read for Bzip2Streams {
     }
 }
 
-/// The archive's name without its extension: the directory an archive without a root
-/// directory is unpacked into
 fn archive_stem(name: &str) -> &str {
     let lower = name.to_ascii_lowercase();
     for ext in [".tar.gz", ".tar.bz2", ".tar.z", ".tgz", ".tbz2", ".tbz", ".tar", ".zip", ".gz", ".bz2"] {
@@ -134,15 +123,12 @@ fn archive_stem(name: &str) -> &str {
     name
 }
 
-/// Warnings from unpacks, by the directory returned, until `take_warnings` collects them
 static WARNINGS: Mutex<Option<HashMap<PathBuf, Vec<String>>>> = Mutex::new(None);
 
-/// The warnings (entries not unpacked, and why) from the unpack that returned `dir`
 pub fn take_warnings(dir: &Path) -> Vec<String> {
     WARNINGS.lock().unwrap().as_mut().and_then(|m| m.remove(dir)).unwrap_or_default()
 }
 
-/// A top-level name in the archive, and whether it's a directory
 type Tops = Vec<(String, bool)>;
 
 fn add_top(tops: &mut Tops, rel: &Path, is_dir: bool) {
@@ -154,10 +140,8 @@ fn add_top(tops: &mut Tops, rel: &Path, is_dir: bool) {
     }
 }
 
-/// Unpack `file` into `dest_dir`; returns the directory to build in. As in cpanm, that's
-/// the archive's (first) root directory. An archive without one (its files at the top, as
-/// Makefile.PL or lib/) is put in a directory named after the archive. Entries not
-/// unpacked for safety are listed by `take_warnings` with the returned directory.
+/// Returns the directory to build in: the archive's (first) root directory, as in cpanm, or one
+/// named after the archive when its files are at the top
 pub fn unpack(file: &Path, dest_dir: &Path, settings: &crate::settings::Settings) -> Result<PathBuf> {
     let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
     let mut warn = vec![];
@@ -176,8 +160,6 @@ pub fn unpack(file: &Path, dest_dir: &Path, settings: &crate::settings::Settings
     Ok(dir)
 }
 
-/// The directory to build in: the root directory, or (when there's none, or the build
-/// files are at the top) a new one named after the archive with all the entries moved in
 fn pick_root(name: &str, dest: &Path, tops: &Tops) -> Result<PathBuf> {
     let build_file_at_top = tops.iter().any(|(n, d)| !d && matches!(n.as_str(), "Makefile.PL" | "Build.PL" | "META.json" | "META.yml" | "cpanfile" | "dist.ini"));
     if tops.is_empty() {
@@ -196,7 +178,6 @@ fn pick_root(name: &str, dest: &Path, tops: &Tops) -> Result<PathBuf> {
         crate::platform::rename(dest.join(n), tmp.join(n)).with_context(|| format!("moving {n} under {stem}"))?;
     }
     let out = dest.join(stem);
-    // left by an earlier unpack of the same archive
     if let Ok(m) = std::fs::symlink_metadata(&out) {
         if m.is_dir() {
             std::fs::remove_dir_all(&out)?;
@@ -208,9 +189,6 @@ fn pick_root(name: &str, dest: &Path, tops: &Tops) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// The contents of the first file directly under the archive's root directory (or at its
-/// top, in an archive without one) whose name `want` accepts (caravan diff reads Changes this
-/// way, without unpacking).
 pub fn read_top_file(file: &Path, want: impl Fn(&str) -> bool) -> Result<Option<(String, Vec<u8>)>> {
     let top = |p: &Path| -> Option<String> {
         let rel = safe_rel(p)?;
@@ -248,11 +226,8 @@ pub fn read_top_file(file: &Path, want: impl Fn(&str) -> bool) -> Result<Option<
     Ok(None)
 }
 
-/// Regular files up to this size go to the writer threads in memory; bigger ones are
-/// written as they're read, on the unpacking thread
 const IN_MEMORY: u64 = 8 << 20;
 
-/// A regular file for a writer thread: path, contents, mode, mtime
 struct FileJob {
     out: PathBuf,
     data: Vec<u8>,
@@ -277,11 +252,8 @@ fn write_file(j: &FileJob) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Where the symlink at `link` (relative to `dest`) pointing at `target` ends up in the tree
-/// as it is on disk, following the symlinks there; None if that's outside `dest` (at any
-/// step), or the links loop. The tree, not the archive's list of links, decides: a link
-/// that wasn't made (a directory has its name, or another link does on a case-insensitive
-/// file system) is whatever is there instead.
+/// None if it leads outside `dest` at any step, or the links loop. The tree, not the archive's list
+/// of links, decides: a link that wasn't made (a directory has its name) is whatever is there instead.
 fn resolve_on_disk(dest: &Path, link: &Path, target: &Path) -> Option<PathBuf> {
     fn walk(dest: &Path, mut cur: PathBuf, target: &Path, hops: &mut u32) -> Option<PathBuf> {
         for c in target.components() {
@@ -311,20 +283,14 @@ fn resolve_on_disk(dest: &Path, link: &Path, target: &Path) -> Option<PathBuf> {
     walk(dest, link.parent()?.to_path_buf(), target, &mut 0)
 }
 
-/// Whether a proper prefix of `rel` is one of the archive's symlinks: writing it would
-/// follow the link
 fn under_link(links: &HashMap<PathBuf, PathBuf>, rel: &Path) -> bool {
     !links.is_empty() && rel.ancestors().skip(1).any(|a| links.contains_key(a))
 }
 
-/// Regular files are written by a few threads (creating files is ~85% of unpacking:
-/// Moose's 1,135 entries decompress in 12ms and take 89ms to extract on one thread, 33ms
-/// this way);
-/// this thread decompresses and makes directories. Hard links, then symlinks, are made
-/// after all the files, so no entry is ever written through a symlink, and each symlink
-/// is checked against the tree they all made.
-/// The engine runs two unpacks at once: with all of a cold install's tarballs
-/// unpacking together (and 4 writers each), Dist::Zilla takes 6.5s instead of 3.9s.
+/// Creating files is ~85% of unpacking, so a few threads write the regular files. Hard links, then
+/// symlinks, are made after all the files, so no entry is ever written through a symlink, and each
+/// symlink is checked against the tree they all made.
+/// The engine runs two unpacks at once: all of a cold install's tarballs together are slower.
 fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) -> Result<Tops> {
     let writers = if par { 4 } else { 0 };
     let (tx, rx) = std::sync::mpsc::sync_channel::<FileJob>(64);
@@ -365,8 +331,7 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
         let _ = std::fs::remove_file(&out);
         std::fs::hard_link(dest.join(&target), &out).or_else(|_| std::fs::copy(dest.join(&target), &out).map(|_| ())).with_context(|| format!("linking {}", out.display()))?;
     }
-    // make the symlinks, then check each against the tree they made, dropping the ones
-    // that lead outside until none does (dropping one can change where another leads)
+    // check the symlinks until none leads outside: dropping one can change where another leads
     let mut made_links: Vec<PathBuf> = vec![];
     for rel in link_order {
         let out = dest.join(&rel);
@@ -391,7 +356,6 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
         }
     }
     loop {
-        // each round checks every link with the others still there, then drops the bad ones
         let (bad, ok): (Vec<PathBuf>, Vec<PathBuf>) = made_links.into_iter().partition(|rel| resolve_on_disk(dest, rel, &links[rel]).is_none());
         made_links = ok;
         if bad.is_empty() {
@@ -403,13 +367,10 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
             warn.push(format!("not unpacked: {} (a symlink to {}, outside the archive)", rel.display(), links[&rel].display()));
         }
     }
-    // top-level entries that ended up not unpacked don't count as the archive's
     tops.retain(|(n, _)| std::fs::symlink_metadata(dest.join(n)).is_ok());
     Ok(tops)
 }
 
-/// The files given to the writer threads and not written yet (at most what the channel and
-/// the writers hold), and the signal that one was written
 #[derive(Default)]
 struct Waiting {
     paths: std::sync::Mutex<HashSet<PathBuf>>,
@@ -419,19 +380,15 @@ struct Waiting {
 struct Untar<'a, 'b> {
     dest: &'a Path,
     tx: Option<&'a std::sync::mpsc::SyncSender<FileJob>>,
-    /// the files sent to `tx` that aren't written yet
     waiting: &'a Waiting,
-    /// hard links (target, link), both relative to dest, made after the files
     hard: &'a mut Vec<(PathBuf, PathBuf)>,
-    /// symlinks (link -> target), made last
     links: &'a mut HashMap<PathBuf, PathBuf>,
     link_order: &'a mut Vec<PathBuf>,
     names: Names,
     warn: &'b mut Vec<String>,
 }
 
-/// The names unpacked so far, where two that differ only in case are one file (Windows):
-/// the second would overwrite the first, so it's left out, and said
+/// Where two names that differ only in case are one file (Windows), the second would overwrite the first
 struct Names {
     folds: bool,
     seen: HashMap<String, PathBuf>,
@@ -442,8 +399,6 @@ impl Names {
         Names { folds: platform::FOLDS_CASE, seen: HashMap::new() }
     }
 
-    /// Why `rel` can't be unpacked beside what was: only for a file whose name another
-    /// spelling has (a directory spelled two ways is one directory, with both's files)
     fn clash(&mut self, rel: &Path, is_dir: bool) -> Option<&'static str> {
         if !self.folds || is_dir {
             return None;
@@ -532,7 +487,6 @@ impl Untar<'_, '_> {
                 };
                 add_top(&mut tops, &rel, false);
                 self.mkparent(&rel, &mut made)?;
-                // its target may still be with a writer thread
                 self.hard.push((t, rel));
                 continue;
             }
@@ -577,8 +531,8 @@ impl Untar<'_, '_> {
             if ty.is_dir() {
                 made.insert(out.clone());
             }
-            // make sure files are writable/readable by us (some tarballs have 0444 dirs): the
-            // header has the mode unpack set, so only those need a chmod, not an lstat each
+            // some tarballs have 0444 dirs. The header has the mode unpack set, so only those need a
+            // chmod, not an lstat each
             {
                 let mode = entry.header().mode().unwrap_or(0o644) & 0o7777;
                 let want = mode | if ty.is_dir() { 0o700 } else { 0o600 };
@@ -675,8 +629,6 @@ mod tests {
         println!("unpacked {} tarballs: best {:.0}ms", files.len(), best * 1000.0);
     }
 
-    /// where names fold case, a file that differs from an earlier one only in case is a
-    /// clash; the same spelling again, and directories, aren't
     #[test]
     fn names_that_differ_only_in_case() {
         let mut n = super::Names { folds: true, seen: std::collections::HashMap::new() };
@@ -691,8 +643,6 @@ mod tests {
         assert_eq!(n.clash(std::path::Path::new("A"), false), None);
     }
 
-    /// files written by the writer threads, a read-only file, a symlink, and a hard link
-    /// to a file that may still be being written
     #[test]
     fn untar_links_and_modes() {
         let tmp = crate::testutil::TempDir::new("untar-test");
@@ -737,11 +687,9 @@ mod tests {
         }
         let mtime = std::fs::metadata(dir.join("t/0.t")).unwrap().modified().unwrap();
         assert_eq!(mtime, std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000));
-        // unpacking again over the read-only files works
         super::unpack(&tgz, &out, &crate::settings::Settings::env()).unwrap();
     }
 
-    /// a file dated in the future is dated now, small or large (cpanminus #578)
     #[test]
     fn future_mtimes_clamped() {
         let tmp = tmpdir("future");
@@ -764,8 +712,7 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    /// A tar entry: path, type, contents, link target. Paths and targets are written into
-    /// the header as is (tar::Builder refuses `..`), so unsafe ones can be tested.
+    /// Paths and targets are written into the header as is: tar::Builder refuses `..`
     type Ent<'a> = (&'a str, tar::EntryType, &'a [u8], Option<&'a str>);
 
     fn tar_bytes(ents: &[Ent]) -> Vec<u8> {
@@ -792,7 +739,6 @@ mod tests {
         e.finish().unwrap()
     }
 
-    /// a fresh directory for one test
     fn tmpdir(tag: &str) -> crate::testutil::TempDir {
         let d = crate::testutil::TempDir::new(&format!("unpack-{tag}"));
         std::fs::create_dir_all(d.join("out")).unwrap();
@@ -810,12 +756,10 @@ mod tests {
 
     use tar::EntryType::{Directory as D, Link as H, Regular as F, Symlink as L};
 
-    /// a .tar.gz in two gzip members, split between entries, is unpacked to the end
     #[test]
     fn multi_member_gzip() {
         let tmp = tmpdir("multigz");
         let t = tar_bytes(&[("Foo-1.0/Makefile.PL", F, b"use ExtUtils::MakeMaker;", None), ("Foo-1.0/lib/Foo.pm", F, b"package Foo; 1;", None)]);
-        // the first entry is a 512-byte header and one 512-byte block
         let mut bytes = gz(&t[..1024]);
         bytes.extend(gz(&t[1024..]));
         let (dir, w) = unpack_bytes(&tmp, "Foo-1.0.tar.gz", &bytes);
@@ -825,8 +769,6 @@ mod tests {
         assert_eq!(top.map(|(n, _)| n).as_deref(), Some("Makefile.PL"));
     }
 
-    /// symlinks whose target stays inside the archive are made, with `..` or through other
-    /// links; the others are not, and each is named in a warning
     #[test]
     fn symlinks_inside_kept_escaping_dropped() {
         let tmp = tmpdir("symlinks");
@@ -840,7 +782,6 @@ mod tests {
             // a link to the unpack dir itself is inside; one through it, out of it, isn't
             ("Foo-1.0/top", L, b"", Some("..")),
             ("Foo-1.0/via", L, b"", Some("top/..")),
-            // written through a symlink: would land wherever the link points
             ("Foo-1.0/top/Foo-1.0/evil", F, b"x", None),
             // a link whose meaning depends on one later in the archive
             ("Foo-1.0/late", L, b"", Some("dir2/../..")),
@@ -865,12 +806,10 @@ mod tests {
         assert!(w.iter().any(|w| w.contains("Foo-1.0/top/Foo-1.0/evil (under a symlink)")), "{w:?}");
         assert!(w.iter().all(|w| w.starts_with("Foo-1.0.tar.gz: not unpacked: ")), "{w:?}");
         assert_eq!(w.len(), 8, "{w:?}");
-        // the warnings are taken once
         assert!(super::take_warnings(&dir).is_empty());
     }
 
-    /// a link that isn't made (a directory has its name) doesn't count when another link is
-    /// checked: `out` would go through the directory `d`, not the link `d`, and leave
+    /// `out` would go through the directory `d`, not the link `d`, and leave
     #[test]
     fn skipped_link_not_followed() {
         let tmp = tmpdir("skipped-link");
@@ -879,7 +818,6 @@ mod tests {
             ("Foo-1.0/d/keep", F, b"x", None),
             ("Foo-1.0/d", L, b"", Some("a/b/c/d/e/f")),
             ("Foo-1.0/out", L, b"", Some("d/../../../../../..")),
-            // the same, with the link checked before the one it goes through
             ("Foo-1.0/out2", L, b"", Some("e/../../../../../..")),
             ("Foo-1.0/e/keep", F, b"x", None),
             ("Foo-1.0/e", L, b"", Some("a/b/c/d/e/f")),
@@ -892,8 +830,6 @@ mod tests {
         assert!(dir.join("d/keep").is_file() && dir.join("e/keep").is_file());
     }
 
-    /// on a case-insensitive file system two links whose names differ in case are one file:
-    /// the second isn't made, and a link through the name is checked against the first
     #[test]
     fn case_colliding_links() {
         let tmp = tmpdir("case-links");
@@ -915,8 +851,7 @@ mod tests {
         }
     }
 
-    /// a header claiming more data than the archive holds fails the unpack with an error,
-    /// without trying to allocate that much (an allocation failure aborts the process)
+    /// Without trying to allocate that much: an allocation failure aborts the process
     #[test]
     fn huge_size_header() {
         let tmp = tmpdir("huge");
@@ -931,14 +866,12 @@ mod tests {
         std::fs::write(&f, gz(&t)).unwrap();
         let e = super::unpack(&f, &tmp.join("out"), &crate::settings::Settings::env()).unwrap_err();
         assert!(format!("{e:#}").contains("Foo-1.0/big"), "{e:#}");
-        // a file past the in-memory size is written as it's read
         let big = vec![b'y'; (super::IN_MEMORY + 1) as usize];
         let t = tar_bytes(&[("Bar-1.0/Makefile.PL", F, b"1;", None), ("Bar-1.0/big", F, &big, None)]);
         let (dir, _) = unpack_bytes(&tmp, "Bar-1.0.tar.gz", &gz(&t));
         assert_eq!(std::fs::read(dir.join("big")).unwrap(), big);
     }
 
-    /// absolute paths and `..` never leave the unpack directory, and are warned about
     #[test]
     fn path_traversal_refused() {
         let tmp = tmpdir("traversal");
@@ -959,13 +892,9 @@ mod tests {
         assert!(w.iter().all(|w| w.ends_with("(outside the archive)")), "{w:?}");
     }
 
-    /// an archive with its files at the top is put in a directory named after it (also
-    /// a zip), and that works again over an earlier unpack; with several root
-    /// directories and no build files at the top, the first is used, as cpanm does
     #[test]
     fn no_single_root() {
         let tmp = tmpdir("rootless");
-        // one of its entries has the name the directory gets
         let t = tar_bytes(&[("Makefile.PL", F, b"1;", None), ("lib/Foo.pm", F, b"package Foo; 1;", None), ("Foo-1.0", F, b"a file named like the dir", None)]);
         let (dir, _) = unpack_bytes(&tmp, "Foo-1.0.tgz", &gz(&t));
         assert_eq!(dir, tmp.join("out/Foo-1.0"));
@@ -1012,7 +941,6 @@ mod tests {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
 
-    /// every name cpanm unpacks, decoded by content: a misnamed archive works too
     #[test]
     fn archive_names() {
         let tmp = tmpdir("names");
@@ -1045,8 +973,6 @@ mod tests {
         }
     }
 
-    /// a path that's in the archive twice is the later entry's, as tar leaves it, whichever
-    /// writer thread gets each copy
     #[test]
     fn duplicate_entry_last_wins() {
         let tmp = tmpdir("dup");

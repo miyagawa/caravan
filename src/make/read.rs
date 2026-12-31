@@ -1,6 +1,4 @@
-//! Reading a Makefile into rules and variables, as GNU make reads the dialect
-//! ExtUtils::MakeMaker and its users write. A construct this reader doesn't know stops it
-//! with `Stop::Refuse`, and the Makefile goes to the system make.
+//! Reading a Makefile into rules and variables, as GNU make reads it.
 
 use super::Stop;
 use super::expand::{Origin, Vars, closing, has_glob, top_level, words};
@@ -28,7 +26,6 @@ pub struct File {
     pub double_colon: bool,
     pub rules: Vec<Rule>,
     pub phony: bool,
-    /// it's the target of a rule (not only a prerequisite)
     pub is_target: bool,
 }
 
@@ -44,7 +41,6 @@ pub struct Implicit {
 #[derive(Default)]
 pub struct Db {
     pub files: HashMap<String, File>,
-    /// targets in the order they were first seen
     pub order: Vec<String>,
     pub default_goal: Option<String>,
     pub suffixes: Vec<String>,
@@ -55,20 +51,16 @@ pub struct Db {
     pub ignore_all: bool,
     pub ignore: Vec<String>,
     pub delete_on_error: bool,
-    /// `.PRECIOUS`'s prerequisites: .DELETE_ON_ERROR leaves them
     pub precious: Vec<String>,
     pub export_all: bool,
-    /// the Makefiles read, in order
     pub makefiles: Vec<String>,
-    /// what make says while reading (a target given two recipes)
     pub warnings: Vec<String>,
 }
 
-/// GNU make's default suffix list
 const SUFFIXES: &str = ".out .a .ln .o .c .cc .C .cpp .p .f .F .m .r .y .l .ym .lm .s .S .mod .sym .def .h .info .dvi .tex .texinfo .texi .txinfo .w .ch .web .sh .elc .el";
 
-/// The suffix rules GNU make has built in (`make -p`): which exist, not what they run. When
-/// one of them would be the rule for a file, this make leaves the Makefile to the system make
+/// The suffix rules GNU make has built in (`make -p`): when one of them would be the rule for a
+/// file, this make leaves the Makefile to the system make
 const BUILTIN_RULES: &str = ".o .c .cc .C .cpp .p .f .F .m .r .s .S .mod .sh .c.o .cc.o .C.o .cpp.o .p.o .f.o .F.o .F.f .m.o .r.o .r.f .y.ln .y.c .l.ln .l.c .l.r .ym.m .lm.m .s.o .S.o .S.s .mod.o .def.sym .tex.dvi .texinfo.info .texinfo.dvi .texi.info .texi.dvi .txinfo.info .txinfo.dvi .w.c .w.tex .web.p .web.tex .c.ln";
 
 const DIRECTIVES: &[&str] = &["vpath", "undefine", "private", "load", "-load"];
@@ -88,11 +80,9 @@ struct Reader<'a> {
     vars: &'a mut Vars,
     file: Arc<str>,
     open: Option<Open>,
-    /// the line being read had a comment taken off
     comment_cut: bool,
 }
 
-/// One logical line: where it starts, and its physical lines
 fn logical_lines(text: &str) -> Vec<(usize, Vec<&str>)> {
     let mut out: Vec<(usize, Vec<&str>)> = vec![];
     let (mut cont, mut joined) = (false, false);
@@ -114,8 +104,6 @@ fn logical_lines(text: &str) -> Vec<(usize, Vec<&str>)> {
     out
 }
 
-/// A non-recipe line: each backslash-newline, with the white space around it, is one space,
-/// and so are several in a row
 fn join(parts: &[&str]) -> String {
     let mut s = String::new();
     for (i, p) in parts.iter().enumerate() {
@@ -124,7 +112,6 @@ fn join(parts: &[&str]) -> String {
             // of the 2n+1 backslashes that continue the line, make keeps n
             let slashes = p.bytes().rev().take_while(|b| *b == b'\\').count();
             let body = p[..p.len() - slashes.div_ceil(2)].trim_end_matches([' ', '\t']);
-            // a line of only a backslash adds no second space
             if i > 0 && body.is_empty() && s.ends_with(' ') {
                 continue;
             }
@@ -137,7 +124,6 @@ fn join(parts: &[&str]) -> String {
     s
 }
 
-/// Without its comment; `\#` is a `#`
 fn strip_comment(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = String::with_capacity(s.len());
@@ -180,8 +166,7 @@ fn hash_in_reference(s: &str) -> bool {
     false
 }
 
-/// The variables GNU make itself reads or runs the Makefile by: a value for one of them
-/// changes what make does in ways this make doesn't follow
+/// A value for one of them changes what make does in ways this make doesn't follow
 pub fn makes_own_variable(name: &str) -> bool {
     matches!(name, ".RECIPEPREFIX" | ".SHELLFLAGS" | ".LIBPATTERNS" | ".EXTRA_PREREQS" | ".DEFAULT_GOAL" | ".INCLUDE_DIRS" | "MAKEFLAGS" | "GNUMAKEFLAGS" | "MAKEFILES" | "MAKEOVERRIDES" | "MFLAGS" | "VPATH" | "GPATH" | "MAKELEVEL")
 }
@@ -194,7 +179,6 @@ fn first_word(s: &str) -> (&str, &str) {
     }
 }
 
-/// `NAME op value` of a variable assignment
 fn assignment(line: &str) -> Option<(&str, &str, &str)> {
     let b = line.as_bytes();
     let mut i = 0;
@@ -229,13 +213,11 @@ fn assignment(line: &str) -> Option<(&str, &str, &str)> {
 }
 
 pub fn read(db: &mut Db, vars: &mut Vars, cwd: &Path, name: &str) -> Result<(), Stop> {
-    // make says why it can't read the Makefile, then that nothing makes it
     let bytes = std::fs::read(cwd.join(name)).map_err(|e| Stop::Fatal(format!("{name}: {}\n*** No rule to make target '{name}'.  Stop.", super::os_error(&e))))?;
     let text = match String::from_utf8(bytes) {
         Ok(t) => t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t),
-        // an author's name in Latin-1, in the comment MakeMaker writes its arguments in:
-        // comment lines don't matter. Bytes elsewhere would have to reach a command as
-        // they are
+        // an author's name in Latin-1, in the comment MakeMaker writes its arguments in, doesn't
+        // matter. Bytes elsewhere would have to reach a command as they are
         Err(e) => {
             let bytes = e.into_bytes();
             let mut kept: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -275,8 +257,7 @@ pub fn read(db: &mut Db, vars: &mut Vars, cwd: &Path, name: &str) -> Result<(), 
 
 impl Reader<'_> {
     fn text(&mut self, text: &str) -> Result<(), (usize, Stop)> {
-        // the conditionals being read: (this branch is live, some branch was taken, the
-        // enclosing ones are live)
+        // (this branch is live, some branch was taken, the enclosing ones are live)
         let mut conds: Vec<(bool, bool, bool)> = vec![];
         for (n, parts) in logical_lines(text) {
             let at = |s: Stop| (n, s);
@@ -285,7 +266,6 @@ impl Reader<'_> {
                 && let Some(open) = self.open.as_mut()
             {
                 if live {
-                    // the recipe line: its tab off, and one off each continuation line
                     let mut line = parts[0][1..].to_string();
                     for p in &parts[1..] {
                         line.push('\n');
@@ -293,7 +273,6 @@ impl Reader<'_> {
                     }
                     if !line.trim().is_empty() || line.contains('\n') {
                         if open.lines.is_empty() {
-                            // make names a recipe by its first line
                             open.line = n;
                         }
                         open.lines.push(line);
@@ -353,8 +332,6 @@ impl Reader<'_> {
             let plain_word = !rest.starts_with(['=', ':']) && !rest.starts_with("+=") && !rest.starts_with("?=") && !rest.starts_with("!=");
             if plain_word {
                 match word {
-                    // a variable of several lines, another Makefile to read, a variable
-                    // the command line can't set: none is in a Makefile of MakeMaker's
                     "define" | "endef" | "include" | "-include" | "sinclude" | "override" => return Err(at(Stop::Refuse(format!("the {word} directive")))),
                     "export" | "unexport" => {
                         self.close().map_err(at)?;
@@ -437,7 +414,6 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// The variable's name, expanded
     fn assign(&mut self, name: &str, op: &str, value: &str, origin: Origin) -> Result<String, Stop> {
         let name = self.vars.expand(name, None)?;
         if name.is_empty() {
@@ -450,8 +426,8 @@ impl Reader<'_> {
             return Err(Stop::Refuse(format!("a value for {name}")));
         }
         let value = value.trim_start_matches([' ', '\t']);
-        // `$(MAKE)` stays this make whatever the Makefile names (MakeMaker's `MAKE = make`, gmake or gnumake):
-        // that's the same only for a program's name, without arguments
+        // `$(MAKE)` stays this make whatever the Makefile names: that's the same only for a
+        // program's name, without arguments
         if name == "MAKE" && origin == Origin::File && (op == "+=" || value.trim_end().contains([' ', '\t', '$'])) {
             return Err(Stop::Refuse("a value for MAKE that is more than a program".into()));
         }
@@ -481,7 +457,6 @@ impl Reader<'_> {
         Ok(name)
     }
 
-    /// The rule being read is complete: its recipe is known
     fn close(&mut self) -> Result<(), Stop> {
         let Some(open) = self.open.take() else { return Ok(()) };
         let mut rule = open.rule;
@@ -511,9 +486,8 @@ impl Reader<'_> {
                 return Ok(());
             }
             ".NOTPARALLEL" => {
-                // with prerequisites too: GNU make 4.4 runs only those targets'
-                // prerequisites one at a time, older ones everything, and one at a time
-                // makes the same files either way (MakeMaker's own Makefile has it)
+                // with prerequisites too: GNU make 4.4 limits it to theirs, older ones don't, and one
+                // at a time makes the same files either way
                 self.db.not_parallel = true;
                 return Ok(());
             }
@@ -539,8 +513,7 @@ impl Reader<'_> {
                 self.db.precious.extend(rule.prereqs.iter().cloned());
                 return Ok(());
             }
-            // the rest of GNU make's special targets. Any other name is a target like any
-            // other to GNU make, as another make's `.NO_PARALLEL` and `.EXPORT` are
+            // the rest of GNU make's special targets. Any other name is a target like any other to it
             ".DEFAULT" | ".INTERMEDIATE" | ".NOTINTERMEDIATE" | ".SECONDARY" | ".SECONDEXPANSION" | ".ONESHELL" | ".POSIX" | ".LOW_RESOLUTION_TIME" | ".WAIT" | ".SHELLFLAGS" | ".RECIPEPREFIX" => {
                 return Err(Stop::Refuse(format!("the special target {target}")));
             }
@@ -565,8 +538,7 @@ impl Reader<'_> {
         let mut warnings = vec![];
         let old = &mut f.rules[0];
         if rule.recipe.is_some() {
-            // the rule with the recipe: its prerequisites go first (`$<` is its first), and
-            // its recipe replaces an earlier one, as make does with a warning
+            // its prerequisites go first (`$<` is its first), and its recipe replaces an earlier one
             if let (Some(was), Some(now)) = (&old.recipe, &rule.recipe) {
                 warnings.push(format!("{}:{}: warning: overriding recipe for target '{target}'", now.file, now.line));
                 warnings.push(format!("{}:{}: warning: ignoring old recipe for target '{target}'", was.file, was.line));
@@ -589,7 +561,6 @@ impl Reader<'_> {
         self.db.files.entry(name.to_string()).or_default()
     }
 
-    /// `inline`: the recipe after the line's `;`, when the caller has taken it off
     fn rule(&mut self, line: &str, n: usize, inline: Option<String>) -> Result<(), Stop> {
         let expanded;
         let (line, raw) = match top_level(line, b':') {
@@ -690,7 +661,6 @@ fn top_level_comma(s: &str) -> Option<usize> {
     top_level(s, b',')
 }
 
-/// A target or prerequisite name as make keeps it: without leading `./`
 fn clean(w: &str) -> String {
     let mut w = w;
     while let Some(r) = w.strip_prefix("./") {
@@ -704,16 +674,14 @@ impl Db {
         Db { suffixes: SUFFIXES.split(' ').map(String::from).collect(), ..Default::default() }
     }
 
-    /// The Makefiles are read: turn the suffix rules into implicit rules, in the order GNU
-    /// make tries them (by source suffix, as `.SUFFIXES` lists them)
+    /// The suffix rules in the order GNU make tries them: by source suffix, as `.SUFFIXES` lists them
     pub fn finish(&mut self) {
         let builtin: Vec<&str> = BUILTIN_RULES.split(' ').collect();
         let recipe_of = |db: &Db, name: &str| -> Option<Option<Arc<Recipe>>> {
             match db.files.get(name) {
                 // prerequisites on a suffix rule are ignored (GNU make 4.3 and later warn)
                 Some(f) if f.is_target && !f.double_colon && f.rules[0].recipe.is_some() => Some(f.rules[0].recipe.clone()),
-                // a suffix rule the Makefile gives no recipe isn't one; nor does it cancel
-                // the built-in one
+                // a suffix rule with no recipe isn't one; nor does it cancel the built-in one
                 _ => builtin.contains(&name).then_some(None),
             }
         };
@@ -738,11 +706,8 @@ impl Db {
     }
 }
 
-/// Refuse, before anything runs, a Makefile whose recipes or variables use a function this
-/// make doesn't have
 pub fn precheck(db: &Db, vars: &Vars) -> Result<(), Stop> {
-    // a function this make doesn't have is refused here and not when it's reached: by then
-    // recipes have run
+    // refused here and not when it's reached: by then recipes have run
     let check = |text: &str, at: &dyn Fn() -> String| -> Result<(), Stop> {
         let mut rest = text;
         while let Some(i) = rest.find('$') {
@@ -781,8 +746,7 @@ pub fn precheck(db: &Db, vars: &Vars) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Whether a recipe line has a backslash-newline inside a `$(...)` or `${...}`: make
-/// joins the lines there, and keeps the backslash and the newline everywhere else
+/// make joins the lines inside a `$(...)`, and keeps the backslash and the newline elsewhere
 fn continued_in_reference(line: &str) -> bool {
     let b = line.as_bytes();
     let mut i = 0;
@@ -865,7 +829,6 @@ mod tests {
     fn suffix_rules_in_gnu_order() {
         let (db, _) = parse(".SUFFIXES: .xs .c .o\n.xs.c:\n\txsubpp\n.c.o:\n\tcc\n.xs.o:\n\tboth\n").unwrap();
         let mine: Vec<(String, String)> = db.implicit.iter().filter(|i| i.recipe.is_some()).map(|i| (i.source.clone(), i.target.clone())).collect();
-        // `.c` is in the default list before `.xs` was added
         assert_eq!(mine, [(".c".to_string(), ".o".to_string()), (".xs".into(), ".o".into()), (".xs".into(), ".c".into())]);
         assert!(db.implicit.iter().any(|i| i.recipe.is_none() && i.source == ".sh" && i.target.is_empty()));
     }

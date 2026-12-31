@@ -1,48 +1,24 @@
-//! What the engine reports while it works, as typed events, and the renderers that turn
-//! them into output.
-//!
-//! The engine doesn't print. A job emits [`Event`]s through its [`Logger`](crate::log::Logger),
-//! which writes each one to build.log (always cpanm's text, whatever the terminal shows)
-//! and hands it to the logger's [`Sink`]:
-//!
-//! - [`Cpanm`]: cpanm's terminal lines ("Configuring Foo-1.0 ... OK", "! ..."), with -v
-//!   (the step lines) or -vv (and the commands' output);
-//! - [`Live`]: on a terminal: one status line redrawn in place ("Building 12/131 · Moose,
-//!   DBI"), cleared when the run ends;
-//! - [`Plain`]: otherwise (piped, CI, -q): no line per dist, only warnings and errors;
-//! - [`Json`]: one JSON object per line, for tests (`CARAVAN_EVENTS=json` on stdout in place
-//!   of the terminal lines, or `CARAVAN_EVENTS=json:FILE` appended to FILE next to them).
-//!
-//! A command sets its [`Verbosity`] once (-q, default, -v, -vv). Whatever it is, build.log
-//! gets every event and every command's output. Progress, summaries and diagnostics go to
-//! stderr; stdout is for the data a command was asked for (list, tree, info).
-//!
-//! The renderer is chosen once per logger, so the cost per event is one virtual call; a
-//! JSON object is only built when JSON is on.
-
+//! What the engine reports while it works, as typed events, and the renderers that turn them
+//! into output.
+//! build.log gets every event in cpanm's words, whatever the terminal shows. Progress,
+//! summaries and diagnostics go to stderr; stdout is for the data a command was asked for.
 
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
-/// How much a command prints
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verbosity {
-    /// -q: errors only
     Quiet = 1,
-    /// the status line on a terminal, then a summary and what changed
     Normal = 2,
-    /// -v: each dist's steps (Fetching, Configuring, Building ... OK; Built, Using prebuilt)
     Steps = 3,
-    /// -vv: and the commands' own output (Makefile.PL, make, tests)
     Raw = 4,
 }
 
 static VERBOSITY: AtomicU8 = AtomicU8::new(0);
 
 impl Verbosity {
-    /// -q, and how many -v
     pub fn from_flags(quiet: bool, verbose: u8) -> Verbosity {
         match (quiet, verbose) {
             (true, _) => Verbosity::Quiet,
@@ -53,12 +29,11 @@ impl Verbosity {
     }
 }
 
-/// The main CLI sets how much it prints, once
 pub fn set_verbosity(v: Verbosity) {
     VERBOSITY.store(v as u8, Ordering::Relaxed);
 }
 
-/// The main CLI's verbosity; None before a command sets it
+/// None before a command sets it
 pub fn verbosity() -> Option<Verbosity> {
     match VERBOSITY.load(Ordering::Relaxed) {
         1 => Some(Verbosity::Quiet),
@@ -71,22 +46,19 @@ pub fn verbosity() -> Option<Verbosity> {
 
 static NO_SUMMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The main CLI's install summary ("Installed 3 dists ...", "Up to date") isn't printed: the
-/// caller says what it comes to (`caravan tool upgrade`: "Foo 1.0 is up to date")
 pub fn hide_summary() {
     NO_SUMMARY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// A summary held back (`hold_summary`), and whether one is being held
+/// None when no summary is being held
 static HELD: Mutex<Option<String>> = Mutex::new(None);
 
-/// The next install summaries are held back until [`release_summary`]: `caravan tool install`
-/// says what it installed only once it's a tool (a module with no commands isn't)
+/// `caravan tool install` says what it installed only once it's a tool (a module with no
+/// commands isn't).
 pub fn hold_summary() {
     *crate::sync::lock(&HELD) = Some(String::new());
 }
 
-/// Print the summaries held back (`print`), or drop them, and stop holding them
 pub fn release_summary(print: bool) {
     let held = crate::sync::lock(&HELD).take();
     if let Some(text) = held.filter(|t| print && !t.is_empty()) {
@@ -94,7 +66,7 @@ pub fn release_summary(print: bool) {
     }
 }
 
-/// A summary's text kept while summaries are held: true if it was
+/// True if the text was held
 fn held(text: &str) -> bool {
     match crate::sync::lock(&HELD).as_mut() {
         Some(h) => {
@@ -105,18 +77,14 @@ fn held(text: &str) -> bool {
     }
 }
 
-/// The main CLI with -q: errors only
 pub fn errors_only() -> bool {
     verbosity() == Some(Verbosity::Quiet)
 }
 
-/// The main CLI with -v or -vv
 pub fn verbose_steps() -> bool {
     verbosity() >= Some(Verbosity::Steps)
 }
 
-/// A line of the main CLI's progress or outcome ("Adding Foo to cpanfile"): on stderr,
-/// above the status line, and not with -q
 pub fn say(text: &str) {
     if errors_only() {
         return;
@@ -128,14 +96,10 @@ pub fn say(text: &str) {
     above_line(|| print_err(&t));
 }
 
-/// A warning or a note from below the command lines (an index line skipped, a mirror that
-/// can't be reached): a line on stderr, above the status line, whatever the renderer
 pub fn warn(text: &str) {
     above_line(|| eprintln!("{text}"));
 }
 
-/// Whether to colour what goes to a stream (`tty`: it's a terminal): not with a non-empty
-/// NO_COLOR, CLICOLOR=0 or TERM=dumb; a non-empty CLICOLOR_FORCE other than 0 forces it
 pub fn color_ok(tty: bool) -> bool {
     let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     if set("NO_COLOR").is_some() {
@@ -147,22 +111,17 @@ pub fn color_ok(tty: bool) -> bool {
     tty && set("CLICOLOR").is_none_or(|v| v != "0") && std::env::var("TERM").map_or(true, |t| t != "dumb")
 }
 
-/// A step of a job that runs and then ends in OK, N/A or FAIL: printed by cpanm as one line,
-/// "Configuring Foo-1.0 ... OK".
 #[derive(Clone, Debug)]
 pub enum Step {
-    /// the URI, passwords masked
     Fetch(String),
     Clone(String),
     Checkout(String),
-    /// the dist ("Foo-1.0", or its directory when it has no META)
+    /// "Foo-1.0", or its directory when it has no META
     Configure(String),
-    /// the dist, and whether its tests run in the step too
     Build { dist: String, test: bool },
 }
 
 impl Step {
-    /// cpanm's words for it
     pub fn label(&self) -> String {
         match self {
             Step::Fetch(u) => format!("Fetching {u}"),
@@ -191,12 +150,9 @@ impl Step {
     }
 }
 
-/// How a dist ended up done
 #[derive(Clone, Copy, Debug)]
 pub enum Done {
-    /// built into the artifact repository (installs into a project or a final lib)
     Built,
-    /// a prebuilt artifact used as it is
     Prebuilt,
 }
 
@@ -206,33 +162,26 @@ pub enum Level {
     Diag { always: bool },
     /// cpanm's chat: on the terminal with --verbose only
     Chat,
-    /// a step's detail ("==> Found dependencies: ..."): with the front ends' --verbose, and
-    /// the main CLI's -v
+    /// a step's detail ("==> Found dependencies: ..."): with -v
     Detail,
 }
 
-/// A change to a project's snapshot, as its summary lists it
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Change {
-    /// the dist's name, "Plack"
     pub name: String,
-    /// the version it had (None: added)
+    /// None: added
     pub old: Option<String>,
-    /// the version it has (None: removed)
+    /// None: removed
     pub new: Option<String>,
-    /// one of the cpanfile's own requirements
     pub direct: bool,
-    /// the commit a dist from git was built from, before and after
     pub old_commit: Option<String>,
     pub new_commit: Option<String>,
-    /// pinned only for this cpanfile feature, which the install didn't select: not on @INC
+    /// pinned only for this cpanfile feature, which the install didn't select
     pub feature: Option<String>,
 }
 
 impl Change {
-    /// " + Plack 1.0057", " - Foo 1.0", " ~ URI 5.30 -> 5.40"; a dist from git that moved
-    /// to another commit: " ~ Foo 0.32: 3f2a9c1 -> 8b0e7d2", or with another version too,
-    /// " ~ Foo 0.32 -> 0.33 (3f2a9c1 -> 8b0e7d2)"
+    /// " + Plack 1.0057", " - Foo 1.0", " ~ URI 5.30 -> 5.40", " ~ Foo 0.32: 3f2a9c1 -> 8b0e7d2"
     pub fn line(&self) -> String {
         let commits = commit_change(self.old_commit.as_deref(), self.new_commit.as_deref());
         let line = match (&self.old, &self.new, commits) {
@@ -252,13 +201,11 @@ impl Change {
     }
 }
 
-/// A commit ID as caravan shows it in messages: git's short form, 7 hex digits
 pub fn short_commit(c: &str) -> &str {
     &c[..c.len().min(7)]
 }
 
-/// How a dist's git commit changed, "3f2a9c1 -> 8b0e7d2" (short IDs); None when it didn't.
-/// A dist that came from elsewhere before, or goes elsewhere now: "git 8b0e7d2", "was git 3f2a9c1".
+/// None when it didn't change
 pub fn commit_change(old: Option<&str>, new: Option<&str>) -> Option<String> {
     match (old, new) {
         (Some(o), Some(n)) if o != n => Some(format!("{} -> {}", short_commit(o), short_commit(n))),
@@ -268,19 +215,15 @@ pub fn commit_change(old: Option<&str>, new: Option<&str>) -> Option<String> {
     }
 }
 
-/// How many changes a summary lists whole; past that, the cpanfile's own requirements
-/// and a count of the rest (all of them with -v)
 const CHANGES_SHOWN: usize = 10;
 
-/// Where a module is looked up (cpanm says "Searching Foo on ...")
 #[derive(Clone, Copy, Debug)]
 pub enum Via<'a> {
-    /// a mirror index file of pinned versions (cpanm's --mirror-index, a cpanfile.snapshot)
+    /// a mirror index file of pinned versions (a cpanfile.snapshot)
     Pins(&'a str),
     /// cpanmetadb, or the cached 02packages of CPAN's own mirror (the same data)
     MetaDB,
     MetaCPAN,
-    /// a mirror's 02packages (URL, passwords masked)
     Mirror(&'a str),
 }
 
@@ -297,77 +240,51 @@ impl Via<'_> {
 
 #[derive(Debug)]
 pub enum Event<'a> {
-    /// a requirement is looked up (cpanm's "Searching ..." chat line says it too)
     Resolving { module: &'a str, via: Via<'a> },
-    /// a requirement resolved to a dist (nothing on cpanm's terminal); `uri`: the url or git
-    /// repository the cpanfile gives for it, when the dist has no CPAN name
+    /// `uri`: the url or git repository the cpanfile gives for it, when the dist has no CPAN name
     Resolved { module: &'a str, dist: &'a str, pathname: Option<&'a str>, uri: Option<&'a str> },
-    /// no dist has the module (a Failed with cpanm's "Couldn't find ..." follows)
+    /// a Failed with cpanm's "Couldn't find ..." follows
     ResolveFailed { module: &'a str },
-    /// a requirement is met by the installed `version` and nothing is built (a Message with
-    /// cpanm's words follows). `latest`: the release it resolved to is the one installed
-    /// ("Foo is up to date."), else the installed one meets it without a lookup ("You have
-    /// Foo"); `quiet`: the run says it in build.log only
+    /// a Message with cpanm's words follows. `latest`: the release it resolved to is the one
+    /// installed, else the installed one meets it without a lookup; `quiet`: the run says it in
+    /// build.log only
     Satisfied { module: &'a str, version: &'a str, latest: bool, quiet: bool },
-    /// a module's dist is to be fetched and built
     Working { module: &'a str },
     Started(&'a Step),
-    /// the step running (if one is) ended with `result` ("OK", "N/A")
     Ended { step: Option<&'a Step>, result: &'a str },
-    /// something failed: the step running (if one is) ends in FAIL, and `msg` (if not
-    /// empty) says what; `log` is the failed command and the end of its output
+    /// `log`: the failed command and the end of its output
     Failed { step: Option<&'a Step>, msg: &'a str, always: bool, log: Option<&'a str> },
-    /// a prebuilt artifact is used instead of a build
     UsingArtifact { dir: &'a Path },
-    /// another process sharing the artifact repository is building `dist`: this job waits
-    /// for it, to use its artifact
     WaitingForBuild { dist: &'a str },
     Finished { dist: &'a str, how: Done },
-    /// any other line, in cpanm's words
     Message { level: Level, text: &'a str },
     /// The events below come from a front end after the engine's run ([`report`]).
-    /// cpm's and caravan install -L's: `n` dists installed into the lib `into`; `kept`
-    /// build-only dependencies stay in the artifact repository; `perl`: the version of the
-    /// perl they're for, named in the summary (caravan lib install); `pure_perl`: a pure-Perl
-    /// caravan lib install, which the summary says
+    /// `kept`: build-only dependencies that stay in the artifact repository
     Installed { n: usize, into: &'a str, kept: usize, perl: Option<&'a str>, pure_perl: bool },
-    /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
-    /// run, `secs` since caravan started; `changes`: the snapshot's dists added, removed or changed;
-    /// `pure_perl`: the main CLI's pure-Perl install, which the line says; `prune`: `caravan
-    /// prune`'s, with the snapshot's file name, which lists the pins it dropped on their own
+    /// `runtime`: how many of `dists` are on @INC; `secs`: since caravan started; `prune`: the
+    /// snapshot's file name, for `caravan prune`
     Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change], pure_perl: bool, prune: Option<&'a str> },
-    /// artifacts copied into the lib `into` (Carmel's rollout, Carton's and a project's local/):
-    /// each dist and the files it wrote there (relative to `into`)
+    /// each dist and the files it wrote, relative to `into`
     RolledOut { into: &'a Path, dists: &'a [(String, Vec<std::path::PathBuf>)], lines: RolloutLines },
-    /// the failed steps (what was being done, the command and its output's end) at the end of
-    /// a run; `tails`: their log tails are shown; `hint`: say how to narrow it down
+    /// `tails`: show their log tails; `hint`: say how to narrow it down
     Failures { failures: &'a [Failure], tails: bool, hint: bool },
 }
 
-/// A failed step, for the list at the end of a run (`Event::Failures`)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
-    /// what was being done ("Building Foo-1.0")
     pub step: String,
-    /// the command and its output's end
     pub tail: String,
-    /// the build log with all of it: the dist's own
     pub log: Option<std::path::PathBuf>,
 }
 
-/// What a rollout prints on the terminal
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RolloutLines {
-    /// "Installing Foo-1.0 to local" for each dist, and each file (--verbose)
     Each,
-    /// "Copied 36 dists into local"
     Count,
 }
 
-/// Where events go besides build.log
 pub trait Sink: Send + Sync {
     fn emit(&self, job: u64, ev: &Event);
-    /// the run is over (a status line is cleared)
     fn finish(&self) {}
 }
 
@@ -380,14 +297,12 @@ impl Sink for Box<dyn Sink> {
     }
 }
 
-/// A job's id in the events: 0 is the engine itself, outside any job
+/// 0 is the engine itself, outside any job
 pub fn next_job_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The renderer for a logger: CARAVAN_EVENTS picks JSON; else by [`verbosity`]: the step
-/// lines with -v, the status line on a terminal, else [`Plain`]
 pub fn sink() -> Box<dyn Sink> {
     let term: Box<dyn Sink> = match verbosity().unwrap_or(Verbosity::Normal) {
         Verbosity::Raw => Box::new(Cpanm::new(true)),
@@ -398,20 +313,16 @@ pub fn sink() -> Box<dyn Sink> {
     with_json(term, |s| s)
 }
 
-/// A renderer that prints nothing: for a log no events go to (a test suite's, whose lines
-/// are only written to the file)
 pub struct Silent;
 
 impl Sink for Silent {
     fn emit(&self, _job: u64, _ev: &Event) {}
 }
 
-/// An event outside the engine's run (a summary, a rollout), rendered as the run's are
 pub fn report(ev: &Event) {
     with_json(Box::new(Plain) as Box<dyn Sink>, |s| s.emit(0, ev));
 }
 
-/// The terminal renderer `term`, or CARAVAN_EVENTS's JSON in its place or next to it
 fn with_json<T>(term: Box<dyn Sink>, f: impl FnOnce(Box<dyn Sink>) -> T) -> T {
     f(match std::env::var("CARAVAN_EVENTS").ok().as_deref() {
         Some("json") => Box::new(Json { out: JsonOut::Stdout }),
@@ -428,16 +339,14 @@ fn with_json<T>(term: Box<dyn Sink>, f: impl FnOnce(Box<dyn Sink>) -> T) -> T {
     })
 }
 
-/// Set once the status line has been shown: the step lines it replaces aren't on screen,
-/// so a failure's log tail is printed by default ([`crate::log::print_failures`])
+/// The status line replaces the step lines, so a failure's log tail is printed by default
+/// ([`crate::log::print_failures`])
 pub static LIVE_USED: AtomicBool = AtomicBool::new(false);
 
-/// The status line is on the terminal now: a signal clears it ([`clear_line_on_signal`])
 static LINE_ON_SCREEN: AtomicBool = AtomicBool::new(false);
 
-/// For a signal handler, before the process ends: clear the status line, if it's on the
-/// terminal, so the prompt starts on a clean line. Only write(2): async-signal-safe.
-/// Whether there was a status line to clear
+/// For a signal handler. Only write(2): async-signal-safe. Returns whether there was a line to
+/// clear.
 pub fn clear_line_on_signal() -> bool {
     if LINE_ON_SCREEN.swap(false, Ordering::SeqCst) {
         crate::platform::stderr_raw(CLEAR.as_bytes());
@@ -446,8 +355,6 @@ pub fn clear_line_on_signal() -> bool {
     false
 }
 
-/// Whether the main CLI shows the status line ([`Live`]): at the default verbosity, on
-/// a terminal (stderr), without CARAVAN_EVENTS=json, and not with TERM=dumb
 pub fn live_wanted() -> bool {
     verbosity().unwrap_or(Verbosity::Normal) == Verbosity::Normal
         && std::io::IsTerminal::is_terminal(&std::io::stderr())
@@ -455,7 +362,6 @@ pub fn live_wanted() -> bool {
         && std::env::var("CARAVAN_EVENTS").map_or(true, |e| e != "json")
 }
 
-/// An event's build.log text (cpanm's words), whatever the terminal shows
 pub fn log_text(ev: &Event, out: &mut String) {
     match ev {
         Event::Resolving { .. } | Event::Resolved { .. } | Event::ResolveFailed { .. } | Event::Satisfied { .. } => {}
@@ -492,7 +398,6 @@ fn dists(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-/// "Installing Foo-1.0 to local" for each dist (and each file, `files`), or a count
 fn rollout_text(into: &Path, arts: &[(String, Vec<std::path::PathBuf>)], lines: RolloutLines, files: bool) -> String {
     let mut out = String::new();
     match lines {
@@ -511,14 +416,11 @@ fn rollout_text(into: &Path, arts: &[(String, Vec<std::path::PathBuf>)], lines: 
     out
 }
 
-/// The failed steps' log tails, each under a header, and with `hint` how to narrow a failure
-/// down
 fn failures_text(failures: &[Failure], tails: bool, hint: bool) -> String {
     let mut out = String::new();
     if tails {
         for Failure { step, tail, log } in failures.iter() {
-            // a step named by its failure ("Installing the dependencies failed: Foo failed")
-            // isn't failed twice
+            // "Installing the dependencies failed: Foo failed" isn't failed twice
             let failed = if step.contains("failed") { "" } else { " failed" };
             out.push_str(&format!("{step}{failed}. The end of its build log:\n"));
             for l in tail.lines() {
@@ -536,7 +438,6 @@ fn failures_text(failures: &[Failure], tails: bool, hint: bool) -> String {
     out
 }
 
-/// A path under $HOME as ~/...
 pub fn tilde(p: &str) -> String {
     tilde_under(p, std::env::var("HOME").ok())
 }
@@ -549,8 +450,8 @@ fn tilde_under(p: &str, home: Option<String>) -> String {
     }
 }
 
-/// The changes a summary lists: all of them when there are few (or with -v, `all`); else the
-/// cpanfile's own requirements, and how many more
+/// All of them when there are few (or with `all`); else the cpanfile's own requirements, and
+/// how many more
 fn change_lines(changes: &[Change], all: bool) -> String {
     let mut out = String::new();
     let shown: Vec<&Change> = if all || changes.len() <= CHANGES_SHOWN {
@@ -569,8 +470,6 @@ fn change_lines(changes: &[Change], all: bool) -> String {
     out
 }
 
-/// A run's summary, the same for the main CLI and the front ends: "Installed 3 dists in
-/// 1.20s (built 1, reused 2)" and the snapshot's changes
 fn summary_text(n: usize, built: usize, secs: f64, changes: &[Change], pure_perl: bool) -> String {
     let took = if secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
     // a dist built twice (a second pass) isn't counted past the total
@@ -586,9 +485,8 @@ fn summary_text(n: usize, built: usize, secs: f64, changes: &[Change], pure_perl
     out
 }
 
-/// `caravan prune`'s summary: "Pruned 2 pins from cpanfile.snapshot" and those pins, or
-/// "Nothing to prune"; the install's line first when it built or changed anything else (a
-/// requirement new to the cpanfile)
+/// The install's line goes first when it built or changed anything else (a requirement new to
+/// the cpanfile)
 fn prune_text(n: usize, built: usize, secs: f64, changes: &[Change], pure_perl: bool, file: &str) -> String {
     let (dropped, rest): (Vec<Change>, Vec<Change>) = changes.iter().cloned().partition(|c| c.old.is_some() && c.new.is_none());
     let mut out = if built == 0 && rest.is_empty() { String::new() } else { summary_text(n, built, secs, &rest, pure_perl) };
@@ -601,8 +499,7 @@ fn prune_text(n: usize, built: usize, secs: f64, changes: &[Change], pure_perl: 
     out
 }
 
-/// The main CLI's summaries ([`report`]) on stderr: the text, and whether it's an error
-/// (shown with -q too)
+/// The text, and whether it's an error (shown with -q too)
 fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
     Some(match ev {
         Event::Installed { n, into, kept, perl, pure_perl } => {
@@ -621,7 +518,6 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
         Event::Summary { dists: n, built: 0, changes: [], pure_perl, .. } => (format!("Up to date ({}{})\n", dists(*n, "dist"), if *pure_perl { ", pure-Perl" } else { "" }), false),
         Event::Summary { dists: n, built, secs, changes, pure_perl, .. } => (summary_text(*n, *built, *secs, changes, *pure_perl), false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbosity() == Some(Verbosity::Raw)), false),
-        // how to narrow a build failure down: with -v
         Event::Failures { failures, tails, hint } => {
             let mut text = failures_text(failures, *tails, *hint && verbose_steps());
             if let Some(h) = hardened_hint(failures) {
@@ -633,8 +529,8 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
     })
 }
 
-/// The main CLI's hint for a build that macOS's hardened runtime stopped: /usr/bin/perl
-/// won't load a library by a relative path (Term::ReadKey's tests, through blib)
+/// macOS's hardened runtime won't let /usr/bin/perl load a library by a relative path
+/// (Term::ReadKey's tests, through blib)
 fn hardened_hint(failures: &[Failure]) -> Option<&'static str> {
     failures
         .iter()
@@ -642,8 +538,6 @@ fn hardened_hint(failures: &[Failure]) -> Option<&'static str> {
         .then_some("! macOS's /usr/bin/perl can't load this build's library (hardened runtime): use a perl of your own, `caravan perl install 5.44` and `caravan perl pin 5.44`\n")
 }
 
-/// What the main CLI prints for an event without -v: warnings and errors, and the
-/// summaries. The text (for stderr), and whether it's an error (shown with -q too).
 fn main_cli_line(ev: &Event) -> Option<(String, bool)> {
     match ev {
         Event::Failed { msg, always: true, .. } if !msg.is_empty() => Some((format!("! {msg}\n"), true)),
@@ -665,10 +559,8 @@ fn finished_text(dist: &str, how: Done) -> String {
     }
 }
 
-/// The main CLI's -v and -vv, in cpanm's style, on stderr: the step lines, their details
-/// and the reused builds. Jobs run in parallel, so a step's line is printed whole when the
-/// step ends ("Configuring Foo-1.0 ... OK"); with -vv (`verbose`), when it starts ("... ")
-/// and its result after the command's own output.
+/// Jobs run in parallel, so a step's line is printed whole when the step ends; with -vv, when
+/// it starts, and its result after the command's own output.
 pub struct Cpanm {
     pub verbose: bool,
     term: Mutex<()>,
@@ -728,7 +620,6 @@ impl Sink for Cpanm {
             }
             Event::UsingArtifact { dir } => self.message(Level::Chat, &format!("Using the prebuilt artifact {}\n", dir.display())),
             Event::WaitingForBuild { dist } => self.message(Level::Detail, &waiting_text(dist)),
-            // reusing a build is the normal case: say so with --verbose only (the log has it)
             Event::Finished { dist, how: how @ Done::Prebuilt } => self.message(Level::Detail, &finished_text(dist, *how)),
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
             Event::Message { level, text } => self.message(*level, text),
@@ -741,8 +632,6 @@ impl Sink for Cpanm {
     }
 }
 
-/// The main CLI when the status line isn't wanted (stderr isn't a terminal, -q):
-/// no line per dist; warnings, errors and the summaries, on stderr; with -q, errors only
 pub struct Plain;
 
 impl Sink for Plain {
@@ -761,7 +650,7 @@ enum JsonOut {
     File(Mutex<std::fs::File>),
 }
 
-/// One JSON object per event and line: {"event": ..., "job": N, "ms": since start, ...}
+/// {"event": ..., "job": N, "ms": since start, ...}
 pub struct Json {
     out: JsonOut,
 }
@@ -817,8 +706,7 @@ impl Json {
                 j
             }
             Event::Summary { dists, runtime, built, secs, changes, pure_perl, prune: _ } => {
-                // an upgrade is the old version removed and the new one added; a dist from
-                // git is "Foo 0.32 #COMMIT" (the full commit)
+                // an upgrade is the old version removed and the new one added; a git dist has its full commit
                 let entry = |name: &str, v: &Option<String>, commit: &Option<String>| -> Option<String> {
                     let at = commit.as_ref().map(|c| format!(" #{c}")).unwrap_or_default();
                     Some(format!("{name} {}", v.as_ref()?).trim_end().to_string() + &at)
@@ -826,7 +714,6 @@ impl Json {
                 let added: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.new, &c.new_commit)).collect();
                 let removed: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.old, &c.old_commit)).collect();
                 let mut j = json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": added, "removed": removed});
-                // the key is there only when on
                 if *pure_perl {
                     j["pure_perl"] = true.into();
                 }
@@ -864,7 +751,6 @@ impl Sink for Json {
     }
 }
 
-/// Both renderers: the terminal's lines, and JSON into a file
 struct Tee<A, B>(A, B);
 
 impl<A: Sink, B: Sink> Sink for Tee<A, B> {
@@ -878,7 +764,7 @@ impl<A: Sink, B: Sink> Sink for Tee<A, B> {
     }
 }
 
-/// What a dist's job is doing, in the order the status line names them
+/// In the order the status line names them
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
     Build,
@@ -886,20 +772,16 @@ enum Phase {
     Fetch,
     /// waiting for another process building the dist (named)
     Blocked,
-    /// between steps: waiting for its dependencies or a build slot (not named)
+    /// waiting for its dependencies or a build slot (not named)
     Waiting,
 }
 
-/// The status line's counts: every dist a job worked on, the ones done, and what the
-/// others are doing
 #[derive(Default)]
 struct LiveState {
     /// the Live that owns the line (a new run takes it over)
     generation: u64,
     on: bool,
-    /// the line is on the terminal
     shown: bool,
-    /// changed since it was drawn
     dirty: bool,
     active: std::collections::BTreeMap<u64, (Phase, String)>,
     seen: std::collections::HashSet<u64>,
@@ -921,7 +803,6 @@ fn short_name(s: &str) -> String {
 }
 
 impl LiveState {
-    /// Count an event in
     fn update(&mut self, job: u64, ev: &Event) {
         self.dirty = true;
         match ev {
@@ -932,8 +813,7 @@ impl LiveState {
             }
             Event::Working { module } => {
                 self.seen.insert(job);
-                // a job that waited for another process's build, which didn't make the
-                // artifact, builds it itself
+                // the other process didn't make the artifact, so this job builds it itself
                 if self.active.get(&job).is_none_or(|(p, _)| *p == Phase::Blocked) {
                     self.active.insert(job, (Phase::Fetch, module.to_string()));
                 }
@@ -1017,13 +897,11 @@ impl LiveState {
 
 static LIVE: Mutex<Option<LiveState>> = Mutex::new(None);
 
-/// The threads writing to the terminal now (`unless_interrupted`), which a signal handler
-/// waits out before it writes its own lines (`wait_for_writers_on_signal`)
 static WRITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Run `f`, a write to the terminal, unless a signal is ending caravan: what's said about the
-/// steps it killed isn't news. Counted in WRITING before the check, so a handler that sets
-/// the flag and then sees no writer knows none can start (both SeqCst)
+/// Skipped when a signal is ending caravan: what's said about the steps it killed isn't news.
+/// Counted in WRITING before the check, so a handler that sets the flag and then sees no writer
+/// knows none can start (both SeqCst).
 fn unless_interrupted(f: impl FnOnce()) {
     WRITING.fetch_add(1, Ordering::SeqCst);
     if !crate::runner::interrupted() {
@@ -1032,9 +910,8 @@ fn unless_interrupted(f: impl FnOnce()) {
     WRITING.fetch_sub(1, Ordering::SeqCst);
 }
 
-/// For a signal handler, after it set the interrupted flag: wait (up to 50ms; the signal may
-/// have stopped a writer on this very thread) for a write in progress to end, so it doesn't
-/// land after the handler's lines. Only nanosleep(2): async-signal-safe.
+/// For a signal handler, after it set the interrupted flag. Gives up after 50ms, as the signal
+/// may have stopped a writer on this very thread. Only nanosleep(2): async-signal-safe.
 pub fn wait_for_writers_on_signal() {
     for _ in 0..50 {
         if WRITING.load(Ordering::SeqCst) == 0 {
@@ -1052,7 +929,6 @@ fn print_err(text: &str) {
     });
 }
 
-/// The terminal's width (stderr), asked at each redraw (a resized window); else $COLUMNS, or 80
 fn term_width() -> usize {
     if let Some(w) = crate::platform::terminal_width() {
         return w;
@@ -1062,8 +938,7 @@ fn term_width() -> usize {
 
 const CLEAR: &str = "\r\x1b[2K";
 
-/// Print with `f` without tearing the status line: it's cleared first, and redrawn on the
-/// next tick. For the rare direct prints while the engine runs.
+/// Print with `f` without tearing the status line, which the next tick redraws
 pub fn above_line(f: impl FnOnce()) {
     let mut g = LIVE.lock().unwrap();
     if let Some(st) = g.as_mut().filter(|st| st.shown) {
@@ -1074,7 +949,6 @@ pub fn above_line(f: impl FnOnce()) {
     f();
 }
 
-/// Take the status line off the terminal
 fn clear_line() {
     // the signal handler cleared it, and says what it takes back where it was
     unless_interrupted(|| {
@@ -1085,11 +959,8 @@ fn clear_line() {
     });
 }
 
-/// The main CLI on a terminal, as uv shows an install: one status line on stderr,
-/// redrawn in place a few times a second ("Building 12/131 · Moose, DBI"), cleared when the
-/// run ends; the caller prints the summary. Warnings and errors print above the line, as
-/// [`Plain`] prints them. The first draw waits a tick (80ms), so a quick run never shows
-/// it. No colour.
+/// One status line on stderr, redrawn in place, as uv shows an install. The first draw waits a
+/// tick (80ms), so a quick run never shows it.
 pub struct Live {
     generation: u64,
 }
@@ -1157,8 +1028,6 @@ impl Sink for Live {
     }
 }
 
-/// The status line off for the rest of the run, cleared if it's on screen: an interactive
-/// program (`caravan lib look`'s shell) has the terminal now
 pub fn stop_live_line() {
     let mut g = LIVE.lock().unwrap();
     if let Some(st) = g.as_mut() {
@@ -1203,7 +1072,6 @@ mod tests {
         st.update(1, &Event::Ended { step: Some(&fetch), result: "OK" });
         let conf = Step::Configure("Moose-2.2207".into());
         st.update(1, &Event::Started(&conf));
-        // a prebuilt artifact: reused, not built
         st.update(2, &Event::Working { module: "Try::Tiny" });
         st.update(2, &Event::UsingArtifact { dir: Path::new("/x/Try-Tiny-0.32") });
         assert_eq!(st.status(80), "Configuring 0/2 · Moose, Try::Tiny");
@@ -1220,10 +1088,8 @@ mod tests {
         let failed = Event::Failed { step: None, msg: "Configure failed for DBI-1.643.", always: true, log: None };
         st.update(3, &failed);
         st.update(1, &Event::Finished { dist: "Moose-2.2207", how: Done::Built });
-        // nothing building any more: not "Building 3/3"
         assert_eq!(st.status(80), "Resolving");
         assert_eq!((st.done, st.built, st.reused, st.failed), (3, 1, 1, 1));
-        // what prints above the line: warnings and errors, on stderr
         assert_eq!(main_cli_line(&failed), Some(("! Configure failed for DBI-1.643.\n".to_string(), true)));
         assert_eq!(main_cli_line(&Event::Message { level: Level::Chat, text: "chat\n" }), None);
         assert_eq!(main_cli_line(&Event::Message { level: Level::Detail, text: "==> Found dependencies: Foo\n" }), None);
@@ -1236,11 +1102,9 @@ mod tests {
         let mut st = LiveState::default();
         st.update(1, &Event::WaitingForBuild { dist: "Moose-2.2207" });
         assert_eq!(st.status(80), "Waiting 0/1 · Moose (waiting)");
-        // the other process made the artifact
         st.update(1, &Event::UsingArtifact { dir: Path::new("/x/Moose-2.2207") });
         st.update(1, &Event::Finished { dist: "Moose-2.2207", how: Done::Prebuilt });
         assert_eq!((st.done, st.reused), (1, 1));
-        // or it didn't: this one builds it
         st.update(2, &Event::WaitingForBuild { dist: "DBI-1.643" });
         st.update(2, &Event::Working { module: "DBI" });
         assert_eq!(st.status(80), "Downloading 1/2 · DBI");
@@ -1256,7 +1120,6 @@ mod tests {
         }
         assert_eq!(st.status(200), "Building 0/5 · Moose, DBI, Plack, HTTP-Message, Try-Tiny");
         assert_eq!(st.status(36), "Building 0/5 · Moose, DBI, Plack +2");
-        // names go before the counts; nothing wraps a narrow terminal
         assert_eq!(st.status(20), "Building 0/5 +5");
         assert!(st.status(10).chars().count() <= 9);
         assert_eq!(short_name("Foo-Bar-v1.2.3"), "Foo-Bar");
@@ -1277,20 +1140,16 @@ mod tests {
         assert_eq!(summary(131, 131, 4.02), "Installed 131 dists in 4.02s (built 131)\n");
         assert_eq!(summary(36, 7, 1.1), "Installed 36 dists in 1.10s (built 7, reused 29)\n");
         assert_eq!(summary(1, 0, 0.017), "Up to date (1 dist)\n");
-        // a dist built twice (a second pass) isn't counted past the total
         assert_eq!(summary(2, 3, 1.0), "Installed 2 dists in 1.00s (built 2)\n");
         let changes = [change("Plack", None, Some("1.0057"), true), change("URI", Some("5.30"), Some("5.40"), false), change("Foo", Some("1.0"), None, false)];
         let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes, pure_perl: false, prune: None };
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installed 1 dist in 500ms (all reused)\n + Plack 1.0057\n ~ URI 5.30 -> 5.40\n - Foo 1.0\n");
-        // a no-op
         let noop = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: false, prune: None };
         assert_eq!(main_cli_report_text(&noop).unwrap().0, "Up to date (35 dists)\n");
-        // a pure-Perl install says so
         let pp = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: true, prune: None };
         assert_eq!(main_cli_report_text(&pp).unwrap().0, "Up to date (35 dists, pure-Perl)\n");
         let pp = Event::Summary { dists: 36, runtime: 3, built: 7, secs: 1.1, changes: &[], pure_perl: true, prune: None };
         assert_eq!(main_cli_report_text(&pp).unwrap().0, "Installed 36 dists in 1.10s (built 7, reused 29, pure-Perl)\n");
-        // caravan prune: the pins it dropped on their own, or nothing to prune
         let dropped = [change("Foo", Some("1.0"), None, false)];
         let pruned = Event::Summary { dists: 3, runtime: 3, built: 0, secs: 0.05, changes: &dropped, pure_perl: false, prune: Some("cpanfile.snapshot") };
         assert_eq!(main_cli_report_text(&pruned).unwrap().0, "Pruned 1 pin from cpanfile.snapshot\n - Foo 1.0\n");
@@ -1302,12 +1161,10 @@ mod tests {
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
         assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));
-        // pure-Perl is in the JSON only when on
         assert!(v.get("pure_perl").is_none());
         assert_eq!(Json::value(0, &pp)["pure_perl"], true);
         assert!(Json::value(0, &Event::Installed { n: 1, into: "/x/l", kept: 0, perl: None, pure_perl: false }).get("pure_perl").is_none());
         assert_eq!(Json::value(0, &Event::Installed { n: 1, into: "/x/l", kept: 0, perl: None, pure_perl: true })["pure_perl"], true);
-        // a dist from git that moved to another commit
         let (c1, c2) = ("3f2a9c1".to_string() + &"0".repeat(33), "8b0e7d2".to_string() + &"1".repeat(33));
         let git = |old: &str, new: &str| Change { old_commit: Some(c1.clone()), new_commit: Some(c2.clone()), ..change("Try-Tiny", Some(old), Some(new), true) };
         assert_eq!(git("0.32", "0.32").line(), " ~ Try-Tiny 0.32: 3f2a9c1 -> 8b0e7d2");
@@ -1315,7 +1172,6 @@ mod tests {
         assert_eq!(git("", "").line(), " ~ Try-Tiny: 3f2a9c1 -> 8b0e7d2");
         assert_eq!(Change { old_commit: None, ..git("0.32", "0.32") }.line(), " ~ Try-Tiny 0.32: git 8b0e7d2");
         assert_eq!(Change { old_commit: Some(c2.clone()), ..git("0.32", "0.33") }.line(), " ~ Try-Tiny 0.32 -> 0.33");
-        // pinned for a feature the install didn't select
         let json = Change { feature: Some("json".into()), ..change("Cpanel-JSON-XS", None, Some("4.86"), false) };
         assert_eq!(json.line(), " + Cpanel-JSON-XS 4.86 (feature json, not selected)");
         assert_eq!(Change { new: None, old: Some("4.86".into()), ..json }.line(), " - Cpanel-JSON-XS 4.86");
@@ -1323,7 +1179,6 @@ mod tests {
         let v = Json::value(0, &Event::Summary { dists: 1, runtime: 1, built: 1, secs: 0.5, changes: &gits, pure_perl: false, prune: None });
         assert_eq!(v["added"], serde_json::json!([format!("Try-Tiny 0.32 #{c2}")]));
         assert_eq!(v["removed"], serde_json::json!([format!("Try-Tiny 0.32 #{c1}")]));
-        // many: the cpanfile's own, and a count
         let many: Vec<Change> = (0..12).map(|i| change(&format!("D{i:02}"), None, Some("1"), i == 3 || i == 7)).collect();
         assert_eq!(change_lines(&many, false), " + D03 1\n + D07 1\n … and 10 more\n");
         assert_eq!(change_lines(&many, true).lines().count(), 12);
@@ -1346,13 +1201,10 @@ mod tests {
         assert_eq!(Json::value(0, &ev)["failures"][0]["log_file"], "/w/1.2/Foo-1.0.log");
         let failures = [f("Installing the dependencies failed: Bar failed", "make\n")];
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
-        // a step named by its failure isn't failed twice
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installing the dependencies failed: Bar failed. The end of its build log:\n  | make\n");
-        // the hint: with -v only
         let ev = Event::Failures { failures: &failures, tails: false, hint: true };
         assert!(failures_text(&failures, false, true).contains("CARAVAN_DISABLE=all"));
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "");
-        // a build macOS's hardened runtime stopped: the main CLI says to use another perl
         let failures = [f("Building Term-ReadKey-2.38", "Can't load 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' for module Term::ReadKey: dlopen(blib/arch/auto/Term/ReadKey/ReadKey.bundle, 0x0001): tried: 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' (relative path not allowed in hardened program)\n")];
         assert!(hardened_hint(&failures).is_some_and(|h| h.contains("caravan perl install")));
         let ev = Event::Failures { failures: &failures, tails: false, hint: false };

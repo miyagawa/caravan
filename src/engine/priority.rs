@@ -2,26 +2,19 @@
 
 use super::*;
 
-/// What a step costs before this run has timed one of its kind, ms (a loaded 18-CPU M5:
-/// Makefile.PL ~0.25s, a pure-Perl make ~0.3s, an XS one ~1s and more)
+/// ms, before this run has timed one: Makefile.PL, a pure-Perl make, an XS one
 const STEP_MS_PRIOR: [u64; 3] = [250, 300, 1000];
 
-/// A C build's time grows with its C sources: about 1 ms per KB on an Apple M4 building one
-/// at a time (the 1,000 dists at the top of the CPAN river), so DBD-SQLite's 10 MB of
-/// sqlite3.c takes 10 s where most C builds take a fraction of one
+/// Measured on an Apple M4 building one at a time: DBD-SQLite's 10 MB of sqlite3.c takes 10 s
 const C_MS_PER_KB: u64 = 1;
 
-/// A build estimated to take this long goes with the configure steps for a slot (long-first).
 /// At C_MS_PER_KB that is 3 MB of sources, the figure reference::DISABLE and DESIGN.md give
 const LONG_BUILD_MS: u64 = 3000;
 
-/// A dist's build as the slot ranking sees it: whether it compiles C (and how much), and
-/// which steps it has left
 #[derive(Clone, Copy, Default)]
 pub(super) struct BuildNode {
     pub(super) xs: bool,
-    /// KB of C sources (`c_source_kb`), for a C build's estimate and for `long_build`; 0 with
-    /// long-first off, so no build is long then and efficiency-cores does nothing either
+    /// 0 with long-first off, so no build is long then and efficiency-cores does nothing either
     pub(super) c_kb: u64,
     pub(super) configured: bool,
     pub(super) built: bool,
@@ -33,7 +26,6 @@ pub(super) enum StepKind {
     Build,
 }
 
-/// A long build running on this thread, counted in `Engine::long_builds` until dropped
 pub(super) struct LongBuild<'a>(&'a AtomicUsize);
 
 impl<'a> LongBuild<'a> {
@@ -51,9 +43,6 @@ impl Drop for LongBuild<'_> {
     }
 }
 
-/// KB of C and C++ sources (.c, .xs, .cc, .cpp; headers left out) in an unpacked dist,
-/// outside blib, t and .git, to 6 directory levels (a bound on the walk; sources aren't
-/// deeper than that)
 pub(super) fn c_source_kb(dir: &Path) -> u64 {
     pub(super) fn walk(d: &Path, depth: usize) -> u64 {
         let Ok(rd) = std::fs::read_dir(d) else { return 0 };
@@ -68,19 +57,16 @@ pub(super) fn c_source_kb(dir: &Path) -> u64 {
     walk(dir, 6) / 1024
 }
 
-/// Whether a dist has C to compile: an .xs or .c file at its top or in xs/ or src/ (where
-/// Moose, Net-SSLeay, Cpanel-JSON-XS and the ::XS dists keep theirs). Their builds are the
-/// longest steps, so they take free slots before pure-Perl ones.
+/// An .xs or .c file at its top or in xs/ or src/, where Moose, Net-SSLeay and the ::XS dists keep
+/// theirs
 pub(super) fn compiles_c(dir: &Path) -> bool {
     ["", "xs", "src"].iter().any(|sub| {
         std::fs::read_dir(dir.join(sub)).is_ok_and(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "xs" || x == "c")))
     })
 }
 
-/// Whether a configured dist's build step may run the C compiler: `compiles_c`, or its
-/// MakeMaker Makefile lists object files or subdirectories (which may build XS of their
-/// own), or it has a .xs under lib/ (Module::Build's place for them). A pure-Perl build
-/// then skips the compiler probe of `mute_token_split`.
+/// `compiles_c`, or its Makefile lists object files or subdirectories (which may build XS of their
+/// own), or it has a .xs under lib/ (Module::Build's place for them)
 pub(super) fn build_may_compile(dir: &Path) -> bool {
     fn xs_under(dir: &Path, depth: usize) -> bool {
         std::fs::read_dir(dir).is_ok_and(|rd| {
@@ -103,27 +89,23 @@ pub(super) fn build_may_compile(dir: &Path) -> bool {
 }
 
 impl State {
-    /// A step's estimated time, ms: this run's mean for its kind, the prior counted as one sample
+    /// This run's mean for its kind, the prior counted as one sample
     pub(super) fn step_ms(&self, kind: usize) -> u64 {
         let (sum, n) = self.step_ms[kind];
         (STEP_MS_PRIOR[kind] + sum) / (1 + n)
     }
 
-    /// Whether `task`'s build is a long one (long-first): C sources whose size alone says
-    /// LONG_BUILD_MS or more. Not the run's mean, which one slow build would raise for all
+    /// By its C sources' size alone, not the run's mean, which one slow build would raise for all
     pub(super) fn long_build(&self, task: TaskId) -> bool {
         self.builds.get(&task).is_some_and(|b| b.xs && b.c_kb * C_MS_PER_KB >= LONG_BUILD_MS)
     }
 
-    /// A build step's estimated time, ms: the mean for its kind, or for a C build with more
-    /// sources than usual, what their size says
     pub(super) fn build_ms(&self, b: &BuildNode) -> u64 {
         let mean = self.step_ms(if b.xs { 2 } else { 1 });
         if b.xs { mean.max(b.c_kb * C_MS_PER_KB) } else { mean }
     }
 
-    /// The estimated time `task` still needs for its own steps; 0 for a task that only waits
-    /// for another (a second module of a dist, a pinned source)
+    /// 0 for a task that only waits for another (a second module of a dist, a pinned source)
     pub(super) fn remaining_ms(&self, task: TaskId) -> u64 {
         let Some(b) = self.builds.get(&task) else { return 0 };
         let configure = if b.configured { 0 } else { self.step_ms(0) };
@@ -131,10 +113,8 @@ impl State {
         configure + build
     }
 
-    /// The rank of a build slot for `task`'s next step: the estimated time from
-    /// that step's start to the end of the longest chain of unfinished tasks waiting on it,
-    /// each adding the steps it has left. A step deep under a long chain (a dist under
-    /// several that still configure and build, or under an XS build) goes first.
+    /// The estimated time from the step's start to the end of the longest chain of unfinished tasks
+    /// waiting on it, so a step deep under a long chain goes first
     pub(super) fn chain_ms(&self, task: TaskId, own_ms: u64) -> u64 {
         let mut waiters: HashMap<TaskId, Vec<TaskId>> = HashMap::new();
         for (&w, on) in &self.waits {
@@ -162,13 +142,10 @@ impl State {
 }
 
 impl Engine {
-    /// Whether the current thread's work is on a configure dependency's path.
     pub(super) fn is_urgent(&self) -> bool {
         !self.opts.settings.disabled("config-first") && (URGENT.get() || CUR_TASK.get().is_some_and(|t| self.urgent.lock().unwrap().contains(&t)))
     }
 
-    /// A build slot's priority for the next `step` of task `id` in `dir`: its level, and
-    /// its rank within the level (the estimated chain of work waiting on the step)
     pub(super) fn cpu_priority(&self, id: TaskId, urgent: bool, dir: &Path, step: StepKind) -> (usize, u64) {
         let (rank, long) = {
             let st = crate::sync::lock(&self.state);
@@ -188,10 +165,8 @@ impl Engine {
         (self.slot_level(urgent, long, dir, step), rank)
     }
 
-    /// Who gets a free build slot first: what some dist needs before it can
-    /// configure; then configure steps, which find the rest of the tree, so a long
-    /// build deep in it starts sooner, and with them a long C build (long-first), which is
-    /// a chain of its own; then builds that compile C, the longest steps; then the rest.
+    /// First what some dist needs before it can configure; then configure steps, which find the rest of
+    /// the tree, and long C builds; then builds that compile C, the longest steps; then the rest
     fn slot_level(&self, urgent: bool, long: bool, dir: &Path, step: StepKind) -> usize {
         if urgent {
             return crate::sync::LEVELS - 1;
@@ -205,7 +180,6 @@ impl Engine {
         }
     }
 
-    /// A step that held a build slot finished: record how far its dist got and how long it took
     pub(super) fn step_done(&self, task: Option<TaskId>, step: StepKind, ms: u64) {
         let Some(task) = task else { return };
         let mut st = crate::sync::lock(&self.state);
@@ -230,8 +204,6 @@ impl Engine {
 mod tests {
     use super::*;
 
-    /// a C build's estimate: the run's mean, or what its sources' size says when that's more;
-    /// a pure-Perl build's is the mean whatever its size
     #[test]
     fn build_estimate_from_c_sources() {
         let st = State::default();
@@ -244,7 +216,6 @@ mod tests {
         assert_eq!(st.remaining_ms(1), st.step_ms(0) + 10_000 * C_MS_PER_KB, "an unconfigured dist: configure, then its long build");
     }
 
-    /// a long build is one whose C sources alone say LONG_BUILD_MS: the mean doesn't make one
     #[test]
     fn long_build_by_size() {
         let mut st = State::default();
@@ -259,7 +230,6 @@ mod tests {
         assert!(!st.long_build(4), "no such task");
     }
 
-    /// the guard counts a long build and marks its thread until dropped
     #[test]
     fn long_build_guard() {
         let n = AtomicUsize::new(0);
@@ -271,7 +241,6 @@ mod tests {
         assert!(!IN_LONG_BUILD.get());
     }
 
-    /// C and C++ sources count, headers and what's under blib, t and .git don't
     #[test]
     fn c_source_kb_counts_sources() {
         let dir = crate::testutil::TempDir::new("c-kb");
@@ -285,7 +254,6 @@ mod tests {
         assert_eq!(c_source_kb(&d.join("missing")), 0);
     }
 
-    /// the compiler probe is skipped only for a build that can't compile C
     #[test]
     fn which_builds_may_compile() {
         let d = crate::testutil::TempDir::new("may-compile");
@@ -293,12 +261,10 @@ mod tests {
         std::fs::write(d.join("lib/Foo/Bar.pm"), "").unwrap();
         std::fs::write(d.join("Makefile"), "DIRFILESEP = /\nC_FILES = \nO_FILES = \nXS_FILES = \nDIR = \n").unwrap();
         assert!(!build_may_compile(&d));
-        // a subdirectory with a Makefile.PL of its own
         std::fs::write(d.join("Makefile"), "C_FILES = \nDIR = Sub\n").unwrap();
         assert!(build_may_compile(&d));
         std::fs::write(d.join("Makefile"), "O_FILES  = Foo.o\n").unwrap();
         assert!(build_may_compile(&d));
-        // Module::Build's place for XS
         std::fs::remove_file(d.join("Makefile")).unwrap();
         assert!(!build_may_compile(&d));
         std::fs::write(d.join("lib/Foo/Bar.xs"), "").unwrap();

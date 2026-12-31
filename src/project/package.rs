@@ -1,5 +1,4 @@
-//! `caravan package` and vendor/cache: the archives of the resolved set (build tools too) with
-//! an 02packages index, where a dist's archive is found again, and `--cached`'s check.
+//! `caravan package` and vendor/cache: the resolved set's archives with an 02packages index.
 
 use super::*;
 
@@ -41,28 +40,23 @@ pub(super) fn packages_index(pkgs: &BTreeMap<String, (Option<String>, String)>, 
 }
 
 impl App {
-    /// The project's vendor/cache, where package writes and `install --cached` reads: next
-    /// to the cpanfile, wherever the command runs
+    /// Next to the cpanfile, wherever the command runs
     pub(super) fn vendor_cache(&self) -> PathBuf {
         std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(|d| d.join("vendor/cache"))).unwrap_or_else(|| cwd().join("vendor/cache"))
     }
 
-    /// The download cache's copies of a dist's archive, from the mirrors a build would have
-    /// fetched it from, in that order: the `mirror` of a cpanfile `dist` pin to it, else the
-    /// project's. Only those mirrors' namespaces: another mirror's archive at the same PAUSE
-    /// path (another team's DarkPAN, say) isn't this dist's
+    /// From its own mirrors' namespaces only: another mirror's archive at the same PAUSE path (another
+    /// team's DarkPAN, say) isn't this dist's
     pub(super) fn cached_archives(&self, pathname: &str) -> Vec<PathBuf> {
         self.archive_mirrors(pathname).iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).filter(|p| p.is_file()).collect()
     }
 
-    /// The mirrors a build fetches a dist's archive from, in order: the `mirror` of a
-    /// cpanfile `dist` pin to it, else the project's
+    /// The `mirror` of a cpanfile `dist` pin to it, else the project's, in order
     pub(super) fn archive_mirrors(&self, pathname: &str) -> Vec<String> {
         self.archive_mirrors_for(pathname, None)
     }
 
-    /// `archive_mirrors`, for a dist that provides `provides` (`caravan diff`'s side of another
-    /// snapshot); None: what the working snapshot says it provides
+    /// `provides` None: what the working snapshot says it provides
     pub(super) fn archive_mirrors_for(&self, pathname: &str, provides: Option<&[String]>) -> Vec<String> {
         let pinned = self.cpanfile().ok().and_then(|cf| {
             cf.options.values().find(|o| o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()).as_deref() == Some(pathname)).and_then(|o| o.mirror.clone())
@@ -72,7 +66,6 @@ impl App {
         }
         let Some(set) = self.index_set() else { return self.plain_mirrors(self.mirror().as_deref()) };
 
-        // a module the dist provides pinned to an index: that index's archive alone
         let pin = match provides {
             _ if set.pins.is_empty() => None,
             Some(p) => p.iter().find_map(|p| set.pin(p).map(|i| i.url.clone())),
@@ -92,10 +85,8 @@ impl App {
         }
     }
 
-    /// Download a dist's archive into the download cache, from its mirrors in the order a
-    /// build would (`archive_mirrors`), into that mirror's namespace; checked against the
-    /// lock's hash, when it has one, before it goes in. For `caravan package` when the cache
-    /// has no copy: None when no mirror has it.
+    /// Checked against the lock's hash, when it has one, before it goes into the cache. None when no
+    /// mirror has it.
     pub(super) fn fetch_archive(&self, pathname: &str, want: Option<&String>) -> Result<Option<PathBuf>> {
         let mut failed = None;
         for m in self.archive_mirrors(pathname) {
@@ -139,18 +130,13 @@ impl App {
         }
     }
 
-    /// The main CLI's --cached: every CPAN release the snapshot pins for this install's
-    /// requirements (`root`, and what those pins require in turn; core's own left out, as the
-    /// resolver leaves them) that has no build the resolver would take must be in
-    /// vendor/cache, or nothing is built, and the error lists each one missing, rather than a
-    /// failed fetch and a cascade of dists that couldn't be built for it. An entry nothing
-    /// requires any more isn't needed.
+    /// Lists every missing archive before anything is built, rather than a failed fetch and a cascade
+    /// of dists that couldn't be built for it.
     pub(super) fn check_vendor_cache(&self, snapshot: Option<&Snapshot>, root: &Requirements) -> Result<()> {
         let (true, Some(s)) = (self.ctx.cached, snapshot) else { return Ok(()) };
         let base = self.vendor_cache().join("authors/id");
         let repo = self.repo();
         let r = self.resolver(&repo, Some(s));
-        // the pins reachable from the requirements
         let mut todo: Vec<(String, String)> = root.map.iter().map(|(m, v)| (m.clone(), v.clone())).collect();
         let mut seen: HashSet<&str> = HashSet::new();
         let mut needed: Vec<&SnapshotDist> = vec![];
@@ -162,8 +148,6 @@ impl App {
             needed.push(d);
             todo.extend(d.requirements.iter().map(|(m, v)| (m.clone(), v.clone())));
         }
-        // a build the Snapshot source would take: of this release, with the project's build
-        // options and distroprefs, from the cpanfile's source for it
         let built = |d: &SnapshotDist| {
             let pin = d.provides.keys().find_map(|m| r.pins.get(m));
             repo.by_distname(&d.name).any(|a| r.usable(a, pin) && same_pause_path(a.pathname(), &d.pathname))
@@ -184,9 +168,8 @@ impl App {
     }
 
     pub(super) fn cmd_package(&self) -> Result<()> {
-        // every dist the snapshot pins, as `install --cached` may need any of them: those
-        // another OS or perl needs and test pins included, which today's graph doesn't reach;
-        // without a snapshot, the resolved artifacts
+        // every dist the snapshot pins, those another OS or perl needs and test pins included:
+        // `install --cached` may need any of them
         let mut unpackaged: Vec<String> = vec![];
         let mut pkgs = match self.snapshot()? {
             Some(snap) => {
@@ -204,8 +187,6 @@ impl App {
             }
             None => {
                 let g = self.graph()?;
-                // a dist from a url or git has no PAUSE path to copy or index: it's left
-                // out, and still needs its source
                 for (a, _) in g.artifacts() {
                     if a.pathname().is_empty() && !unpackaged.contains(&a.distname()) {
                         unpackaged.push(a.distname());
@@ -216,13 +197,9 @@ impl App {
         };
         pkgs.retain(|_, (_, p)| !p.is_empty());
         let cache = cache_dir().join("dists");
-        // where install --cached reads it (`mirror`); named as vendor/cache when it's the
-        // working directory's
         let target = self.vendor_cache();
         let target = if target == cwd().join("vendor/cache") { PathBuf::from("vendor/cache") } else { target };
         let locked = if integrity_enabled() { read_integrity(&self.integrity_path())? } else { HashMap::new() };
-        // each mirror caches into its own directory: the dist's mirrors' are looked through
-        // in order, and when the lock has the archive's hash, the copy that matches it
         let mut done = HashSet::new();
         let mut copies = vec![];
         for (_, (_, pathname)) in sorted_ci(&pkgs) {
@@ -236,8 +213,6 @@ impl App {
                 })?),
                 _ => found.into_iter().next(),
             };
-            // not cached (a cache cleaned, or one from before each mirror had its own
-            // namespace): from the dist's mirror, unless the run is offline
             let offline = self.sources().mode == crate::sources::Mode::Offline;
             let source = match source {
                 Some(s) => Some(s),
@@ -248,8 +223,7 @@ impl App {
             };
             let source = source
                 .ok_or_else(|| {
-                    // caravan install wouldn't bring it back (its build is reused): say where
-                    // it was looked for
+                    // caravan install wouldn't bring it back: its build is reused
                     if offline {
                         return anyhow!("{pathname} not found in {} (with --cached, nothing is downloaded: run without it to fetch it from its mirror)\n", cache.display());
                     }
@@ -275,7 +249,6 @@ impl App {
         }
         let index_file = target.join("modules/02packages.details.txt.gz");
         std::fs::create_dir_all(index_file.parent().unwrap())?;
-        // Carton::Index's generator names the tool that wrote it
         let text = packages_index(&pkgs, &format!("caravan v{}", env!("CARGO_PKG_VERSION")));
         let f = std::fs::File::create(&index_file)?;
         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());

@@ -10,10 +10,6 @@ pub(super) struct ConfigureState {
     pub(super) cpanfile: Option<CpanFile>,
 }
 
-/// The line for a dist that didn't build or install. cpanm's wording, always with "Retry
-/// with --force"; the main CLI's (`main_cli`) says when the tests failed, naming -f only
-/// where the command takes it (`force_flag`), and leaves --force out of a configure or
-/// build failure, which it can't help
 fn failure_message(what: &str, log: &str, tests_failed: bool, force_flag: bool) -> String {
     if tests_failed {
         let force = if force_flag { " Retry with -f to install it anyway." } else { "" };
@@ -23,17 +19,12 @@ fn failure_message(what: &str, log: &str, tests_failed: bool, force_flag: bool) 
 }
 
 impl Engine {
-    /// The dist is unpacked (cpanm's build_stuff). The requirements a static META declares
-    /// (`dynamic_config: 0`, so they're exactly what MYMETA will say) start at once: they
-    /// configure and build while this dist does, and a long build deep in the tree
-    /// (Net-SSLeay under LWP-Protocol-https) starts before the dists above it have
-    /// configured. The dependency step then finds them done or in progress
-    /// ("Already tried").
+    /// The requirements a static META declares (`dynamic_config: 0`) are exactly what MYMETA will say, so
+    /// they start at once: a long build deep in the tree (Net-SSLeay under LWP-Protocol-https) then
+    /// starts before the dists above it have configured
     pub(super) fn build_start(&self, mut w: Box<Work>) -> Next {
         let (Some(dir), id, depth) = (w.dir.clone(), w.id, w.depth) else { return Next::Done(w, DepOutcome::Failed) };
         let xs = compiles_c(&dir);
-        // with long-first off, nothing is measured: C builds are estimated by the mean alone,
-        // and none is long
         let c_kb = if xs && !self.opts.settings.disabled("long-first") { c_source_kb(&dir) } else { 0 };
         self.state.lock().unwrap().builds.insert(id, BuildNode { xs, c_kb, ..Default::default() });
         self.queue_requirements(&dir);
@@ -58,7 +49,6 @@ impl Engine {
         self.build_prepare(w)
     }
 
-    /// What the dist needs before it can configure
     fn build_prepare(&self, mut w: Box<Work>) -> Next {
         let (Some(dir), Some(dist)) = (w.dir.clone(), w.dist.clone()) else { return Next::Done(w, DepOutcome::Failed) };
         let (dir, dist) = (dir.as_path(), &dist);
@@ -119,10 +109,8 @@ impl Engine {
 
         let no_dynamic = meta.dynamic_config == Some(false);
         let skip_configure = static_install || (no_dynamic && self.opts.scandeps);
-        // a static install needs no configure deps, but a project's snapshot pins them (as
-        // Carmel's does): build them into the artifact repository anyway, so the snapshot is the same
-        // whether or not this dist happened to install statically. Nothing here needs
-        // them: no one waits for them, and the run ends when they're done
+        // a static install needs no configure deps, but a project's snapshot pins them (as Carmel's does):
+        // build them anyway, so the snapshot is the same whether or not this dist installed statically
         if static_install && self.opts.project {
             for d in config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl") {
                 if self.should_install(job, &d.module, &d.version) {
@@ -149,11 +137,9 @@ impl Engine {
             w.deps_ok = true;
             return self.build_configure(w);
         }
-        // a dist waits on these before it can configure: they go first
         self.deps_await(w, &target, config_deps, true, Engine::build_configure)
     }
 
-    /// The configure requirements are there: configure
     fn build_configure(&self, mut w: Box<Work>) -> Next {
         if !w.deps_ok {
             return Next::Done(w, DepOutcome::Failed);
@@ -171,7 +157,6 @@ impl Engine {
         self.build_deps(w)
     }
 
-    /// Makefile.PL or Build.PL, holding a build slot
     fn build_configure_run(&self, mut w: Box<Work>) -> Next {
         let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
         let job = &mut w.job;
@@ -191,7 +176,6 @@ impl Engine {
         Next::Go(w, Engine::build_deps)
     }
 
-    /// Configured: what MYMETA says the dist needs to build, test and run
     fn build_deps(&self, mut w: Box<Work>) -> Next {
         let (Some(dir), Some(dist), Some(mut b)) = (w.dir.clone(), w.dist.clone(), w.build.take()) else { return Next::Done(w, DepOutcome::Failed) };
         let (dir, dist) = (dir.as_path(), &dist);
@@ -199,12 +183,9 @@ impl Engine {
         let stuff = w.module.clone();
         let stuff = stuff.as_str();
         let job = &mut w.job;
-        // provides, as cpanm does it: after configure, before the build generates files
-        // (an artifact needs them whatever its source: they're how it's found again)
+        // after configure, before the build generates files, as cpanm does it
         b.provides = Some(self.provides_for(dir, &b.meta));
 
-        // a dry run's plan (`--format plan`) has the test requirements only with tests on, as
-        // the install would
         let want_phases: Vec<&str> = if self.opts.notest { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
 
         let mut deps = match self.build_requirements(job, dir, dist, &b, depth, &want_phases) {
@@ -219,7 +200,6 @@ impl Engine {
         }
         self.merge_with_cpanfile(&mut deps, b.state.cpanfile.is_some());
         if b.static_install && !self.opts.notest {
-            // the static test runner uses TAP::Harness (cpanm adds this dependency too)
             deps.push(Dep::new("TAP::Harness::Env", "0", "requires").on(crate::store::phase::TEST));
         }
         b.meta_name = b.meta.name.clone();
@@ -249,9 +229,8 @@ impl Engine {
             }
         }
 
-        // an artifact without tests needs only its build requires to run make; the runtime
-        // ones install alongside the build and must be done before the artifact is saved
-        // (Moose's make would otherwise wait on Class::Load::XS's chain, which it doesn't use)
+        // make needs only the build requires; the runtime ones install alongside it (Moose's make would
+        // otherwise wait on Class::Load::XS's chain, which it doesn't use)
         let split = self.opts.notest
             && self.opts.jobs > 1
             && b.state.cpanfile.is_none()
@@ -274,21 +253,16 @@ impl Engine {
         self.deps_await(w, &distname, deps, false, Engine::build_ready)
     }
 
-    /// The requirements of `phases`, from the cpanfile, the META or the MYMETA; Err: why they
-    /// can't be read or don't agree
     fn build_requirements(&self, job: &mut Job, dir: &Path, dist: &Dist, b: &Build, depth: usize, phases: &[&str]) -> std::result::Result<Vec<Dep>, String> {
         let of_dist = |e: String| format!("{}: {e}", dist.distvname);
         if let Some(cf) = &b.state.cpanfile {
-            // a conflict in the cpanfile, between a feature and the rest or between
-            // phases, fails as CPAN::Meta::Requirements croaks in cpanm
+            // a conflict in the cpanfile fails as CPAN::Meta::Requirements croaks in cpanm
             let prereqs = cf.prereqs_with(&self.features_from(&cf.features, depth)).map_err(|e| format!("{e:#}"))?;
             let reqs = prereqs.merged_requirements(phases, "requires", Some("the cpanfile"))?;
             *self.cpanfile_requirements.lock().unwrap() = Some(reqs);
-            // the cpanfile's requires merged above; its recommends and suggests here
             return deps_from_prereqs(&prereqs, phases, &self.opts.install_types).map_err(|e| format!("the cpanfile: {e}"));
         }
-        // a dry run's dist whose configure failed: the plan is its META's requirements,
-        // not a MYMETA the failed Makefile.PL may have left half written
+        // its META's requirements, not a MYMETA the failed Makefile.PL may have left half written
         if self.opts.scandeps && !b.state.configured_ok && !b.skip_configure {
             let feats = self.features_for(&b.meta, depth);
             return b.meta.effective_prereqs(&feats).and_then(|p| deps_from_prereqs(&p, phases, &self.opts.install_types)).map_err(of_dist);
@@ -296,8 +270,6 @@ impl Engine {
         self.find_prereqs(job, dir, &b.meta, depth, phases, true).map_err(of_dist)
     }
 
-    /// What the build needs is there: build, with the requirements it only needs at run
-    /// time installing alongside
     fn build_ready(&self, mut w: Box<Work>) -> Next {
         if !w.deps_ok {
             return Next::Done(w, DepOutcome::Failed);
@@ -308,13 +280,9 @@ impl Engine {
         crate::trace::mark(|| format!("buildable {}", crate::paths::file_name(&dir)));
 
         if self.opts.scandeps {
-            if !b.state.configured_ok && !b.skip_configure {
-                // a target's plan is only what its META says, and the run fails; a
-                // dependency's is marked in the plan
-                if depth == 0 {
-                    job.fail(&format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, self.log.current_path().display()), true);
-                    return Next::Done(w, DepOutcome::Failed);
-                }
+            if !b.state.configured_ok && !b.skip_configure && depth == 0 {
+                job.fail(&format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, self.log.current_path().display()), true);
+                return Next::Done(w, DepOutcome::Failed);
             }
             return Next::Done(w, DepOutcome::Satisfied);
         }
@@ -338,8 +306,7 @@ impl Engine {
         self.build_queue(w)
     }
 
-    /// The build step: on a build slot, unless it runs no command (a static install
-    /// without tests copies files)
+    /// A static install without tests runs no command, so it takes no build slot
     pub(super) fn build_queue(&self, w: Box<Work>) -> Next {
         if w.build.as_ref().is_some_and(|b| b.static_install) && self.opts.notest {
             return self.build_run(w);
@@ -360,7 +327,6 @@ impl Engine {
         Next::Go(w, Engine::build_after)
     }
 
-    /// Built: wait for the requirements that were installing alongside
     fn build_after(&self, mut w: Box<Work>) -> Next {
         match w.build.as_mut().and_then(|b| b.later.take()) {
             Some(dw) => {
@@ -375,8 +341,7 @@ impl Engine {
         if !w.deps_ok {
             return Next::Done(w, DepOutcome::Failed);
         }
-        // it may have needed a runtime requirement it didn't declare for the build: once
-        // more, with all of them there
+        // it may have needed a runtime requirement it didn't declare for the build
         if w.build.as_ref().is_some_and(|b| b.built == Some(false)) {
             self.log.log("-> building again with the runtime requirements on @INC\n");
             return self.build_queue(w);
@@ -384,11 +349,9 @@ impl Engine {
         self.build_done(w)
     }
 
-    /// make (or ./Build, or the static build) and test; None when the dist has nothing to
-    /// build it with
+    /// None when the dist has nothing to build it with
     pub(super) fn run_build(&self, w: &mut Work) -> Option<bool> {
         let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_ref()) else { return None };
-        // counted while this build runs, so that other steps make way for it (efficiency-cores)
         let _running = crate::sync::lock(&self.state).long_build(w.id).then(|| LongBuild::start(&self.long_builds));
         let dir = dir.as_path();
         let (job, meta, distname) = (&mut w.job, &b.meta, b.distname.as_str());
@@ -410,8 +373,6 @@ impl Engine {
                 format!("Configure failed for {distname}.")
             } else {
                 if dir.join(".git").exists() {
-                    // caravan builds a git checkout as it would a release tarball; it doesn't run
-                    // the author's release tool
                     let tool = if dir.join("dist.ini").exists() { " (it looks like a Dist::Zilla repository)" } else if dir.join("minil.toml").exists() { " (it looks like a Minilla repository)" } else { "" };
                     format!("This git checkout has no Makefile.PL or Build.PL{tool}. caravan builds git sources as released dists: point `ref` at a branch or tag with the built dist.")
                 } else {
@@ -423,7 +384,6 @@ impl Engine {
         })
     }
 
-    /// The build is over: save its artifact
     fn build_done(&self, mut w: Box<Work>) -> Next {
         let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.take()) else { return Next::Done(w, DepOutcome::Failed) };
         let (dir, dist) = (dir.as_path(), &dist);
@@ -435,7 +395,6 @@ impl Engine {
             crate::trace::mark(|| format!("done {}", crate::paths::file_name(dir)));
             return Next::Done(w, DepOutcome::Failed);
         };
-        // a named source that may have made the module in its build: did it?
         if installed && let Some(after) = w.provides_after.take() {
             let found: Vec<String> = provides.as_ref().map(|p| p.keys().cloned().collect()).unwrap_or_default();
             self.named_check(stuff, &after.1, found, vec![dir.join("blib/lib"), dir.join("blib/arch")]);
@@ -443,8 +402,7 @@ impl Engine {
         let outcome = if installed {
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| crate::module_name::from_dist(&meta_name));
             let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(crate::version::or_zero(&d.version)))).collect();
-            // said once it's stored (the artifact moved into the repository, its meta
-            // written), so an interrupt can't lose a dist reported installed (Carmel #6)
+            // said once it's stored, so an interrupt can't lose a dist reported installed (Carmel #6)
             let saved = self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version, configure);
             if saved.is_ok() {
                 job.ok("");
@@ -482,9 +440,7 @@ mod tests {
 
     #[test]
     fn failure_message_names_force_only_for_tests() {
-        // a build failure has no --force
         assert_eq!(failure_message("Foo", "/l", false, true), "Installing Foo failed. See /l for details.");
-        // failed tests, with -f where the command takes it
         assert_eq!(failure_message("Foo", "/l", true, true), "Foo's tests failed. See /l for details. Retry with -f to install it anyway.");
         assert_eq!(failure_message("Foo", "/l", true, false), "Foo's tests failed. See /l for details.");
     }

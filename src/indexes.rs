@@ -1,35 +1,18 @@
 //! Package indexes: where the main CLI looks modules up and downloads them from.
-//! A CPAN repository is an index: caravan reads its `modules/02packages.details.txt.gz`
-//! (`crate::index::PackagesIndex`) and fetches archives from its `authors/id/`.
 //!
-//! Public CPAN is the built-in default index: www.cpan.org's 02packages, cpanmetadb and
-//! MetaCPAN for history, dates and dev releases, and the archive chain www.cpan.org,
-//! cpan.metacpan.org, BackPAN. Other indexes are an ordered list asked before the default,
-//! uv's `first-index`: the first index whose 02packages lists a module owns it at every
-//! version, so a private copy never loses to a newer public release (cpanminus #703). A
-//! default index (`--default-index`, `CARAVAN_DEFAULT_INDEX`, `default = true`) replaces
-//! public CPAN for resolving and downloading: nothing goes to a public service.
-//!
-//! Where they come from, closest first, each layer's indexes joining the list in that
-//! order, the default the closest layer's:
+//! Where they come from, closest first:
 //!
 //! - the command line: `-i URL` / `--index URL` (repeatable), `--default-index URL`
 //! - the environment: `CARAVAN_INDEX` (a comma-separated list), `CARAVAN_DEFAULT_INDEX`
 //! - the project: every top-level cpanfile `mirror 'URL'` line, then caravan.toml's
 //!   `[[index]]` entries (`name`, `url`, `default = true`, `explicit = true`)
 //!
-//! A module can be pinned to one index: `requires 'X', mirror => URL` in the cpanfile, or
-//! caravan.toml's `[sources]` (`"X" = { index = "corp" }`). A pinned module, and every module
-//! of an `explicit` index, comes from that index alone.
-//!
-//! The compatibility front ends don't read these: their own flags (cpanm's `--mirror`,
-//! cpm's `--resolver`, PERL_CARTON_MIRROR) are mapped onto the mirrors and the source policy
-//! (`crate::sources`).
+//! The compatibility front ends don't read these: their own flags are mapped onto the mirrors
+//! and the source policy (`crate::sources`).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// An index's name: caravan.toml's `name`, else one made from its URL's host
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IndexId(pub String);
 
@@ -39,113 +22,88 @@ impl std::fmt::Display for IndexId {
     }
 }
 
-/// A configured package index
 #[derive(Clone, Debug, PartialEq)]
 pub struct Index {
     pub id: IndexId,
-    /// its base URL, without a trailing `/`; a directory is a `file://` URL
+    /// without a trailing `/`; a directory is a `file://` URL
     pub url: String,
-    /// asked only for the modules pinned to it
     pub explicit: bool,
-    /// where it's set, for messages and traces: `--index`, `CARAVAN_INDEX`, `cpanfile`, `caravan.toml:5`
     pub from: String,
-    /// named in caravan.toml (else by its host, for messages only)
     pub named: bool,
 }
 
 impl Index {
-    /// The index at `url`, named by its host, set by `from`
     pub fn new(url: &str, from: &str) -> Index {
         let url = normalize(url);
         Index { id: IndexId(name_for(&url)), url, explicit: false, from: from.to_string(), named: false }
     }
 
-    /// `corp (https://pan.corp)` for one caravan.toml names, else its URL, passwords masked:
-    /// how a message names it
     pub fn shown(&self) -> String {
         let url = crate::log::redact_uri(&self.url);
         if self.named { format!("{} ({url})", self.id) } else { url }
     }
 }
 
-/// The base URL of public CPAN's index, the built-in default
 pub const CPAN: &str = "https://www.cpan.org";
 
-/// Where the built-in default's archives are fetched from, in order: a release www.cpan.org
-/// purged is still on cpan.metacpan.org, and on BackPAN
+/// In order: a release www.cpan.org purged is still on cpan.metacpan.org, and on BackPAN
 pub const CPAN_ARCHIVES: &[&str] = &["https://www.cpan.org", "https://cpan.metacpan.org", "https://backpan.perl.org"];
 
-/// The indexes in effect for a run of the main CLI
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IndexSet {
-    /// asked in this order, before the default (which isn't among them)
     pub list: Vec<Index>,
-    /// the index that replaces public CPAN; None: public CPAN
     pub default: Option<Index>,
-    /// a module and the one index it comes from: the cpanfile's `mirror =>`, caravan.toml's
-    /// `[sources]`
     pub pins: BTreeMap<String, Index>,
 }
 
 impl IndexSet {
-    /// A replacement default that isn't public CPAN itself: no public service is asked
     pub fn replaces_cpan(&self) -> bool {
         self.default.as_ref().is_some_and(|d| !public_cpan(&d.url))
     }
 
-    /// The default index's base URL
     pub fn default_url(&self) -> &str {
         self.default.as_ref().map_or(CPAN, |d| d.url.as_str())
     }
 
-    /// The base URLs asked for any module: `searched`'s, then the default's
     pub fn urls(&self) -> Vec<String> {
         self.searched().map(|i| i.url.clone()).chain([self.default_url().to_string()]).collect()
     }
 
-    /// The indexes asked for any module, in the order given: not the explicit ones. A public
-    /// CPAN mirror in the list keeps its place (`-i https://www.cpan.org -i https://pan.corp`
-    /// has CPAN own what both list).
+    /// Not the explicit ones. A public CPAN mirror in the list keeps its place, so with
+    /// `-i https://www.cpan.org -i https://pan.corp` CPAN owns what both list.
     pub fn searched(&self) -> impl Iterator<Item = &Index> {
         self.list.iter().filter(|i| !i.explicit)
     }
 
-    /// An index besides the default that's asked, or a pin to one: `--frozen` then wants
-    /// every archive's hash, as an archive could come from either. An index is told apart by
-    /// its URL, so a pin (or a listed index) at the default's URL is the default.
+    /// `--frozen` then wants every archive's hash, as an archive could come from either. A pin or
+    /// listed index at the default's URL is the default.
     pub fn has_others(&self) -> bool {
         let default = self.default_url();
         self.searched().chain(self.pins.values()).any(|i| i.url != default)
     }
 
-    /// Whether `url` is an index in the list (not the default)
     pub fn listed(&self, url: &str) -> bool {
         let url = url.trim_end_matches('/');
         self.list.iter().any(|i| i.url == url)
     }
 
-    /// Any index besides public CPAN: a list, a default or a pin
     pub fn is_custom(&self) -> bool {
         !self.list.is_empty() || self.default.is_some() || !self.pins.is_empty()
     }
 
-    /// The index a module is pinned to
     pub fn pin(&self, module: &str) -> Option<&Index> {
         self.pins.get(module)
     }
 
-    /// The configured index at `url`, to name it in a message
     pub fn find(&self, url: &str) -> Option<&Index> {
         let url = url.trim_end_matches('/');
         self.list.iter().chain(&self.default).chain(self.pins.values()).find(|i| i.url == url)
     }
 
-    /// An index that isn't public CPAN is asked, or a module is pinned to one
     pub fn has_private(&self) -> bool {
         self.replaces_cpan() || self.searched().chain(self.pins.values()).any(|i| !public_cpan(&i.url))
     }
 
-    /// How a message names the index at `url`
     pub fn shown(&self, url: &str) -> String {
         match self.find(url) {
             Some(i) => i.shown(),
@@ -154,17 +112,12 @@ impl IndexSet {
         }
     }
 
-    /// Where an archive found in the index at `from` is downloaded from, in order: a
-    /// private index's from that index only; public CPAN's from its archive chain. One
-    /// whose index isn't known (a snapshot's pin, `--frozen`): the indexes in list order,
-    /// the default last.
+    /// In order. `from` is None when the index isn't known (a snapshot's pin, `--frozen`).
     pub fn archive_urls(&self, from: Option<&str>) -> Vec<String> {
         let default_chain = || self.default_archive_urls();
         let mut out: Vec<String> = match from.map(|f| f.trim_end_matches('/')) {
-            // public CPAN as the default (the built-in one, or one named as the default):
-            // its archive chain, so a release purged from CPAN is still on BackPAN
+            // public CPAN as the default: its archive chain
             Some(u) if u == self.default_url() && !self.replaces_cpan() && !self.listed(u) => default_chain(),
-            // any index in the list, or a pin, whatever its host: that index alone
             Some(u) => return vec![u.to_string()],
             None => self.searched().map(|i| i.url.clone()).chain(default_chain()).collect(),
         };
@@ -173,9 +126,8 @@ impl IndexSet {
         out
     }
 
-    /// The default's archive chain: public CPAN's hosts (a public default first), else the
-    /// default alone. What a lookup service's answer for the default downloads from, even
-    /// when an index in the list has the default's URL
+    /// What a lookup service's answer for the default downloads from, even when an index in the
+    /// list has the default's URL
     pub fn default_archive_urls(&self) -> Vec<String> {
         let chain = CPAN_ARCHIVES.iter().map(|s| s.to_string());
         let mut out: Vec<String> = match &self.default {
@@ -188,12 +140,10 @@ impl IndexSet {
         out
     }
 
-    /// The mirrors a build fetches an archive from when its index isn't known
     pub fn download_mirrors(&self) -> Vec<String> {
         self.archive_urls(None)
     }
 
-    /// CARAVAN_TRACE: the indexes in effect and where each came from
     pub fn trace(&self) {
         for i in &self.list {
             crate::trace::mark(|| format!("index {} = {}{} ({})", i.id, crate::log::redact_uri(&i.url), if i.explicit { ", explicit" } else { "" }, i.from));
@@ -208,51 +158,41 @@ impl IndexSet {
     }
 }
 
-/// One layer's indexes: the command line's, the environment's or the project's
 #[derive(Clone, Debug, Default)]
 pub struct Layer {
     pub list: Vec<Index>,
     pub default: Option<Index>,
 }
 
-/// `-i` / `--index` and `--default-index` from the command line (`set_cli`)
 static CLI: Mutex<Option<(Vec<String>, Option<String>)>> = Mutex::new(None);
 
-/// The command line's indexes, for the run: taken out of the arguments before they're parsed
 pub fn set_cli(list: Vec<String>, default: Option<String>) {
     *CLI.lock().unwrap() = Some((list, default));
 }
 
-/// The indexes `-i` named on the command line (`caravan add -i` saves them)
 pub fn cli_list() -> Vec<String> {
     CLI.lock().unwrap().as_ref().map(|(l, _)| l.clone()).unwrap_or_default()
 }
 
-/// The command line's indexes as options again (`--index=URL`, `--default-index=URL`), in
-/// order and made absolute, for a caravan process this one starts (`caravan tool upgrade --all`)
+/// As absolute options again, for a caravan process this one starts (`caravan tool upgrade --all`)
 pub fn cli_args() -> Vec<String> {
     let cli = CLI.lock().unwrap().clone().unwrap_or_default();
     cli.0.iter().map(|u| format!("--index={}", url_or_dir(u))).chain(cli.1.map(|u| format!("--default-index={}", url_or_dir(&u)))).collect()
 }
 
-/// A URL or a directory as the command line or the environment gives it: a directory is
-/// taken against the working directory
 fn url_or_dir(s: &str) -> String {
     let base = INVOKED.get().cloned().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
     match crate::http::file_url_path(s) {
-        // `file:pan`, relative: from where caravan was run too
         Some(Ok(p)) if p.is_relative() => crate::http::file_url(&base.join(p)),
         _ if s.contains("://") || s.starts_with("file:") => s.to_string(),
         _ => crate::http::file_url(&base.join(crate::options::expand_tilde(s))),
     }
 }
 
-/// The directory caravan was run from: a relative index directory on the command line or in
-/// the environment is taken against it, not the project root or a tool's build directory
+/// A relative index directory is taken against this, not the project root or a build directory
 /// caravan changes to later
 static INVOKED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// Remember the directory caravan was run from (`url_or_dir`), before anything changes it
 pub fn remember_cwd() {
     if let Ok(d) = std::env::current_dir() {
         let _ = INVOKED.set(d);
@@ -264,16 +204,13 @@ fn cli_layer() -> Layer {
     Layer { list: cli.0.iter().map(|u| Index::new(&url_or_dir(u), "--index")).collect(), default: cli.1.map(|u| Index::new(&url_or_dir(&u), "--default-index")) }
 }
 
-/// CARAVAN_INDEX (comma-separated, as the other CARAVAN_ lists are) and CARAVAN_DEFAULT_INDEX; set
-/// but empty is unset
+/// Set but empty is unset
 fn env_layer() -> Layer {
     let list = std::env::var("CARAVAN_INDEX").ok().map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|u| Index::new(&url_or_dir(u), "CARAVAN_INDEX")).collect()).unwrap_or_default();
     let default = std::env::var("CARAVAN_DEFAULT_INDEX").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(|u| Index::new(&url_or_dir(&u), "CARAVAN_DEFAULT_INDEX"));
     Layer { list, default }
 }
 
-/// The project's indexes: the cpanfile's `mirror` lines (made absolute already), then
-/// caravan.toml's `[[index]]` entries; and the pins of both
 fn project_layer(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&crate::caravan_toml::Config>) -> Result<(Layer, BTreeMap<String, Index>), String> {
     let mut layer = Layer::default();
     let mut pins: BTreeMap<String, Index> = BTreeMap::new();
@@ -290,15 +227,13 @@ fn project_layer(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&cra
             }
         }
         for s in &c.sources {
-            // caravan_toml::parse checked the name
             let Some(e) = c.indexes.iter().find(|e| e.name == s.index) else { continue };
             pins.insert(s.module.clone(), Index { id: IndexId(e.name.clone()), url: normalize(&e.url), explicit: e.explicit, from: c.at(s.line), named: true });
         }
     }
     if let Some(cf) = cpanfile {
         for (m, o) in &cf.options {
-            // a dist with its own mirror, where [sources] pins the module elsewhere: which
-            // one the archive comes from isn't for caravan to choose
+            // which one the archive comes from isn't for caravan to choose
             if let (Some(_), Some(mirror), Some(other)) = (&o.dist, &o.mirror, pins.get(m))
                 && normalize(mirror) != other.url
             {
@@ -316,8 +251,7 @@ fn project_layer(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&cra
     Ok((layer, pins))
 }
 
-/// The layers merged: their lists in order, an index listed twice kept where it comes first,
-/// and the closest layer's default (taken out of the list). Names made unique.
+/// An index listed twice is kept where it comes first; the closest layer's default wins.
 pub fn merge(layers: Vec<Layer>, pins: BTreeMap<String, Index>) -> IndexSet {
     let default = layers.iter().find_map(|l| l.default.clone());
     let mut list: Vec<Index> = vec![];
@@ -327,7 +261,6 @@ pub fn merge(layers: Vec<Layer>, pins: BTreeMap<String, Index>) -> IndexSet {
         }
         list.push(i);
     }
-    // names a command line or an environment index was given by its host: unique
     let mut taken: Vec<String> = default.iter().map(|d| d.id.0.clone()).collect();
     for i in list.iter_mut() {
         i.id = IndexId(unique_name(&i.id.0, &taken));
@@ -336,26 +269,20 @@ pub fn merge(layers: Vec<Layer>, pins: BTreeMap<String, Index>) -> IndexSet {
     IndexSet { list, default, pins }
 }
 
-/// The indexes of a main CLI run: the command line's, the environment's, then the project's
-/// (its cpanfile's `mirror` lines, then its caravan.toml's `[[index]]`)
 pub fn for_run(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&crate::caravan_toml::Config>) -> Result<IndexSet, String> {
     let (project, pins) = project_layer(cpanfile, toml)?;
     Ok(merge(vec![cli_layer(), env_layer(), project], pins))
 }
 
-/// Whether a project's caravan.toml sets indexes of its own: what `caravan lib`, which doesn't
-/// read it, leaves out
+/// What `caravan lib`, which doesn't read caravan.toml, leaves out
 pub fn project_sets(toml: Option<&crate::caravan_toml::Config>) -> bool {
     project_layer(None, toml).map_or(true, |(l, pins)| !l.list.is_empty() || l.default.is_some() || !pins.is_empty())
 }
 
-/// The indexes of a run with no project (`caravan lib install`): the command line's and the
-/// environment's
 pub fn outside_project() -> IndexSet {
     merge(vec![cli_layer(), env_layer()], BTreeMap::new())
 }
 
-/// The settings caravan no longer reads, when set: an error naming what replaces each
 pub fn removed_settings() -> Result<(), String> {
     // CARAVAN_MIRROR_ONLY=0 (or empty) asked for nothing: as if unset
     let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty() && !(v == "CARAVAN_MIRROR_ONLY" && x == "0"));
@@ -371,12 +298,9 @@ pub fn removed_settings() -> Result<(), String> {
     Ok(())
 }
 
-/// `caravan add -i URL`: caravan.toml's text (`old`, "" for none) with an `[[index]]` for each
-/// of `urls` it doesn't have yet (nor the cpanfile's `mirror` lines), as uv's `add --index`
-/// saves it. They go before the file's first `[[index]]`, as the command line's indexes
-/// were asked before caravan.toml's. Each is named by its host, unique in the file. None: all
-/// are there already. A URL with a login, a query or a fragment is refused: caravan.toml is
-/// shared, and its logins go in ~/.netrc.
+/// `caravan add -i URL`: caravan.toml's text with an `[[index]]` for each new URL, before the
+/// file's first, as the command line's indexes were asked before caravan.toml's. None: all are
+/// there already. A URL with a login is refused: caravan.toml is shared.
 pub fn toml_with_indexes(old: &str, urls: &[String], config: &crate::caravan_toml::Config, cpanfile_mirrors: &[String]) -> Result<Option<String>, String> {
     let mut taken: Vec<String> = config.indexes.iter().map(|e| e.name.clone()).collect();
     let have = |u: &str| config.indexes.iter().any(|e| normalize(&e.url) == u) || cpanfile_mirrors.iter().any(|m| normalize(m) == u);
@@ -399,9 +323,8 @@ pub fn toml_with_indexes(old: &str, urls: &[String], config: &crate::caravan_tom
     if added.is_empty() {
         return Ok(None);
     }
-    // before the first [[index]] header, at the start of its line; else at the end. Where
-    // the header is comes from the parse (its first key's line, any spelling of the header:
-    // `[[ index ]]`, `[["\u0069ndex"]]`): the nearest table header above that key
+    // the parse gives the first [[index]]'s first key; the header, however it's spelled
+    // (`[["\u0069ndex"]]`), is the nearest table header above it
     let lines: Vec<&str> = old.split_inclusive('\n').collect();
     let first = config.indexes.iter().map(|e| e.line).min().and_then(|key_line| {
         let h = (1..key_line.min(lines.len() + 1)).rev().find(|&l| lines[l - 1].trim_start().starts_with('['))?;
@@ -415,7 +338,6 @@ pub fn toml_with_indexes(old: &str, urls: &[String], config: &crate::caravan_tom
     Ok(Some(text))
 }
 
-/// A TOML basic string
 pub(crate) fn toml_string(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -447,7 +369,6 @@ pub fn name_for(url: &str) -> String {
     if name.is_empty() { "index".to_string() } else { name }
 }
 
-/// `base`, or `base-2`, `base-3`, ... : the first not in `taken`
 pub fn unique_name(base: &str, taken: &[String]) -> String {
     if !taken.iter().any(|t| t == base) {
         return base.to_string();
@@ -455,8 +376,6 @@ pub fn unique_name(base: &str, taken: &[String]) -> String {
     (2..).map(|n| format!("{base}-{n}")).find(|n| !taken.iter().any(|t| t == n)).unwrap_or_default()
 }
 
-/// Why `url` can't be a caravan.toml index URL: a login in it (caravan.toml is committed: use
-/// ~/.netrc), a query or a fragment (02packages and archives are found by path)
 pub fn bad_toml_url(url: &str) -> Option<&'static str> {
     if url.contains('?') {
         return Some("has a query (?...): an index is found by its path");
@@ -471,10 +390,8 @@ pub fn bad_toml_url(url: &str) -> Option<&'static str> {
     None
 }
 
-/// Whether `url` (an index, or a file on one) is public CPAN: its releases are on MetaCPAN
-/// and cpanmetadb, which date them and know their history, and its 02packages is what
-/// cpanmetadb serves. Only a fixed list of hosts: any other mirror may be a DarkPAN. With
-/// CARAVAN_TEST_WEB, its `cpan.metacpan.org` directory stands in.
+/// Its releases are on MetaCPAN and cpanmetadb. Only a fixed list of hosts: any other mirror
+/// may be a DarkPAN. With CARAVAN_TEST_WEB, its `cpan.metacpan.org` directory stands in.
 pub fn public_cpan(url: &str) -> bool {
     let url = match std::env::var_os("CARAVAN_TEST_WEB").filter(|d| !d.is_empty()) {
         Some(dir) => match url.strip_prefix(&crate::http::file_url(std::path::Path::new(&dir))) {
@@ -490,7 +407,7 @@ pub fn public_cpan(url: &str) -> bool {
     public_cpan_host(&host)
 }
 
-/// A host of the public CPAN mirror network (lowercase, no port)
+/// `host` is lowercase, with no port
 pub fn public_cpan_host(host: &str) -> bool {
     const PUBLIC: &[&str] = &["www.cpan.org", "cpan.org", "cpan.metacpan.org", "backpan.perl.org", "cpan.cpantesters.org", "www.cpan.org.", "cpan.perl.org"];
     PUBLIC.contains(&host) || host.ends_with(".metacpan.org")
@@ -541,11 +458,9 @@ mod tests {
         assert_eq!(s.archive_urls(Some("https://cpan.metacpan.org/")), ["https://cpan.metacpan.org"], "a listed index alone, public or not");
         assert_eq!(s.list[1].id.0, "pan");
         assert_eq!(s.shown(CPAN), "CPAN");
-        // -i https://www.cpan.org -i https://pan.corp: CPAN first
         let s = merge(vec![Layer { list: vec![idx("https://www.cpan.org", "--index"), idx("https://pan.corp", "--index")], default: None }], BTreeMap::new());
         assert_eq!(s.searched().map(|i| i.url.as_str()).collect::<Vec<_>>(), ["https://www.cpan.org", "https://pan.corp"]);
         assert_eq!(s.default, None);
-        // an explicit public default: public CPAN, with the chain after it
         let s = merge(vec![Layer { list: vec![], default: Some(idx("https://cpan.metacpan.org", "--default-index")) }], BTreeMap::new());
         assert!(!s.replaces_cpan());
         assert_eq!(s.archive_urls(Some("https://cpan.metacpan.org")), ["https://cpan.metacpan.org", "https://www.cpan.org", "https://backpan.perl.org"]);

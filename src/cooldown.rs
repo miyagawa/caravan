@@ -1,27 +1,15 @@
-//! The cooldown: when caravan picks a new version from CPAN, it skips releases
-//! uploaded less than N ago and takes the newest older one that fits, so a compromised or
-//! broken upload has time to be caught first. Set with `--cooldown 7d`, CARAVAN_COOLDOWN or
-//! a project's caravan.toml (see `resolve` for how they combine).
-//! It never touches what the snapshot pins, or explicit pins (`== 1.0`, dist, url, git).
-//! Release dates come from MetaCPAN, cached (they never change). Not the tarball's
-//! Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021.
-//! When MetaCPAN gives a public CPAN release no date (it never indexed it, its name reads
-//! differently there, or it can't be reached), the author directory's CHECKSUMS on
-//! www.cpan.org is asked next: PAUSE writes each file's upload day (UTC) there,
-//! taken as that day's last second so a release never looks older than it is. PAUSE lists
-//! an upload there the moment it's made, so a release missing from a file caravan could read
-//! isn't new (deleted from CPAN, on BackPAN only, which serves no CHECKSUMS): not held back.
-//! A public CPAN release whose date can't be checked at all counts as too new: a fresh
-//! upload is on the mirrors and in 02packages before MetaCPAN's API has it, and that's the
-//! upload a cooldown is for. A DarkPAN's releases aren't on MetaCPAN or CPAN, so the
-//! cooldown doesn't hold them back for that, and their authors' CHECKSUMS aren't asked for.
+//! The cooldown: skip releases uploaded less than N ago, so a bad upload has time to be caught.
+//!
+//! Dates come from MetaCPAN, then the author directory's CHECKSUMS on www.cpan.org. Not the
+//! tarball's Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021. A
+//! public release whose date can't be checked counts as too new: a fresh upload is on the
+//! mirrors before MetaCPAN's API has it. A DarkPAN's isn't held back for that.
 
 use crate::http::Http;
 use crate::index::Found;
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// The longest cooldown: a week catches a bad upload; much longer only holds fixes back
 pub const MAX: u64 = 7 * 86400;
 
 /// `7d`, `12h`, `30m`, `90s`; a bare number is days
@@ -46,26 +34,18 @@ pub fn parse(s: &str) -> Result<u64, String> {
     Ok(secs)
 }
 
-// The cooldown and its exemptions are two settings, each taken from the highest of three
-// layers that sets it: the command line (--cooldown, --cooldown-exempt), the environment
-// (CARAVAN_COOLDOWN, CARAVAN_COOLDOWN_EXEMPT), then the project's caravan.toml (`[install]
-// cooldown`, `cooldown-exempt`), as npm takes flags over npm_config_* over a project's
-// .npmrc. A layer's exemption list replaces the lower layers' lists, never adds to them;
-// one set but empty (`CARAVAN_COOLDOWN_EXEMPT=`, `--cooldown-exempt ''`) clears them.
+// The cooldown and its exemptions each come from the highest layer that sets it: the command
+// line, the environment, then caravan.toml, as npm does. A layer's exemption list replaces the
+// lower layers' lists; one set but empty clears them.
 
-/// caravan.toml's layer: the cooldown and the exemptions it sets, each with where it says so
-/// (`path:line`). The cooldown is kept as parsed, or why it doesn't parse: a bad value is an
-/// error only when no higher layer overrides it.
+/// Each with where it says so (`path:line`). A bad cooldown is an error only when no higher layer
+/// overrides it.
 #[derive(Clone, Debug, Default)]
 pub struct FilePolicy {
     pub secs: Option<(Result<u64, String>, String)>,
     pub exempt: Option<(Vec<String>, String)>,
 }
 
-/// The cooldown and its exemptions in effect for an install, each from the highest layer
-/// that sets it, with where it came from. Each install's `Settings` (settings.rs) has one:
-/// a main CLI project's takes its caravan.toml as the lowest layer, everything else the
-/// command line and the environment alone.
 #[derive(Debug, Clone)]
 pub struct Policy {
     secs: u64,
@@ -77,21 +57,18 @@ pub struct Policy {
 static CLI_SECS: OnceLock<u64> = OnceLock::new();
 static CLI_EXEMPT: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
 
-/// `--cooldown` for this run (before anything resolves)
 pub fn set(secs: u64) {
     let _ = CLI_SECS.set(secs);
 }
 
-/// `--cooldown-exempt Foo,Bar` (repeatable): modules the cooldown doesn't apply to, for an
-/// urgent fix. `--cooldown-exempt ''` gives an empty list, which clears the lower layers'.
+/// `--cooldown-exempt ''` gives an empty list, which clears the lower layers'.
 pub fn add_exempt(list: &str) -> Result<(), String> {
     let names = split(list).map_err(|e| format!("--cooldown-exempt: {e}"))?;
     CLI_EXEMPT.lock().unwrap().get_or_insert_with(Vec::new).extend(names);
     Ok(())
 }
 
-/// `Foo,Bar`: the names, trimmed; empty ones (`Foo,,Bar`, `''`) are dropped. A name with a
-/// space inside would match nothing, so it's an error.
+/// A name with a space inside would match nothing, so it's an error.
 fn split(list: &str) -> Result<Vec<String>, String> {
     list.split(',')
         .map(str::trim)
@@ -104,15 +81,11 @@ fn env_nonempty(var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|v| !v.is_empty())
 }
 
-/// The policy from the command line and the environment, over caravan.toml's layer `file` (a
-/// main CLI project's); an error when the cooldown in effect doesn't parse (a lower layer's
-/// bad value doesn't matter once a higher one sets it). `CARAVAN_COOLDOWN=` (set but empty) is
-/// unset, as if not there; `CARAVAN_COOLDOWN=0` turns caravan.toml's cooldown off.
+/// `CARAVAN_COOLDOWN=` (set but empty) is unset; `CARAVAN_COOLDOWN=0` turns caravan.toml's off.
 pub fn current(file: Option<&FilePolicy>) -> Result<Policy, String> {
     let env_secs = env_nonempty("CARAVAN_COOLDOWN").map(|v| parse(&v));
     // set but empty is a list too: it clears caravan.toml's
     let cli_exempt = CLI_EXEMPT.lock().unwrap().clone();
-    // looked at only when --cooldown-exempt doesn't override it
     let env_exempt = match std::env::var("CARAVAN_COOLDOWN_EXEMPT") {
         Ok(v) if cli_exempt.is_none() => Some(split(&v).map_err(|e| format!("CARAVAN_COOLDOWN_EXEMPT: {e}"))?),
         _ => None,
@@ -120,8 +93,6 @@ pub fn current(file: Option<&FilePolicy>) -> Result<Policy, String> {
     resolve(CLI_SECS.get().copied(), cli_exempt, env_secs, env_exempt, file)
 }
 
-/// The cooldown and the exemptions, each from the highest layer that sets it; an error when
-/// the cooldown taken doesn't parse
 fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Option<Result<u64, String>>, env_exempt: Option<Vec<String>>, file: Option<&FilePolicy>) -> Result<Policy, String> {
     let (secs, secs_from) = if let Some(s) = cli_secs {
         (s, "--cooldown".to_string())
@@ -145,7 +116,6 @@ fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Opt
 }
 
 impl Policy {
-    /// The cooldown and its exemptions, and where each came from, as CARAVAN_TRACE says them
     pub fn describe(&self) -> String {
         format!(
             "setting install.cooldown = {} ({}); install.cooldown-exempt = [{}] ({})",
@@ -156,17 +126,14 @@ impl Policy {
         )
     }
 
-    /// The cooldown in seconds: --cooldown, else CARAVAN_COOLDOWN, else caravan.toml's, else 0 (none)
     pub fn secs(&self) -> u64 {
         self.secs
     }
 
-    /// The cooldown as messages give it: "7d"
     pub fn human(&self) -> String {
         human(self.secs)
     }
 
-    /// The options that set this policy on another command line: nothing when it's off
     pub fn flags(&self) -> Vec<String> {
         if !self.active() {
             return vec![];
@@ -182,35 +149,26 @@ impl Policy {
         self.secs > 0
     }
 
-    /// Whether the cooldown applies to `module`, from the release of `dist` (its dist name,
-    /// such as `Plack`; None when it isn't known yet, and then only the module's name can
-    /// exempt it): exempt by --cooldown-exempt, else CARAVAN_COOLDOWN_EXEMPT, else caravan.toml's
-    /// `cooldown-exempt`
+    /// `dist` is None when it isn't known yet, and then only the module's name can exempt it
     pub fn applies(&self, module: &str, dist: Option<&str>) -> bool {
         self.active() && !exempted(&self.exempt, module, dist)
     }
 
-    /// Released less than the cooldown ago
     pub fn too_new(&self, released: u64) -> bool {
         now().saturating_sub(released) < self.secs
     }
 }
 
-/// Whether an exemption list covers `module`: an entry is the module's name, or the name of
-/// the dist whose release provides it (`dist`, when known), so `Plack` covers Plack::Request
-/// too. Names match exactly: no prefixes or wildcards.
+/// `Plack` covers Plack::Request too, by its dist. Names match exactly: no prefixes or wildcards.
 fn exempted(list: &[String], module: &str, dist: Option<&str>) -> bool {
     let dist = dist.filter(|d| !d.is_empty());
     list.iter().any(|m| m == module || dist == Some(m.as_str()))
 }
 
-/// The dist name of a release, by its PAUSE path (`M/MI/MIYAGAWA/Plack-1.0.tar.gz` is
-/// `Plack`), for `Policy::applies`
 pub fn dist_name(pathname: &str) -> String {
     crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(pathname)).dist
 }
 
-/// Why a release with no known date is held back, for messages
 pub fn unknown_date() -> &'static str {
     if METACPAN_DOWN.load(std::sync::atomic::Ordering::Relaxed) {
         "its upload date can't be checked (MetaCPAN can't be reached)"
@@ -219,8 +177,6 @@ pub fn unknown_date() -> &'static str {
     }
 }
 
-/// The modules whose release was said to be held back for an unknown date: each is said
-/// once a run (`first_mention`)
 static MENTIONED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub fn first_mention(module: &str) -> bool {
@@ -232,7 +188,6 @@ pub fn first_mention(module: &str) -> bool {
     true
 }
 
-/// "7d" back from seconds, for messages
 pub fn human(secs: u64) -> String {
     match secs {
         s if s % 86400 == 0 => format!("{}d", s / 86400),
@@ -242,8 +197,7 @@ pub fn human(secs: u64) -> String {
     }
 }
 
-/// CARAVAN_COOLDOWN_NOW (seconds since the epoch) stands in for the clock, for tests that
-/// need a release to be new
+/// CARAVAN_COOLDOWN_NOW (seconds since the epoch) stands in for the clock in tests
 fn now() -> u64 {
     if let Some(t) = std::env::var("CARAVAN_COOLDOWN_NOW").ok().and_then(|v| v.parse().ok()) {
         return t;
@@ -251,18 +205,15 @@ fn now() -> u64 {
     crate::clock::now_secs()
 }
 
-/// "2024-08-16T22:25:06" (UTC) -> seconds since the epoch
 pub fn parse_date(s: &str) -> Option<u64> {
     let (date, time) = s.split_once('T').unwrap_or((s, "00:00:00"));
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
     let mut t = time.trim_end_matches('Z').split(':').map(|x| x.split('.').next().unwrap_or("0").parse::<i64>().ok());
     let (hh, mm, ss) = (t.next().flatten().unwrap_or(0), t.next().flatten().unwrap_or(0), t.next().flatten().unwrap_or(0));
-    // a date: nothing else has a time to give (and the arithmetic below stays in range)
     if !((0..=9999).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&day) && (0..24).contains(&hh) && (0..60).contains(&mm) && (0..=60).contains(&ss)) {
         return None;
     }
-    // days from civil (Howard Hinnant)
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -272,7 +223,6 @@ pub fn parse_date(s: &str) -> Option<u64> {
     u64::try_from(days * 86400 + hh * 3600 + mm * 60 + ss).ok()
 }
 
-/// How a release's age reads: "3 days", "5 hours"
 pub fn age(released: u64) -> String {
     let a = now().saturating_sub(released);
     match a {
@@ -282,8 +232,7 @@ pub fn age(released: u64) -> String {
     }
 }
 
-/// `url` (MetaCPAN, cpanmetadb, cpan.metacpan.org), or with CARAVAN_TEST_WEB=DIR the file
-/// standing in for it in the tests: `DIR/<host>/<path>`, the query dropped
+/// With CARAVAN_TEST_WEB=DIR, `DIR/<host>/<path>` stands in for `url`, the query dropped
 pub(crate) fn web(url: &str) -> String {
     match (std::env::var_os("CARAVAN_TEST_WEB").filter(|d| !d.is_empty()), url.strip_prefix("https://")) {
         (Some(dir), Some(rest)) => crate::http::file_url(&Path::new(&dir).join(rest.split('?').next().unwrap_or(rest))),
@@ -293,8 +242,8 @@ pub(crate) fn web(url: &str) -> String {
 
 static METACPAN_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A GET from MetaCPAN; None for a 404, and for the rest of the run once it couldn't be
-/// reached (offline, each request would wait out its retries)
+/// None for a 404, and for the rest of the run once it couldn't be reached (offline, each
+/// request would wait out its retries)
 fn metacpan_get(http: &Http, url: &str) -> Option<String> {
     use std::sync::atomic::Ordering;
     if METACPAN_DOWN.load(Ordering::Relaxed) {
@@ -314,8 +263,6 @@ fn metacpan_get(http: &Http, url: &str) -> Option<String> {
     }
 }
 
-/// One MetaCPAN download_url answer: the newest release on CPAN providing `package` within
-/// `range`, with its date
 fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Found, u64)> {
     let q = range.map(|r| format!("?version={}", crate::http::uri_escape(r))).unwrap_or_default();
     let text = metacpan_get(http, &format!("https://fastapi.metacpan.org/v1/download_url/{package}{q}"))?;
@@ -331,11 +278,8 @@ fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Foun
     Some((Found { package: package.to_string(), version, download_uri: Some(web(&format!("https://cpan.metacpan.org/authors/id/{distfile}"))), distfile }, date))
 }
 
-/// Older releases are downloaded from here: it serves BackPAN's files too
 const METACPAN_FILES: &str = "https://cpan.metacpan.org";
 
-/// The date cache: upload dates from MetaCPAN, which never change (not tarballs'
-/// Last-Modified, which a re-copied BackPAN puts years after the upload).
 fn cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
     cache_dir.join("release-dates-metacpan").join(pathname.replace('/', "%"))
 }
@@ -348,11 +292,9 @@ fn remember(cache_dir: &Path, pathname: &str, t: u64) {
     let _ = crate::atomic::write_atomic(&file, t.to_string(), false);
 }
 
-/// Releases MetaCPAN answered without a date this run (a DarkPAN's): not asked again
+/// Releases MetaCPAN answered without a date this run: not asked again
 static UNDATED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
 
-/// MetaCPAN's release API for `pathname`: its date, cached. None for a release MetaCPAN
-/// doesn't know (a DarkPAN's), or when it can't be reached.
 fn fetch_release(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
     if UNDATED.lock().unwrap().as_ref().is_some_and(|u| u.contains(pathname)) {
         return None;
@@ -369,11 +311,8 @@ fn fetch_release(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
     got
 }
 
-/// What `release_date` answers, for many releases (A/AU/AUTHOR/Dist-1.0.tar.gz) at once:
-/// each asked of MetaCPAN's release API, up to 8 at a time, rather than one after
-/// another, not in one search: the CDN in front of MetaCPAN caches a release's answer
-/// (~20ms once anyone asked) but never a search's (~200ms, every time). MetaCPAN is
-/// asked only where the source policy allows release data (`metacpan_get`).
+/// Up to 8 requests at a time, not one search: the CDN in front of MetaCPAN caches a release's
+/// answer (~20ms) but never a search's (~200ms).
 pub fn prefetch_dates(http: &Http, cache_dir: &Path, pathnames: &[String]) {
     let want: Vec<&String> = pathnames.iter().filter(|p| !cache_file(cache_dir, p).exists()).collect();
     if want.is_empty() || !crate::sources::allowed(crate::sources::Service::ReleaseData) {
@@ -387,27 +326,23 @@ pub fn prefetch_dates(http: &Http, cache_dir: &Path, pathnames: &[String]) {
     });
 }
 
-/// Cache a MetaCPAN release's date
 fn store_release(cache_dir: &Path, pathname: &str, r: &serde_json::Value) -> Option<u64> {
     let t = parse_date(r["date"].as_str()?)?;
     remember(cache_dir, pathname, t);
     Some(t)
 }
 
-/// A dist's newest developer release on MetaCPAN (`caravan list --outdated --dev`)
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevRelease {
-    /// its version, as `caravan update Foo@VERSION` takes it: 1.0053, 2.005_002
+    /// as `caravan update Foo@VERSION` takes it: 1.0053, 2.005_002
     pub version: String,
-    /// its version as the release names it: 1.0053-TRIAL, 2.005_002
+    /// as the release names it: 1.0053-TRIAL, 2.005_002
     pub shown: String,
     pub date: Option<u64>,
 }
 
-/// The newest developer release (maturity "developer": TRIAL, underscore versions) of each
-/// of `dists` (Plack, Try-Tiny) on MetaCPAN, by version: one search per 50 dists, those at
-/// once. None when the source policy keeps MetaCPAN out or a search
-/// got no answer.
+/// By dist, the newest with maturity "developer" (TRIAL, underscore versions). None when the
+/// source policy keeps MetaCPAN out or a search got no answer.
 pub fn dev_releases(http: &Http, dists: &[String]) -> Option<std::collections::HashMap<String, DevRelease>> {
     if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
         return None;
@@ -450,10 +385,7 @@ pub fn dev_releases(http: &Http, dists: &[String]) -> Option<std::collections::H
     Some(found.into_inner().unwrap())
 }
 
-/// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was released: MetaCPAN's release API,
-/// else, for a release found on public CPAN (`public`), its author directory's CHECKSUMS
-/// (`checksums_date`); cached. None when neither knows it, and for a DarkPAN's release
-/// MetaCPAN doesn't know.
+/// MetaCPAN's date, else, for a `public` release, its CHECKSUMS date. None when neither knows it.
 pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str, public: bool) -> Option<u64> {
     if let Some(t) = std::fs::read_to_string(cache_file(cache_dir, pathname)).ok().and_then(|s| s.trim().parse().ok()) {
         return Some(t);
@@ -461,7 +393,6 @@ pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str, public: bool)
     fetch_release(http, cache_dir, pathname).or_else(|| public.then(|| checksums_date(http, cache_dir, pathname)).flatten())
 }
 
-/// What a CHECKSUMS file says of one of its files
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Listed {
     /// the last second of its `mtime` day (UTC)
@@ -471,22 +402,15 @@ pub(crate) struct Listed {
     pub dir: Option<String>,
 }
 
-/// A CHECKSUMS file, by file name
 type Dates = std::collections::HashMap<String, Listed>;
-/// a directory's CHECKSUMS, read once: None when it couldn't be
 type DirCell = std::sync::Arc<OnceLock<Option<Dates>>>;
-/// Each author directory's CHECKSUMS asked for this run (A/AU/AUTHOR, or a subdirectory of
-/// it). One cell a directory, so releases dated at once (the Picker's workers) wait for one
-/// request rather than each making its own.
+/// One cell a directory, so releases dated at once wait for one request rather than each making
+/// its own.
 static CHECKSUMS: std::sync::Mutex<Option<std::collections::HashMap<String, DirCell>>> = std::sync::Mutex::new(None);
 
-/// www.cpan.org couldn't be reached: not asked again this run
 static CPAN_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// When `pathname` was uploaded, by its author directory's CHECKSUMS on www.cpan.org: the
-/// end of its `mtime` day (UTC), cached with MetaCPAN's dates. Only where the source policy
-/// allows release data (not --cached, not mirror-only with a DarkPAN), as for MetaCPAN.
-/// None when the file isn't listed there (deleted from CPAN, or not uploaded yet).
+/// By its author directory's CHECKSUMS: the end of its `mtime` day (UTC)
 fn checksums_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
     if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
         return None;
@@ -498,8 +422,8 @@ fn checksums_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> 
     let cell = CHECKSUMS.lock().unwrap().get_or_insert_with(Default::default).entry(dir.to_string()).or_default().clone();
     let dates = cell.get_or_init(|| fetch_checksums(http, dir)).as_ref()?;
     let Some(t) = dates.get(file).and_then(|l| l.date) else {
-        // PAUSE lists an upload the moment it's made, so one missing from the file isn't new
-        // (deleted from CPAN, still on BackPAN): no date to cache, but not held back
+        // PAUSE lists an upload the moment it's made, so one missing from the file isn't new (deleted
+        // from CPAN, still on BackPAN): no date to cache, but not held back
         crate::trace::mark(|| format!("{pathname}: not in {dir}/CHECKSUMS, so not a new upload"));
         return Some(NOT_NEW);
     };
@@ -508,13 +432,10 @@ fn checksums_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> 
     Some(t)
 }
 
-/// What `release_date` answers for a release its author's CHECKSUMS doesn't list: the epoch,
-/// older than any cooldown
+/// For a release its author's CHECKSUMS doesn't list: older than any cooldown
 pub const NOT_NEW: u64 = 0;
 
-/// The upload dates in `dir`'s CHECKSUMS on www.cpan.org. None when it couldn't be read: not
-/// there (a CPAN author directory always has one), not a CHECKSUMS file, or www.cpan.org
-/// can't be reached (then for the rest of the run)
+/// None when it couldn't be read
 fn fetch_checksums(http: &Http, dir: &str) -> Option<Dates> {
     use std::sync::atomic::Ordering;
     if CPAN_DOWN.load(Ordering::Relaxed) {
@@ -531,10 +452,8 @@ fn fetch_checksums(http: &Http, dir: &str) -> Option<Dates> {
     }
 }
 
-/// A CHECKSUMS file's entries: file name -> its upload date, sha256 and directory.
-/// The file is a Perl hash literal (`$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' =>
-/// '2019-05-06', ... }, ... };`), usually inside a PGP clear-signature, which is skipped
-/// (`pause::verify` checks it, and gives this the signed text alone): it's read here, never run. None for anything unreadable: then nothing is known.
+/// By file name. The file is a Perl hash literal, usually inside a PGP clear-signature, which is
+/// skipped (`pause::verify` checks it). It's read here, never run.
 pub(crate) fn parse_checksums(text: &str) -> Option<Dates> {
     let mut dates = Dates::new();
     let start = text.find("$cksum")?;
@@ -552,7 +471,6 @@ pub(crate) fn parse_checksums(text: &str) -> Option<Dates> {
     Some(dates)
 }
 
-/// `2019-05-06` -> the last second of that day, UTC
 fn end_of_day(date: &str) -> Option<u64> {
     let b = date.as_bytes();
     if !(b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())) {
@@ -562,13 +480,11 @@ fn end_of_day(date: &str) -> Option<u64> {
     ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| parse_date(date)).flatten().map(|t| t + 86399)
 }
 
-/// A value in a Perl literal: a string (quoted, or a bare number or word) or a hash
 enum Lit {
     Str(String),
     Hash(Vec<(String, Lit)>),
 }
 
-/// A reader for the small Perl literal CHECKSUMS is: hashes, `=>` and `,`, quoted strings
 struct PerlLit<'a> {
     s: &'a [u8],
     i: usize,
@@ -591,7 +507,7 @@ impl PerlLit<'_> {
         }
     }
 
-    /// A value; None for anything else (code, nesting deeper than CHECKSUMS has)
+    /// None for anything else (code, nesting deeper than CHECKSUMS has)
     fn value(&mut self, depth: usize) -> Option<Lit> {
         self.skip_ws();
         match *self.s.get(self.i)? {
@@ -643,17 +559,13 @@ impl PerlLit<'_> {
     }
 }
 
-/// The newest release of `package` that fits `range`, is below `below` (the too-new
-/// version) and is older than the cooldown. MetaDB's history lists every release, BackPAN's
-/// too, each dated by MetaCPAN; MetaCPAN's download_url (CPAN releases only) when the
-/// history can't be had.
+/// MetaDB's history lists every release, BackPAN's too; MetaCPAN's download_url (CPAN releases
+/// only) is asked when the history can't be had.
 pub fn older_release(policy: &Policy, http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str) -> Option<Found> {
     older_release_where(http, cache_dir, package, range, below, &|f| release_date(http, cache_dir, f, true).is_some_and(|t| !policy.too_new(t)))
 }
 
-/// The newest release of `package` that fits `range`, is below `below` and that `ok` takes
-/// (given its pathname): the cooldown's date. The 12
-/// newest candidates are tried.
+/// `ok` is given the pathname. The 12 newest candidates are tried.
 pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, ok: &dyn Fn(&str) -> bool) -> Option<Found> {
     let below_v = crate::version::Version::parse(below).unwrap_or_else(crate::version::Version::zero);
     if let Some(cands) = history_in_range(http, package, range) {
@@ -668,7 +580,6 @@ pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: 
     let mut below = below.to_string();
     for _ in 0..8 {
         let r = match range.filter(|r| !r.is_empty() && *r != "0") {
-            // a bare version is a minimum
             Some(r) if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') => format!(">= {}, < {below}", r.trim()),
             Some(r) => format!("{r}, < {below}"),
             None => format!("< {below}"),
@@ -683,23 +594,20 @@ pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: 
     None
 }
 
-/// Whether any release of `package` fits `range` (a bare version is a minimum), by MetaDB's
-/// history; None when that can't be had, or lists no release of it at all (an empty or
-/// unreadable answer isn't evidence there's none)
+/// None when the history can't be had, or lists no release at all (an empty answer isn't
+/// evidence there's none)
 pub fn any_release_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<bool> {
     let all = history_in_range(http, package, None).filter(|all| !all.is_empty())?;
     let req = range_requirement(range);
     Some(all.iter().any(|(v, _, _)| req.accepts(v)))
 }
 
-/// A range as a requirement: a bare version is a minimum, none is any
 fn range_requirement(range: Option<&str>) -> crate::requirements::Requirement {
     let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
     crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default()
 }
 
-/// Every release of `package` that fits `range` (a bare version is a minimum), newest first,
-/// from MetaDB's history: (version, as written, pathname). None when the history can't be had.
+/// Newest first: (version, as written, pathname). None when the history can't be had.
 fn history_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<Vec<(crate::version::Version, String, String)>> {
     use crate::version::Version;
     let req = range_requirement(range);
@@ -740,7 +648,6 @@ mod tests {
         assert_eq!(parse_date("2000-03-01T00:00:00Z"), Some(951868800));
     }
 
-    /// A date whose numbers aren't a date's is no date (a huge year overflowed the arithmetic)
     #[test]
     fn date_out_of_range() {
         for d in ["9223372036854775807-01-01", "23222222222222024-02-29T12:30:56Z", "2024-13-01", "2024-00-10", "2024-01-32", "2024-01-01T24:00:00", "2024-01-01T00:99:00"] {
@@ -753,35 +660,28 @@ mod tests {
     fn policy_layers() {
         let v = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         let file = FilePolicy { secs: Some((Ok(3 * 86400), "caravan.toml:2".into())), exempt: Some((vec!["Internal".into()], "caravan.toml:3".into())) };
-        // caravan.toml alone
         let p = resolve(None, None, None, None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (3 * 86400, vec!["Internal".to_string()]));
         assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("caravan.toml:2", "caravan.toml:3"));
-        // caravan.toml's cooldown, the command line's exemptions
         let p = resolve(None, v(&["Foo"]), None, None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (3 * 86400, vec!["Foo".to_string()]));
-        // independent keys: the environment's cooldown, caravan.toml's exemptions
         let p = resolve(None, None, Some(Ok(86400)), None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (86400, vec!["Internal".to_string()]));
         assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("CARAVAN_COOLDOWN", "caravan.toml:3"));
-        // a higher layer's list replaces a lower one's, never merges
         let p = resolve(Some(86400), v(&["Bar"]), None, v(&["Foo"]), Some(&file)).unwrap();
         assert_eq!((p.exempt.clone(), p.exempt_from.as_str()), (vec!["Bar".to_string()], "--cooldown-exempt"));
         let p = resolve(None, None, None, v(&["Foo"]), Some(&file)).unwrap();
         assert_eq!(p.exempt, vec!["Foo".to_string()]);
-        // an empty list clears the lower layers'
         let p = resolve(None, None, None, v(&[]), Some(&file)).unwrap();
         assert!(p.exempt.is_empty());
         assert_eq!(p.exempt_from, "CARAVAN_COOLDOWN_EXEMPT");
         let p = resolve(None, v(&[]), None, v(&["Foo"]), Some(&file)).unwrap();
         assert!(p.exempt.is_empty());
-        // only the cooldown in effect is checked: a bad lower layer under a good higher one is fine
         let bad = FilePolicy { secs: Some((parse("9d"), "caravan.toml:2".into())), exempt: None };
         assert_eq!(resolve(None, None, None, None, Some(&bad)).unwrap_err(), "caravan.toml:2: install.cooldown: cooldown '9d' can't be more than 7d");
         assert_eq!(resolve(None, None, Some(parse("garbage")), None, Some(&file)).unwrap_err(), "CARAVAN_COOLDOWN: bad cooldown 'garbage': use 7d, 12h, 30m or 90s");
         assert_eq!(resolve(Some(86400), None, Some(parse("garbage")), None, Some(&bad)).unwrap().secs, 86400);
         assert_eq!(resolve(None, None, Some(Ok(0)), None, Some(&bad)).unwrap().secs, 0);
-        // nothing set
         let p = resolve(None, None, None, None, None).unwrap();
         assert_eq!((p.secs, p.secs_from.as_str(), p.exempt_from.as_str()), (0, "default", "default"));
     }
@@ -790,7 +690,6 @@ mod tests {
     fn exemptions_match_module_or_dist() {
         let list = vec!["Plack".to_string(), "Plack-Middleware-Foo".to_string(), "My::Internal".to_string()];
         assert!(exempted(&list, "Plack", None));
-        // Plack::Request is in the Plack dist
         assert!(exempted(&list, "Plack::Request", Some("Plack")));
         assert!(!exempted(&list, "Plack::Request", None));
         assert!(exempted(&list, "Plack::Middleware::Foo", Some("Plack-Middleware-Foo")));
@@ -814,7 +713,6 @@ mod tests {
 
     #[test]
     fn checksums_dates() {
-        // the end of the upload day, UTC: never older than the release is
         assert_eq!(end_of_day("2024-01-05"), Some(parse_date("2024-01-05T23:59:59").unwrap()));
         assert!(end_of_day("2024-01-05").unwrap() >= parse_date("2024-01-05T23:11:02").unwrap());
         for bad in ["2024-1-05", "2024-13-01", "2024-01-00", "20240105", "2024-01-05T00:00:00", "", "２０２４-01-05"] {
@@ -851,10 +749,8 @@ iQIzBAEBCgAdFiEERYTXieaC+fU7OS8YN9B5QSzJAy4FAmstsJEACgkQN9B5QSzJ
         assert_eq!(d.get("Plack-1.0051.tar.gz").and_then(|l| l.date), end_of_day("2024-01-05"));
         assert_eq!(d.get("It's-0.01.tar.gz").and_then(|l| l.date), end_of_day("2001-02-03"));
         assert_eq!((d.len(), d.values().filter(|l| l.date.is_some()).count()), (5, 3), "{d:?}");
-        // unsigned, on one line
         let d = parse_checksums("$cksum = {'Foo-1.0.tar.gz'=>{'mtime'=>'2019-05-06'}};").unwrap();
         assert_eq!(d.get("Foo-1.0.tar.gz").and_then(|l| l.date), end_of_day("2019-05-06"));
-        // not a hash literal: code, cut short, nothing
         for bad in ["$cksum = do { system 'x' };", "$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' => '2019-05-06'", "", "<html>404</html>"] {
             assert!(parse_checksums(bad).is_none(), "{bad}");
         }

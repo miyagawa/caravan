@@ -1,76 +1,46 @@
 //! Installing modules into a library: `caravan lib install` and `caravan lib look`.
-//!
-//! Everything is built into the artifact repository through a staging lib, then the
-//! targets' runtime closure is installed into the lib (`InstallExtra::dest`).
+//! Everything is built into the artifact repository through a staging lib, then the targets'
+//! runtime closure is installed into the lib.
 
 use crate::dirs::{cache_dir, caravan_home};
 use crate::errors::{exit_with, print_error};
 use crate::{engine, event, indexes, libs, log, options, perl, store, trace};
 use std::process::ExitCode;
 
-/// What `caravan lib install` installs modules with
 #[derive(Default)]
 pub(crate) struct InstallArgs {
-    /// What to install: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
-    /// tarballs or directories, typed (`crate::target`). This never changes a cpanfile:
-    /// `caravan add` does
     pub(crate) targets: Vec<crate::engine::Target>,
-    /// Run each distribution's tests while installing (off by default; see `caravan test-deps`)
     pub(crate) test: bool,
-    /// Number of parallel build jobs (default: CPU count)
     pub(crate) jobs: Option<usize>,
-    /// Reinstall even if the module is already up to date
     pub(crate) reinstall: bool,
-    /// Install even if tests fail
     pub(crate) force: bool,
-    /// perl to build with, a version or a path (default: $CARAVAN_PERL, .perl-version, a perl
-    /// satisfying the cpanfile's `requires 'perl'`, then the perl in PATH)
     pub(crate) perl: Option<String>,
-    /// Also install the targets' and dependencies' recommended modules
     pub(crate) with_recommends: bool,
-    /// Also install suggested modules
     pub(crate) with_suggests: bool,
-    /// Enable an optional feature of the targets (repeatable)
     pub(crate) features: Vec<String>,
-    /// Enable all optional features of the targets
     pub(crate) all_features: bool,
-    /// Print the failing steps' build log tails or not (None: when stderr isn't a terminal)
+    /// None: when stderr isn't a terminal
     pub(crate) show_logs: Option<bool>,
-    /// Show each build's output
     pub(crate) verbose: bool,
-    /// Print only errors
     pub(crate) quiet: bool,
-    /// `caravan lib install --dry-run`: print the plan (the dists the targets need, as a tree),
-    /// build and install nothing
     pub(crate) dry_run: bool,
-    /// with `dry_run`: each dist's requirements in the plan
     pub(crate) list_requirements: bool,
-    /// `caravan lib look`: unpack the target's release afresh in a work directory and open a
-    /// shell there, as `cpanm --look` does; nothing is built or installed
+    /// as `cpanm --look` does; nothing is built or installed
     pub(crate) look: bool,
 }
 
-/// What `caravan lib install` adds to an install of modules
 pub(crate) struct InstallExtra {
-    /// the destination and its rules (refuse an unwritable site library, the perl outside
-    /// any project, the shell's lib variables ignored)
     pub dest: libs::Dest,
-    /// `caravan lib install --use-install-command`: each dist's own `make install` / `./Build
-    /// install` instead of copying its build
+    /// each dist's own `make install` / `./Build install` instead of copying its build
     pub use_install_command: bool,
-    /// the package indexes (`-i`, `--default-index`, CARAVAN_INDEX, CARAVAN_DEFAULT_INDEX); None:
-    /// CPAN's
+    /// None: CPAN's
     pub indexes: Option<indexes::IndexSet>,
     pub dev: bool,
-    /// pure-Perl builds; a build that compiled XS anyway is said in a warning
     pub pure_perl: bool,
 }
 
 pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let dest = &x.dest;
-    // Like `carmel rollout`: build everything into the artifact repository through a staging lib,
-    // then install only the targets' runtime closure into the lib. Configure/build-only
-    // dependencies (and test modules some dists misdeclare as build requires) stay out.
     let mut rels = vec!["requires"];
     if a.with_recommends {
         rels.push("recommends");
@@ -111,8 +81,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         pure_perl: x.pure_perl,
         replace_compiled: x.pure_perl,
         metadb_newest_first: true,
-        // --dry-run: the engine walks the targets' requirements as cpanm --scandeps does,
-        // configuring a dist only to read requirements its META leaves to its Makefile.PL
+        // as cpanm --scandeps does: a dist is configured only to read requirements its META leaves
+        // to its Makefile.PL
         scandeps: a.dry_run,
         scan_requirements: a.dry_run && a.list_requirements,
         ..Default::default()
@@ -127,7 +97,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let ok = report.ok();
     let failed_targets: Vec<String> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.clone()).collect();
     if a.dry_run || a.look {
-        // the plan is printed, or the shell has exited: nothing goes into the lib
         drop(engine);
         let _ = std::fs::remove_dir_all(&staging);
         if !a.verbose {
@@ -147,9 +116,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     } else if !a.verbose {
         log::print_failures(a.show_logs, &settings);
     }
-    // after the steps' own lines, which targets the failure stopped
     if !ok {
-        // a target's URL as given, with its login and query values masked
         let failed: Vec<String> = failed_targets.iter().map(|t| log::redact_uri(t)).collect();
         print_error(format!("couldn't install {}", failed.join(", ")));
     }
@@ -162,14 +129,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             }
         }
     }
-    // a pure-Perl install: a build that compiled XS anyway, built now or reused, is said,
-    // and installs as it is
     if x.pure_perl {
         store::warn_compiled(&loaded.iter().collect::<Vec<_>>(), engine.perl().cfg("dlext"));
     }
-    // what's installed is a closure of the run's graph: the targets and what they need at
-    // run time. Configure/build-only (and misdeclared test) dependencies stay out; a
-    // requirement no build of the run provides is satisfied elsewhere (core, or installed)
+    // configure/build-only dependencies (and test modules some dists misdeclare as build
+    // requires) stay out
     let graph = engine.graph(&report);
     let by_path: std::collections::HashMap<&std::path::Path, &store::Artifact> = loaded.iter().map(|a| (a.path.as_path(), a)).collect();
     let node = |i: usize| by_path[graph.nodes[i].0.as_path()];
@@ -181,22 +145,18 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     }
     let provider = |m: &str| by_pkg.get(m).copied();
     let nodes: Vec<usize> = graph.runtime_closure(|_| true, provider);
-    // the builds in an order that doesn't depend on which finished first: the first of two
-    // dists that install the same file wins (Carton #293)
+    // in an order that doesn't depend on which finished first: the first of two dists that
+    // install the same file wins (Carton #293)
     let nodes = graph.walk_order(&nodes, provider);
     let closure: Vec<&store::Artifact> = nodes.iter().map(|&i| node(i)).collect();
     trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), graph.edges.iter().filter(|e| !e.is_empty()).count()));
-    // no man pages: a build in the artifact repository may have them
     let mut layout = layout;
     layout.man1 = None;
     layout.man3 = None;
     let lib_perl = engine.perl().clone();
-    // what each dist's .packlist lists there now, for what its new install leaves behind in
-    // the arch directory (`drop_left_behind`)
     let before: Vec<Vec<std::path::PathBuf>> = closure.iter().map(|a| libs::read_packlist(&store::packlist_path(a, &layout))).collect();
     let copy = Copy { engine: &engine, layout: &layout, settings: &settings };
     let results = if x.use_install_command {
-        // the install base: none for a perl's site library
         let base = final_lib.clone().map(std::path::PathBuf::from);
         let order: Vec<&store::Artifact> = graph.runtime_order(&nodes, provider).into_iter().map(node).collect();
         copy.with_install_commands(&order, base.as_deref())
@@ -226,7 +186,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let failed_any = failed > 0;
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
-    // the dists that went in, not those that were to
     if !installed.is_empty() {
         event::report(&event::Event::Installed { n: installed.len(), into: &where_, kept, perl: Some(lib_perl.cfg("version")), pure_perl: x.pure_perl });
     }
@@ -239,7 +198,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
 
 type Copied<'a> = Vec<(&'a store::Artifact, anyhow::Result<Vec<std::path::PathBuf>>)>;
 
-/// Puts builds into a lib; each one's files, or what went wrong
 struct Copy<'e> {
     engine: &'e engine::Engine,
     layout: &'e store::Layout,
@@ -260,9 +218,8 @@ impl Copy<'_> {
         store::rollout_all(&self.engine.perl().path, &[self.job(a, meta_only)], self.layout, self.settings).pop().unwrap_or_else(|| Ok(vec![]))
     }
 
-    /// One at a time in `order`, dependencies first, as cpanm installs; then the install
-    /// record, as cpm does after a real install. A build with no Makefile or Build (a
-    /// static install) is copied.
+    /// Dependencies first, as cpanm installs; then the install record, as cpm does. A build with no
+    /// Makefile or Build (a static install) is copied.
     fn with_install_commands<'a>(&self, order: &[&'a store::Artifact], base: Option<&std::path::Path>) -> Copied<'a> {
         // each install overwrites what an earlier one wrote: the last one's copy is used
         let dirs: Vec<&std::path::Path> = order.iter().map(|a| a.path.as_path()).collect();
@@ -280,9 +237,8 @@ impl Copy<'_> {
     }
 }
 
-/// After a dist's install into a lib: the files its earlier install there wrote in the arch
-/// directory that this one didn't are removed. A compiled install's modules are there, and
-/// they'd stand in front of a pure-Perl one's in lib/perl5 (and its extension with them).
+/// A compiled install's modules in the arch directory would stand in front of a pure-Perl one's in
+/// lib/perl5.
 fn drop_left_behind(old: &[std::path::PathBuf], new: &[std::path::PathBuf], layout: &store::Layout) {
     let new: std::collections::HashSet<&std::path::Path> = new.iter().map(|p| p.as_path()).collect();
     for f in old {

@@ -2,18 +2,13 @@
 
 use super::*;
 
-/// What an install writes into the project, staged until nothing else can fail:
-/// a failed install leaves cpanfile.snapshot, its .sha256 and env.json as they were, and
-/// `publish` writes every file before it renames any. The order is the rename order:
-/// cpanfile.snapshot.sha256, cpanfile.snapshot, then Caravan/Setup.pm and env.json, which
-/// records the snapshot's hash. A publish cut short between two renames shows: a .sha256
-/// that hashes an archive the snapshot doesn't list, or an env.json whose snapshot hash
-/// isn't the snapshot's (`caravan run` installs again).
+/// Staged until nothing else can fail. The order is the rename order: cpanfile.snapshot.sha256,
+/// cpanfile.snapshot, then Caravan/Setup.pm and env.json, which records the snapshot's hash, so a
+/// publish cut short between two renames shows.
 #[derive(Default)]
 pub(super) struct Publication {
     files: Vec<(PathBuf, Vec<u8>)>,
-    /// the files written through a symbolic link: the snapshot, which a project may keep in
-    /// a shared directory
+    /// written through a symbolic link: a project may keep the snapshot in a shared directory
     through_links: Vec<PathBuf>,
 }
 
@@ -38,9 +33,8 @@ impl Publication {
     }
 }
 
-/// `.caravan/Caravan/Setup.pm`: `perl -I.caravan -MCaravan::Setup script.pl`, or `use Caravan::Setup;`
-/// with `-I.caravan`, gives a perl the project's modules as `caravan exec` does, with no caravan and no
-/// JSON parser at run time: the artifact repository's directories first on @INC, site_perl taken off.
+/// `perl -I.caravan -MCaravan::Setup script.pl` gives a perl the project's modules as `caravan
+/// exec` does, with no caravan and no JSON parser at run time.
 fn setup_pm_text(inc: &[String], hide: &[&str], version: &str) -> String {
     let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
     let list = |v: &mut dyn Iterator<Item = &str>| v.map(|s| format!("    {},\n", q(s))).collect::<String>();
@@ -79,15 +73,10 @@ my %seen;\n\
     )
 }
 
-/// A snapshot's dists for [`dist_changes`]: each one's name (Foo-1.0), and the commit a
-/// dist from git was built from
 pub(super) fn snapshot_dist_keys(s: Option<&Snapshot>) -> Vec<(String, Option<String>)> {
     s.map(|s| s.dists.iter().map(|d| (d.name.clone(), d.git.as_ref().map(|g| g.rev.clone()))).collect()).unwrap_or_default()
 }
 
-/// What changed in the snapshot, by dist name: added, removed, another version, or for a
-/// dist from git, another commit. `direct`: the dists (Foo-1.0) of the cpanfile's own
-/// requirements.
 pub(super) fn dist_changes(old: &[(String, Option<String>)], new: &[(String, Option<String>)], direct: &HashSet<String>) -> Vec<crate::event::Change> {
     let split = split_distvname;
     let olds: HashSet<&(String, Option<String>)> = old.iter().collect();
@@ -111,8 +100,6 @@ pub(super) fn dist_changes(old: &[(String, Option<String>)], new: &[(String, Opt
 }
 
 impl App {
-    /// The snapshot of `artifacts` (with the other platforms' pins it keeps) and
-    /// its .sha256, staged in `publication`; the snapshot, for what changed
     pub(super) fn stage_snapshot(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<Snapshot> {
         check_one_release_each(artifacts, self.core())?;
         let mut snap = Snapshot::new();
@@ -129,8 +116,7 @@ impl App {
         kept.extend(self.keep_other_platform_pins(&mut snap));
         kept.extend(self.keep_test_orphans(&mut snap));
         check_kept_one_release_each(&snap)?;
-        // a release that needs a newer perl than the cpanfile allows breaks the snapshot
-        // there: the snapshot as it's written, the pins it keeps from the old one included
+        // the snapshot as it's written, the pins it keeps from the old one included
         if let Some(min) = self.min_perl() {
             let too_new: Vec<TooNew> = snap.dists.iter().filter_map(|d| self.snapshot_dist_too_new(d, &min)).collect();
             if !too_new.is_empty() {
@@ -143,36 +129,27 @@ impl App {
         Ok(snap)
     }
 
-    /// The main CLI: `.caravan/env.json` and Caravan/Setup.pm for these runtime artifacts,
-    /// staged in `publication` after the snapshot, whose hash env.json records
+    /// Staged after the snapshot, whose hash env.json records
     pub(super) fn stage_env(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<()> {
         let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
         let path: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_paths()).map(|p| p.display().to_string()).collect();
-        // two dists on @INC with the same file: the first one's is loaded (Carton #293); said
-        // when @INC changes, not at every install
+        // two dists with the same file: the first one's is loaded (Carton #293); said when @INC
+        // changes, not at every install
         let last_inc = crate::project_state::read_env(&self.ctx).map(|e| e["inc"].clone());
         if last_inc.as_ref().and_then(|v| v.as_array()).is_none_or(|v| v.iter().filter_map(|s| s.as_str()).ne(inc.iter().map(String::as_str))) {
             let dirs: Vec<&Path> = artifacts.iter().map(|a| a.path.as_path()).collect();
             let manifests: Vec<crate::store::Manifest> = dirs.iter().map(|d| crate::store::Manifest::load(d).unwrap_or_default()).collect();
             crate::store::warn_clashes(&dirs, &manifests, false);
         }
-        // caravan exec/run: PERL5LIB, PATH, and the site dirs Caravan::Isolate hides
         let perl = self.perl();
         let hide = perl.hidden_inc(self.core_names());
         let hide: Vec<&str> = hide.iter().map(String::as_str).collect();
-        // the perl it was built for (exec warns when it would run another), and the cpanfile's
-        // `requires 'perl'` (null: none), so exec and run pick the same perl without
-        // evaluating the cpanfile while env.json's inputs match
+        // `requires` lets exec and run pick the same perl without evaluating the cpanfile
         let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname, "requires": self.cpanfile()?.requires_perl()});
         let (features, features_from) = self.selected_features_from()?;
-        // what it was installed from, so `caravan run` knows when to install again:
-        // the snapshot this install publishes, or the one there (--frozen)
         let inputs = crate::project_state::inputs_with(&self.ctx, publication.get(&self.snapshot_path()));
-        // pure-Perl builds or not: `caravan run` installs again when what's inherited changes,
-        // and a choice made on the command line is kept by the next add, update or run
         let pp = self.ctx.pure_perl();
         let json = serde_json::json!({"version": crate::project_state::ENV_VERSION, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "pure_perl": pp.on, "pure_perl_from": pp.from, "lock_test_deps": self.ctx.lock_test_deps(), "inputs": inputs});
-        // this cpanfile's own: another's install leaves it alone
         let state = self.ctx.project().state;
         // env.json last: what `caravan exec` reads, so the install is visible only when complete
         publication.add(state.join("Caravan/Setup.pm"), setup_pm_text(&inc, &hide, perl.cfg("version")));

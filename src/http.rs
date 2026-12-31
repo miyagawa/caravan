@@ -6,36 +6,26 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub struct Http {
-    /// for a host reached directly
     agent: ureq::Agent,
-    /// for http:// and https:// urls when the environment names a proxy for them
     http_proxy: Option<Via>,
     https_proxy: Option<Via>,
-    /// NO_PROXY's entries: hosts (and their subdomains), IPs, CIDR blocks, `*`
     no_proxy: Vec<String>,
-    /// how many more times a fetch that failed in a way that can pass is tried
-    /// (`Settings::retries`)
     retries: u32,
-    /// the logins ~/.netrc (or $NETRC) has for mirror hosts
     netrc: std::sync::Arc<crate::netrc::Netrc>,
 }
 
-/// A proxy from the environment: the variable and its value (password masked), and an agent
-/// that goes through it, or why there is none (a value caravan can't use)
+/// `shown`: the variable and its value (password masked). `agent`'s Err: why caravan can't use
+/// the value.
 struct Via {
     shown: String,
     agent: std::result::Result<ureq::Agent, String>,
 }
 
-/// The file a `file:` url names, as URI::file (5.34) reads it: `file:///abs`, `file:/abs`,
-/// `file://localhost/abs` and `file:rel`, and caravan's `file://rel` (relative too, where URI
-/// sees a host). `?query`, `#fragment` and a segment's `;params` are cut; `%XX` is decoded,
-/// an invalid escape (`%zz`) left as it is. An encoded `/` or NUL names no file: an error.
-/// None for a url that isn't `file:`. On Windows `file:///C:/dir/x` is `C:/dir/x`, and
-/// `file:////server/share/x` the UNC path.
+/// The file a `file:` url names, as URI::file (5.34) reads it, but `file://rel` is relative
+/// too.
+/// None for a url that isn't `file:`. An encoded `/` or NUL names no file: an error.
 pub fn file_url_path(url: &str) -> Option<Result<PathBuf>> {
     let rest = url.get(..5).filter(|s| s.eq_ignore_ascii_case("file:")).map(|_| &url[5..])?;
-    // `file:///x`, `file://localhost/x`, and with a login (`file://me@localhost/x`): /x
     let rest = match rest.strip_prefix("//") {
         Some(r) => {
             let (authority, path) = r.split_at(r.find('/').unwrap_or(r.len()));
@@ -48,7 +38,6 @@ pub fn file_url_path(url: &str) -> Option<Result<PathBuf>> {
     Some(decode_path(path).map_err(|e| anyhow!("{url}: {e}")))
 }
 
-/// A url path's segments, each cut at `;` and %-decoded, joined with `/` again
 fn decode_path(path: &str) -> Result<PathBuf> {
     let mut out = vec![];
     for (i, seg) in path.split('/').enumerate() {
@@ -81,20 +70,18 @@ fn decode_path(path: &str) -> Result<PathBuf> {
     return Ok(PathBuf::from(drive_path(&String::from_utf8_lossy(&out))));
 }
 
-/// Whether `s` starts with a drive (`C:`) that a `/` or nothing follows
 fn starts_with_drive(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b.get(2), None | Some(b'/'))
 }
 
-/// A `file:` url's path as Windows names the file: `/C:/dir/x` is `C:/dir/x`
+/// `/C:/dir/x` is `C:/dir/x`
 #[cfg_attr(unix, allow(dead_code))]
 fn drive_path(path: &str) -> &str {
     path.strip_prefix('/').filter(|p| starts_with_drive(p)).unwrap_or(path)
 }
 
-/// A Windows path as a url spells it: `/` between its parts, and none of the `\\?\` that
-/// canonicalize puts in front
+/// `/` between its parts, and none of the `\\?\` that canonicalize puts in front
 #[cfg_attr(unix, allow(dead_code))]
 fn windows_slashes(path: &str) -> String {
     let s = path.replace('\\', "/");
@@ -105,18 +92,14 @@ fn windows_slashes(path: &str) -> String {
     }
 }
 
-/// What follows `file://` for a Windows path: `/C:/dir/x` for `C:\dir\x`, `//server/share/x`
-/// for `\\server\share\x` (which `file_url_path` reads back as they were); a path with
-/// neither is as on Unix
+/// `/C:/dir/x` for `C:\dir\x`, `//server/share/x` for `\\server\share\x`
 #[cfg_attr(unix, allow(dead_code))]
 fn windows_url_path(path: &str) -> String {
     let s = windows_slashes(path);
     if starts_with_drive(&s) { format!("/{s}") } else { s }
 }
 
-/// A path %-encoded for a url, as URI::file encodes it: what isn't a letter, a digit or one
-/// of `-._~!$&'()*+,=:@/` (so a space, `%`, `?`, `#`, `;` and non-ASCII bytes are). On
-/// Windows the path's `\` are the url's `/`.
+/// A path %-encoded for a url, as URI::file encodes it
 pub fn encode_path(path: &Path) -> String {
     #[cfg(unix)]
     let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
@@ -137,7 +120,6 @@ fn encode_bytes(bytes: &[u8]) -> String {
     s
 }
 
-/// `file:///abs`, encoded, for an absolute path; on Windows `file:///C:/dir/x` for `C:\dir\x`
 pub fn file_url(path: &Path) -> String {
     #[cfg(unix)]
     return format!("file://{}", encode_path(path));
@@ -145,9 +127,8 @@ pub fn file_url(path: &Path) -> String {
     return format!("file://{}", encode_bytes(windows_url_path(&path.to_string_lossy()).as_bytes()));
 }
 
-/// Whether NO_PROXY's entries take in a url's host (`rest`: what follows `scheme://`): `*`
-/// takes in all; `example.com` or `.example.com` that host and its subdomains; an IP that
-/// address, a CIDR block (`10.0.0.0/8`) those in it; `host:port` only that port
+/// `rest`: what follows `scheme://`. An entry is `*`, a host (its subdomains too), an IP or a
+/// CIDR block, and may name a port.
 fn no_proxy_matches(entries: &[String], rest: &str, scheme: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h).to_ascii_lowercase();
@@ -168,7 +149,7 @@ fn no_proxy_matches(entries: &[String], rest: &str, scheme: &str) -> bool {
         if e == "*" {
             return true;
         }
-        // an entry's port: `host:port`, `[v6]:port`; a bare IPv6 address has none
+        // a bare IPv6 address has no port
         let (name, want) = match e.strip_prefix('[') {
             Some(v6) => match v6.split_once(']') {
                 Some((h, p)) => (h, p.strip_prefix(':').and_then(|p| p.parse::<u16>().ok())),
@@ -204,11 +185,8 @@ fn no_proxy_matches(entries: &[String], rest: &str, scheme: &str) -> bool {
     })
 }
 
-/// rustls with the root certificates built into caravan, and those the system trusts as well
-/// (a company's CA, a TLS-inspecting proxy's; cpm #249): the PEM file `$SSL_CERT_FILE`
-/// names and the directories of PEM files `$SSL_CERT_DIR` lists (as PATH lists its own), as
-/// OpenSSL reads them, else the platform's store (`Verifier`). A file or directory that
-/// can't be read, or holds no certificate, is said once and left out.
+/// The built-in roots, and those the system trusts as well (a company's CA; cpm #249):
+/// SSL_CERT_FILE's and SSL_CERT_DIR's as OpenSSL reads them, else the platform's store.
 fn tls_config() -> std::sync::Arc<rustls::ClientConfig> {
     static CONFIG: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
     CONFIG
@@ -230,8 +208,7 @@ fn tls_config() -> std::sync::Arc<rustls::ClientConfig> {
         .clone()
 }
 
-/// SSL_CERT_FILE's and SSL_CERT_DIR's certificates into `roots`; whether either is set (as
-/// OpenSSL, curl and rustls-native-certs read them, they replace the platform's store)
+/// Whether either is set: they replace the platform's store then, as with OpenSSL and curl
 fn add_named_roots(roots: &mut rustls::RootCertStore, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     let (file, dirs) = (env("SSL_CERT_FILE"), env("SSL_CERT_DIR"));
     if let Some(file) = &file
@@ -247,10 +224,6 @@ fn add_named_roots(roots: &mut rustls::RootCertStore, env: impl Fn(&str) -> Opti
     file.is_some() || dirs.is_some()
 }
 
-/// The platform's trusted certificates (rustls-native-certs): the macOS keychains' trust
-/// settings, the Windows store, the CA bundle and directory a Linux distribution keeps
-/// (where update-ca-certificates puts a company's CA). What can't be read is left out, and
-/// CARAVAN_TRACE says why.
 fn platform_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
     let started = std::time::Instant::now();
     let found = rustls_native_certs::load_native_certs();
@@ -261,13 +234,10 @@ fn platform_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
     found.certs
 }
 
-/// What reads the system's roots, when `Verifier` first needs them
 type Loader = Box<dyn Fn() -> Vec<rustls::pki_types::CertificateDer<'static>> + Send + Sync>;
 
-/// A server's certificate checked against caravan's roots first, and only when none of them
-/// issued it (`UnknownIssuer`) against the system's: reading the platform's store costs
-/// ~80ms on macOS (the keychains), which a run that reaches only public hosts shouldn't
-/// pay. The system's store is read once, the first time it's needed.
+/// Reads the system's roots only when none of the built-in ones issued the certificate: the
+/// macOS keychains cost ~80ms, which a run that reaches only public hosts shouldn't pay.
 struct Verifier {
     builtin: std::sync::Arc<rustls::client::WebPkiServerVerifier>,
     system: std::sync::OnceLock<Option<std::sync::Arc<rustls::client::WebPkiServerVerifier>>>,
@@ -287,7 +257,6 @@ impl Verifier {
         Verifier { builtin, system: std::sync::OnceLock::new(), load, provider }
     }
 
-    /// The verifier with the system's roots; None when it has none
     fn system(&self) -> Option<&rustls::client::WebPkiServerVerifier> {
         self.system
             .get_or_init(|| {
@@ -334,9 +303,8 @@ impl rustls::client::danger::ServerCertVerifier for Verifier {
     }
 }
 
-/// The certificates of the PEM files in a directory into `roots`, as OpenSSL's `-CApath`
-/// (a `c_rehash` directory: its hash-named links and the files they name are read once).
-/// Its certificates count even when one of its files can't be read, which is said.
+/// As OpenSSL's `-CApath`. The certificates count even when one of the files can't be read,
+/// which is the error.
 fn add_cert_dir(roots: &mut rustls::RootCertStore, dir: &Path) -> Result<()> {
     if !dir.is_dir() {
         bail!("no such directory");
@@ -352,7 +320,6 @@ fn add_cert_dir(roots: &mut rustls::RootCertStore, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The certificates of a PEM file into `roots`
 fn add_cert_file(roots: &mut rustls::RootCertStore, file: &Path) -> Result<()> {
     use rustls::pki_types::{pem::PemObject, CertificateDer};
     let certs = CertificateDer::pem_file_iter(file).map_err(|e| anyhow!("{e}"))?.collect::<std::result::Result<Vec<_>, _>>().map_err(|e| anyhow!("{e}"))?;
@@ -369,9 +336,8 @@ enum Fail {
     Fatal(anyhow::Error),
 }
 
-/// The error of a fetch that got nothing usable from the server, every retry included: it
-/// couldn't be reached (directly or through the proxy), timed out, answered 5xx or 429, or
-/// sent a body that isn't what was asked for (`mirror_checked`). Not a 4xx.
+/// The server couldn't be reached, timed out, answered 5xx or 429, or sent a body that isn't
+/// what was asked for, after every retry. Not a 4xx.
 #[derive(Debug)]
 pub struct Unreachable(String);
 
@@ -393,13 +359,11 @@ impl From<ureq::Error> for Fail {
     }
 }
 
-/// The wait before retry `n` (0-based): 1s, 3s, 9s, 27s, then 30s each
+/// `n` is 0-based: 1s, 3s, 9s, 27s, then 30s each
 fn backoff(n: u32) -> Duration {
     Duration::from_secs(3u64.saturating_pow(n).min(30))
 }
 
-/// Run a fetch, trying it `retries` more times (after 1s, 3s, 9s, ... `backoff`) when it
-/// failed in a way that can pass
 fn retrying<T>(url: &str, retries: u32, mut f: impl FnMut() -> Result<T, Fail>) -> Result<T> {
     let mut n = 0;
     loop {
@@ -418,27 +382,20 @@ fn retrying<T>(url: &str, retries: u32, mut f: impl FnMut() -> Result<T, Fail>) 
 }
 
 impl Http {
-    /// A client that goes through the proxy the environment names, as curl, cpanm and cpm do:
-    /// `https_proxy`/`HTTPS_PROXY` for https:// urls, `http_proxy`/`HTTP_PROXY` for http://,
-    /// `all_proxy`/`ALL_PROXY` for either, except for the hosts in `no_proxy`/`NO_PROXY`.
-    /// The proxy is an http one or a SOCKS one (`socks5://`, `socks5h://`, `socks4://`,
-    /// `socks4a://`; cpanminus #633).
-    /// It retries as CARAVAN_RETRIES says (`Settings::env`); a project's work, whose caravan.toml
-    /// may say otherwise, uses `with_retries`.
+    /// Goes through the proxy the environment names, HTTP or SOCKS, as curl, cpanm and cpm do
+    /// (cpanminus #633).
+    /// A project's caravan.toml may set other retries: use `with_retries` there.
     pub fn new() -> Http {
         Http::with_retries(crate::settings::Settings::env().retries())
     }
 
-    /// A client (as `new`) that tries a fetch that failed in a way that can pass `retries`
-    /// more times
     pub fn with_retries(retries: u32) -> Http {
         static NETRC: std::sync::OnceLock<std::sync::Arc<crate::netrc::Netrc>> = std::sync::OnceLock::new();
         let netrc = NETRC.get_or_init(|| std::sync::Arc::new(crate::netrc::Netrc::load(&|k| std::env::var(k).ok()))).clone();
         Http::with_env(|k| std::env::var(k).ok(), netrc, retries, (30, 120))
     }
 
-    /// A client for what a run can do without: one try, and seconds rather than minutes to
-    /// connect and to answer
+    /// A client for what a run can do without: one try, and short timeouts
     pub fn quick() -> Http {
         Http::with_env(|k| std::env::var(k).ok(), Default::default(), 0, (5, 10))
     }
@@ -459,8 +416,8 @@ impl Http {
             first(names).map(|(k, v)| {
                 let shown = format!("{k}={}", crate::log::mask_uri_passwords(&v));
                 let (scheme, rest) = v.split_once("://").map_or((None, v.as_str()), |(s, r)| (Some(s.to_ascii_lowercase()), r));
-                // socks5h is curl's name for SOCKS5 that leaves the host name to the proxy to
-                // look up, which is what ureq's socks5 does (an IP address aside)
+                // socks5h is curl's name for SOCKS5 that leaves the host name to the proxy to look up, which is
+                // what ureq's socks5 does
                 let proto = match scheme.as_deref() {
                     None | Some("http") => Ok("http"),
                     Some("socks5h" | "socks5" | "socks") => Ok("socks5"),
@@ -484,7 +441,6 @@ impl Http {
         }
     }
 
-    /// The agent for a url, and the proxy it goes through (None: directly)
     fn agent_for(&self, url: &str) -> Result<(&ureq::Agent, Option<&str>), Fail> {
         let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
         let via = match scheme.to_ascii_lowercase().as_str() {
@@ -501,12 +457,10 @@ impl Http {
         }
     }
 
-    /// A failed call's error, saying which proxy it went through: a refused connection is
-    /// the proxy's, and isn't tried again (a dead proxy stays dead for the next second)
+    /// A refused connection is the proxy's, and isn't tried again
     fn failed(e: ureq::Error, proxy: Option<&str>) -> Fail {
         let refused = matches!(&e, ureq::Error::Transport(t) if t.kind() == ureq::ErrorKind::ConnectionFailed);
         match (Fail::from(e), proxy) {
-            // not worth another try, but the server wasn't reached: `Unreachable`
             (Fail::Retry(e), Some(p)) if refused => Fail::Fatal(Unreachable(format!("{e} (through the proxy {p})")).into()),
             (Fail::Retry(e), Some(p)) => Fail::Retry(std::io::Error::other(format!("{e} (through the proxy {p})"))),
             (Fail::Fatal(e), Some(p)) => Fail::Fatal(e.context(format!("through the proxy {p}"))),
@@ -514,7 +468,7 @@ impl Http {
         }
     }
 
-    /// GET a URL into memory. Ok(None) for 404 / missing file.
+    /// Ok(None) for 404 / missing file.
     pub fn get(&self, url: &str) -> Result<Option<Vec<u8>>> {
         if let Some(p) = file_url_path(url) {
             return match std::fs::read(p?) {
@@ -538,13 +492,10 @@ impl Http {
         })
     }
 
-    /// A GET; api.github.com gets $CARAVAN_GITHUB_TOKEN when it's set (its unauthenticated
-    /// rate limit is 60 an hour per IP, which shared CI runners run out of). Only caravan's
-    /// own variable: a GITHUB_TOKEN or GH_TOKEN in the environment is never sent. It asks for
-    /// gzip, except for a file that's compressed already (see `body`).
-    /// With `auth` false (a redirect to somewhere else) no login is sent. `gzip`: whether
-    /// to ask for it, decided by the url the fetch started with, which is also what its
-    /// body is decoded by (`body`), wherever a redirect leads.
+    /// api.github.com gets $CARAVAN_GITHUB_TOKEN only: a GITHUB_TOKEN or GH_TOKEN in the
+    /// environment is never sent.
+    /// `gzip` is decided by the url the fetch started with, wherever a redirect leads, as `body`
+    /// decodes by that url.
     fn request(&self, url: &str, auth: bool, gzip: bool) -> Result<(ureq::Request, Option<&str>), Fail> {
         let (agent, proxy) = self.agent_for(url)?;
         let mut req = agent.get(url);
@@ -565,16 +516,11 @@ impl Http {
         Ok((req, proxy))
     }
 
-    /// Send a GET for `url` with `headers`, following up to five redirects. A redirect gets
-    /// the login (a .netrc entry, the url's own user and password) only when it stays on
-    /// the url's scheme, host and port, or moves from http to https on the same host: a
-    /// server on another port of the host is another server. The response, or ureq's error
-    /// for a 4xx or 5xx, the proxy the last request went through, and the url that answered.
-    ///
-    /// `headers` go to every request, or with `headers_for` (a url without its login,
-    /// `sans_login`) only to that url: a copy's validators are the server's that sent the
-    /// copy, and no other's. A redirect that names no place to go, and any other 3xx but a
-    /// 304, is an error: its body isn't the file.
+    /// Follows up to five redirects. A login goes along only to the same scheme, host and port, or
+    /// from http to https on the same host.
+    /// `headers` go only to `headers_for` when it's given: a copy's validators are for the server
+    /// that sent the copy.
+    /// Returns the response, the last request's proxy, and the url that answered.
     #[allow(clippy::type_complexity)]
     fn call(&self, url: &str, headers: &[(&str, String)], headers_for: Option<&str>) -> Result<(std::result::Result<ureq::Response, ureq::Error>, Option<&str>, String), Fail> {
         let mut at = url.to_string();
@@ -596,7 +542,6 @@ impl Http {
             let Some(mut next) = resp.header("Location").and_then(|l| from?.join(l).ok()).filter(|n| matches!(n.scheme(), "http" | "https")) else {
                 return Err(Fail::Fatal(anyhow!("{} {} without a Location caravan can follow", resp.status(), resp.status_text())));
             };
-            // the url's own login goes along where a login may
             match url::Url::parse(url) {
                 Ok(first) if same_server(url, next.as_str()) && next.username().is_empty() => {
                     let _ = next.set_username(first.username());
@@ -613,10 +558,7 @@ impl Http {
         Err(Fail::Fatal(anyhow!("too many redirects")))
     }
 
-    /// `Authorization: Basic` for an http(s) url whose host has a login in .netrc, when the
-    /// url has no password of its own (with a user, the entry for that user). Over plain
-    /// http it's sent too, as curl sends it (a DarkPAN on a private network), and said once
-    /// per host. A redirect to another server doesn't carry it (`call`).
+    /// Sent over plain http too, as curl does (a DarkPAN on a private network), with a warning
     fn netrc_auth(&self, url: &str) -> Option<String> {
         let (scheme, rest) = url.split_once("://")?;
         let scheme = scheme.to_ascii_lowercase();
@@ -650,7 +592,6 @@ impl Http {
         Ok(self.get(url)?.map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
-    /// Download to a file (atomically, via a temp file next to it).
     pub fn download(&self, url: &str, dest: &Path) -> Result<bool> {
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("download {url}"));
@@ -658,7 +599,6 @@ impl Http {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = crate::atomic::temp_path(dest);
-        // the temp file goes whatever happens: a transfer cut short, a 404, a failed copy
         let got = self.download_to(url, &tmp).and_then(|found| {
             if found {
                 crate::platform::rename(&tmp, dest)?;
@@ -696,25 +636,16 @@ impl Http {
         })
     }
 
-    /// A conditional download (a mirror's 02packages, the advisory feeds): it sends back the
-    /// validators the server gave for the copy, its ETag and Last-Modified, kept in
-    /// `<dest>.validators`, and fetches the file whole when there are none. Not the copy's
-    /// mtime: that's when it was downloaded, so a newer index published with an older mtime
-    /// (a private mirror synced with `rsync -t`) would never be fetched, and a server that
-    /// compares If-Modified-Since exactly (nginx does) never matches it.
+    /// Sends back the ETag and Last-Modified the server gave. Not the copy's mtime: a newer index
+    /// published with an older mtime (`rsync -t`) would never be fetched, and nginx compares
+    /// If-Modified-Since exactly.
     pub fn mirror(&self, url: &str, dest: &Path) -> Result<bool> {
         self.mirror_checked(url, dest, &|_| Ok(()))
     }
 
-    /// `mirror`, with a look at what was downloaded before it replaces the copy: `check`
-    /// reads the new file where it's written and says why it's no good. A body that fails
-    /// it leaves the copy and its validators as they were, and is an `Unreachable` error:
-    /// the server answered, with something else (a login page, a file cut short).
-    ///
-    /// The validators are kept with the url that sent the copy (the last of a chain of
-    /// redirects) and go back to that url alone. The copy and its validators are replaced
-    /// together under a lock on their directory, so two refreshes at once don't leave one's
-    /// copy with the other's validators.
+    /// `check` reads the new file before it replaces the copy, and says why it's no good: the copy
+    /// and its validators stay, and the error is `Unreachable`.
+    /// The validators go back only to the url that sent the copy, the last of the redirects.
     pub fn mirror_checked(&self, url: &str, dest: &Path, check: &dyn Fn(&Path) -> std::result::Result<(), String>) -> Result<bool> {
         let web = test_web_index(url);
         let url = web.as_deref().unwrap_or(url);
@@ -733,8 +664,7 @@ impl Http {
         // a file written before the url was kept: the url asked for
         let sent_by = if sent_by.trim().is_empty() { sans_login(url) } else { sent_by.trim().to_string() };
         if stored.is_some() {
-            // what the server sent, as it was: a mismatched If-Modified-Since next to a
-            // matching If-None-Match gets nginx's 200
+            // a mismatched If-Modified-Since next to a matching If-None-Match gets nginx's 200
             if !etag.trim().is_empty() {
                 headers.push(("If-None-Match", etag.trim().to_string()));
             }
@@ -747,10 +677,8 @@ impl Http {
         retrying(url, self.retries, || {
             let (resp, proxy, at) = self.call(url, &headers, Some(&sent_by))?;
             match resp {
-                // ureq turns only 4xx/5xx into errors: a 304 comes back as a response with an
-                // empty body, which must not replace the copy. The copy is as new as the
-                // server's: its validators say when that was last asked (`checked_at`), and
-                // the copy keeps its mtime, so the index table built from it stays good
+                // ureq returns a 304 as a response with an empty body, which must not replace the copy. The
+                // copy keeps its mtime, so the index table built from it stays good.
                 Ok(resp) if resp.status() == 304 && have => {
                     if filetime_now(&validators_path(dest)).is_err() {
                         let _ = filetime_now(dest);
@@ -773,8 +701,7 @@ impl Http {
                     }
                     let _both = dest.parent().and_then(|d| crate::atomic::FileLock::lock_dir(d).ok());
                     crate::platform::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
-                    // the copy's validators: none (a server that sends neither) means the next
-                    // request fetches it whole; one that can't be written, the same
+                    // without validators the next request fetches it whole
                     if etag.is_empty() && modified.is_empty() || crate::atomic::write_atomic(&validators_path(dest), format!("{etag}\n{modified}\n{}\n", sans_login(&at)), false).is_err() {
                         forget_validators(dest);
                     }
@@ -787,8 +714,7 @@ impl Http {
     }
 }
 
-/// `url` without a user and password: what a copy's validators are kept under, so no
-/// password is written next to it
+/// What a copy's validators are kept under, so no password is written next to it
 fn sans_login(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(mut u) => {
@@ -800,15 +726,13 @@ fn sans_login(url: &str) -> String {
     }
 }
 
-/// Whether a redirect from `from` to `to` stays with the same server: the same scheme, host
-/// and port, or the host's https from its http, each on its default port
+/// The same scheme, host and port, or the host's https from its http, each on its default port
 fn same_server(from: &str, to: &str) -> bool {
     let (Ok(a), Ok(b)) = (url::Url::parse(from), url::Url::parse(to)) else { return false };
     a.host_str() == b.host_str()
         && (a.scheme() == b.scheme() && a.port_or_known_default() == b.port_or_known_default() || a.scheme() == "http" && b.scheme() == "https" && a.port().is_none() && b.port().is_none())
 }
 
-/// A note on stderr, once a run for each `key`
 pub(crate) fn say_once(key: String, text: impl FnOnce() -> String) {
     static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
     if SAID.lock().unwrap().get_or_insert_default().insert(key) && !crate::event::errors_only() {
@@ -816,18 +740,14 @@ pub(crate) fn say_once(key: String, text: impl FnOnce() -> String) {
     }
 }
 
-/// A url for a file that's compressed already (a tarball, 02packages.details.txt.gz): no
-/// Accept-Encoding, and its body is kept as it comes. Apache mirrors label a .gz file with
-/// `Content-Encoding: gzip` (or x-gzip) by its extension, and decoding that would save the
-/// .tar under the .tar.gz's name. (Why caravan decodes gzip itself: ureq's gzip feature
-/// decodes whatever is labelled, with no way to turn it off for one request.)
+/// Apache mirrors label a .gz file `Content-Encoding: gzip`, and decoding it would save the
+/// .tar under the .tar.gz's name.
+/// Caravan decodes gzip itself, as ureq's gzip feature can't be turned off for one request.
 fn compressed_file(url: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
     [".gz", ".tgz", ".bz2", ".tbz", ".xz", ".txz", ".zip", ".zst"].iter().any(|e| path.ends_with(e))
 }
 
-/// A response's body, gzip-decoded when the server sent `Content-Encoding: gzip` for a
-/// request that asked for it
 fn body(url: &str, resp: ureq::Response) -> Box<dyn Read + Send + Sync> {
     let gzip = !compressed_file(url) && resp.header("Content-Encoding").is_some_and(|e| e.trim().eq_ignore_ascii_case("gzip") || e.trim().eq_ignore_ascii_case("x-gzip"));
     let reader = resp.into_reader();
@@ -840,8 +760,6 @@ fn validators_path(dest: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Drop what `Http::mirror` kept for `dest`, so its next request fetches it whole (for a
-/// copy that turned out bad, or was replaced)
 pub fn forget_validators(dest: &Path) {
     let _ = std::fs::remove_file(validators_path(dest));
 }
@@ -891,12 +809,7 @@ pub fn uri_escape(s: &str) -> String {
     out
 }
 
-
-
-/// CARAVAN_TEST_WEB=DIR: a CPAN host's index (`/modules/02packages.details.txt.gz`, of
-/// cpan.metacpan.org, the default mirror) from DIR/public/<host>/modules, when the test wrote
-/// one there (`Caravan::Test::Web->public_index`), so a test can stand in for public CPAN's
-/// 02packages. Without it, the index is fetched as it always is.
+/// For tests: CARAVAN_TEST_WEB=DIR stands in for public CPAN's 02packages, when DIR has one
 fn test_web_index(url: &str) -> Option<String> {
     let dir = std::env::var_os("CARAVAN_TEST_WEB").filter(|d| !d.is_empty())?;
     let (host, rest) = crate::indexes::CPAN_ARCHIVES.iter().find_map(|h| Some((h, url.strip_prefix(h)?.strip_prefix("/modules/")?)))?;
@@ -904,10 +817,7 @@ fn test_web_index(url: &str) -> Option<String> {
     file.is_file().then(|| file_url(&file))
 }
 
-/// CARAVAN_TEST_WEB=DIR (caravan's tests): each of CPAN's archive hosts (www.cpan.org,
-/// cpan.metacpan.org, backpan) serves DIR/<host>/authors/id, as `cooldown::web` stands DIR in
-/// for MetaCPAN and cpanmetadb, so a release found in the stand-in's history is downloaded
-/// from it, and a test can leave a release off some of the hosts
+/// For tests: CARAVAN_TEST_WEB=DIR/<host>/authors/id stands in for each of CPAN's archive hosts
 fn test_web_archive(url: &str) -> Option<String> {
     let dir = std::env::var_os("CARAVAN_TEST_WEB").filter(|d| !d.is_empty())?;
     let (host, rest) = crate::indexes::CPAN_ARCHIVES.iter().find_map(|h| Some((h, url.strip_prefix(h)?.strip_prefix("/authors/id/")?)))?;
@@ -923,7 +833,7 @@ mod tests {
         assert_eq!(super::httpdate(t), "Sun, 06 Nov 1994 08:49:37 GMT");
     }
 
-    /// what URI 5.34's `URI->new($url)->file` gives (caravan reads `file://rel` as relative)
+    /// what URI 5.34's `URI->new($url)->file` gives
     #[test]
     fn file_url_path() {
         let ok = [
@@ -933,7 +843,6 @@ mod tests {
             ("file:///a%ZZ%41", "/a%ZZA"),
             ("file:/abs%20x", "/abs x"),
             ("file://localhost/x", "/x"),
-            // a login (masked in logs) on a local URL
             ("file://alice:pw@localhost/x", "/x"),
             ("file://me@/x", "/x"),
             ("file://rel/x", "rel/x"),
@@ -967,7 +876,6 @@ mod tests {
         assert_eq!(super::file_url_path(&super::file_url(p)).unwrap().unwrap(), p);
     }
 
-    /// a Windows path and its url: a drive, a UNC share, what canonicalize returns
     #[test]
     fn windows_file_urls() {
         let url = |p: &str| format!("file://{}", super::encode_bytes(super::windows_url_path(p).as_bytes()));
@@ -979,7 +887,6 @@ mod tests {
         assert_eq!(url(r"\\?\UNC\server\share\pan"), "file:////server/share/pan");
         assert_eq!(url(r"\proj\patches/x.tar.gz"), "file:///proj/patches/x.tar.gz");
         assert_eq!(super::windows_slashes(r"vendor\A-1.tar.gz"), "vendor/A-1.tar.gz");
-        // read back
         assert_eq!(super::drive_path("/C:/pan/authors"), "C:/pan/authors");
         assert_eq!(super::drive_path("/c:"), "c:");
         assert_eq!(super::drive_path("C:/pan"), "C:/pan");
@@ -989,7 +896,6 @@ mod tests {
         }
     }
 
-    /// on Windows itself: a path's url names the same file again
     #[test]
     #[cfg(windows)]
     fn windows_paths_round_trip() {
@@ -1005,10 +911,7 @@ mod tests {
         assert_eq!(super::encode_path(Path::new(r"vendor\A-1.tar.gz")), "vendor/A-1.tar.gz");
     }
 
-    /// An index published with a Last-Modified older than the copy (a private
-    /// mirror synced with `rsync -t`) is still fetched: the copy's validators are the
-    /// server's, not its download time. A copy with none is fetched whole; a 304 keeps it
-    /// (ureq hands it back as a response, not an error)
+    /// An index republished with a Last-Modified older than the copy (`rsync -t`) is still fetched.
     #[test]
     fn mirror_sends_the_servers_validators() {
         use std::io::{Read, Write};
@@ -1023,7 +926,7 @@ mod tests {
                 reqs.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
                 let resp = match i {
                     0 => "HTTP/1.1 200 OK\r\nLast-Modified: Wed, 01 Jan 2020 00:00:00 GMT\r\nContent-Length: 3\r\nConnection: close\r\n\r\nold",
-                    // republished, still with an mtime older than the copy's download
+                    // still with an mtime older than the copy's download
                     1 => "HTTP/1.1 200 OK\r\nLast-Modified: Fri, 01 Jan 2021 00:00:00 GMT\r\nETag: \"v2\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew",
                     _ => "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 };
@@ -1035,7 +938,6 @@ mod tests {
         let dest = dir.join("02packages.details.txt");
         let url = format!("http://127.0.0.1:{port}/modules/02packages.details.txt");
         let http = super::Http::new();
-        // a copy with no validators: fetched whole
         std::fs::write(&dest, "stale").unwrap();
         super::forget_validators(&dest);
         assert!(http.mirror(&url, &dest).unwrap());
@@ -1048,7 +950,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new", "the 304 kept it");
         assert_eq!(std::fs::metadata(&dest).unwrap().modified().unwrap(), mtime, "and its mtime (the index table's stamp)");
         assert!(super::checked_at(&dest).unwrap() > mtime, "the check is the validators'");
-        // the validators that went with a copy go with it
         super::forget_validators(&dest);
         assert!(http.mirror(&url, &dest).unwrap());
         let reqs = server.join().unwrap();
@@ -1059,8 +960,6 @@ mod tests {
         super::forget_validators(&dest);
     }
 
-    /// mirror: a gzipped body is decoded, the server's validators are kept and sent back as
-    /// they were (not the copy's mtime), and the 304 keeps the copy
     #[test]
     fn mirror_gzip_and_validators() {
         use std::io::{Read, Write};
@@ -1104,7 +1003,6 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
-    /// One request per path, answered with a gzip-encoded body; the requests, lowercased
     fn gzip_server(paths: usize, body: &'static [u8]) -> (u16, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
@@ -1128,15 +1026,12 @@ mod tests {
         (port, server)
     }
 
-    /// mirror and get ask for gzip and keep the decoded body; a .gz file's body is kept as
-    /// it comes, even labelled `Content-Encoding: gzip` (as Apache labels .gz files)
     #[test]
     fn gzip_decoded_except_for_compressed_files() {
         let (port, server) = gzip_server(4, b"{\"plain\":true}");
         let dir = crate::testutil::TempDir::new("http-gzip");
         let http = super::Http::new();
         let dest = dir.join("feed.json");
-        // a fresh one, then one with a copy there (with no validators from the server: whole)
         assert!(http.mirror(&format!("http://127.0.0.1:{port}/feed.json"), &dest).unwrap());
         assert_eq!(std::fs::read(&dest).unwrap(), b"{\"plain\":true}");
         std::fs::write(&dest, "old").unwrap();
@@ -1152,7 +1047,6 @@ mod tests {
         assert!(!reqs[3].contains("accept-encoding"), "{}", reqs[3]);
     }
 
-    /// a transfer cut short leaves no .part file behind
     #[test]
     fn download_cut_short_leaves_no_part_file() {
         use std::io::{Read, Write};
@@ -1176,8 +1070,6 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
-    /// a 503 is tried again as many times as the client's retries say, and no more; a 404
-    /// isn't tried again
     #[test]
     fn retries_as_set() {
         use std::io::{Read, Write};
@@ -1210,7 +1102,6 @@ mod tests {
         assert_eq!([0, 1, 2, 3, 4, 9].map(|n| super::backoff(n).as_secs()), [1, 3, 9, 27, 30, 30]);
     }
 
-    /// a client seeing only these environment variables
     fn http_with(vars: &[(&str, &str)]) -> super::Http {
         let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let env = move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
@@ -1244,7 +1135,6 @@ mod tests {
         assert!(!m("", "https://example.com/x"));
     }
 
-    /// a dead proxy: the fetch fails, naming it; NO_PROXY's host is reached directly
     #[test]
     fn proxy_from_env() {
         let http = http_with(&[("HTTP_PROXY", "http://127.0.0.1:1"), ("https_proxy", "http://u:secret@127.0.0.1:1/")]);
@@ -1287,8 +1177,8 @@ mod tests {
         assert_eq!(e, "no certificate in it");
     }
 
-    /// A CA and a certificate for `localhost` it issued, made with the openssl command (None
-    /// without one): the CA's PEM file and the certificate's DER
+    /// The CA's PEM file and a certificate for `localhost` it issued; None without an openssl
+    /// command
     fn test_ca(dir: &std::path::Path) -> Option<(std::path::PathBuf, rustls::pki_types::CertificateDer<'static>)> {
         use rustls::pki_types::{pem::PemObject, CertificateDer};
         std::fs::create_dir_all(dir).unwrap();
@@ -1309,8 +1199,7 @@ mod tests {
         Some((dir.join("ca.pem"), leaf))
     }
 
-    /// cpm #249: a server whose CA isn't among caravan's roots is trusted when the system's
-    /// store has it (read only then), or SSL_CERT_DIR's directory does
+    /// cpm #249. The system's store is read only when caravan's roots don't have the CA.
     #[test]
     fn system_roots_are_trusted() {
         use rustls::client::danger::ServerCertVerifier;
@@ -1342,7 +1231,6 @@ mod tests {
         let e = verify(&system, "other.example").unwrap_err();
         assert!(matches!(e, rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. })), "the system's own error: {e:?}");
 
-        // SSL_CERT_DIR: a directory of PEM files, read with the built-in roots
         let certs = dir.join("certs");
         std::fs::create_dir_all(&certs).unwrap();
         std::fs::copy(&ca, certs.join("corp-ca.pem")).unwrap();
@@ -1359,7 +1247,6 @@ mod tests {
         assert_eq!(super::add_cert_dir(&mut roots, std::path::Path::new("/nonexistent")).unwrap_err().to_string(), "no such directory");
     }
 
-    /// a request through a proxy asks it for the whole url
     #[test]
     fn proxy_is_asked() {
         let (port, server) = gzip_server(1, b"proxied");
@@ -1369,7 +1256,6 @@ mod tests {
         assert!(reqs[0].starts_with("get http://mirror.invalid/modules/x.json?q=1 http/1.1"), "{reqs:?}");
     }
 
-    /// A server answering each request with the next of `answers`; the requests, lowercased
     fn answering(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1392,13 +1278,11 @@ mod tests {
         format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
 
-    /// a request's Authorization header, lowercased
     #[cfg_attr(not(unix), allow(dead_code))]
     fn auth(req: &str) -> Option<&str> {
         req.lines().find_map(|l| l.strip_prefix("authorization: "))
     }
 
-    /// a netrc file with `mode`, and the client that reads it
     #[cfg(unix)]
     fn netrc_http(name: &str, text: &str, mode: u32) -> (super::Http, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -1408,8 +1292,6 @@ mod tests {
         (http_with(&[("NETRC", f.to_str().unwrap()), ("HOME", "/nonexistent")]), f)
     }
 
-    /// a .netrc login is sent as Basic auth to its host only (and the url's user), not when
-    /// the url has a password, and not to another host a redirect names
     #[cfg(unix)]
     #[test]
     fn netrc_login() {
@@ -1446,8 +1328,6 @@ mod tests {
         assert!(!same("http://h/a", "http://other/a"));
     }
 
-    /// a redirect that names no place to go, or another 3xx, is an error and not the file:
-    /// the copy stays
     #[test]
     fn redirect_without_a_location_is_no_file() {
         let nowhere = "HTTP/1.1 302 Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops".to_string();
@@ -1466,8 +1346,6 @@ mod tests {
         server.join().unwrap();
     }
 
-    /// a copy's validators go back to the url that sent the copy, the end of the redirects,
-    /// and to no other; a body `check` turns down leaves the copy and its validators
     #[test]
     fn validators_stay_with_the_url_that_sent_them() {
         let tagged = |body: &str, tag: &str| format!("HTTP/1.1 200 OK\r\nETag: \"{tag}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -1494,8 +1372,6 @@ mod tests {
         assert!(!last[0].contains("if-none-match") && last[1].contains("if-none-match: \"v1\"") && last[2].contains("if-none-match: \"v1\""), "{last:?}");
     }
 
-    /// a compressed file's url asks for no encoding, and that holds where a redirect leads,
-    /// whose url may have no extension: the body is saved as it comes
     #[test]
     fn redirect_keeps_the_first_urls_encoding() {
         let (cdn, cdn_server) = answering(vec![ok("tarball")]);
@@ -1506,8 +1382,6 @@ mod tests {
         assert!(!cdn_server.join().unwrap()[0].contains("accept-encoding"), "no gzip asked of the redirect's url");
     }
 
-    /// a proxy that refuses the connection isn't tried again, and is `Unreachable`, as a
-    /// server that does is: a cached copy may stand in
     #[test]
     fn refused_proxy_is_unreachable() {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -1516,7 +1390,6 @@ mod tests {
         assert!(e.to_string().contains("through the proxy"), "{e}");
     }
 
-    /// a .netrc others can read isn't used
     #[cfg(unix)]
     #[test]
     fn netrc_others_can_read() {
@@ -1527,8 +1400,7 @@ mod tests {
         assert_eq!(auth(&server.join().unwrap()[0]), None);
     }
 
-    /// A SOCKS5 server (no auth) for one connection: it connects to 127.0.0.1 at the port
-    /// asked for, whatever the host, and says which host and port it was asked for
+    /// Connects to 127.0.0.1 whatever the host asked for, and returns that host and port
     fn socks5_server() -> (u16, std::thread::JoinHandle<String>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1573,7 +1445,7 @@ mod tests {
         (port, server)
     }
 
-    /// a socks5h:// proxy is asked to connect to the url's host by name (cpanminus #633)
+    /// The proxy looks the host name up (cpanminus #633).
     #[test]
     fn socks_proxy() {
         let (port, server) = gzip_server(1, b"through socks");

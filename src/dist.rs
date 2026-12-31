@@ -14,7 +14,6 @@ pub struct Dist {
     /// PAUSE path, e.g. "M/MI/MIYAGAWA/Plack-1.0047.tar.gz"
     pub pathname: Option<String>,
     pub uris: Vec<String>,
-    /// an already unpacked/local directory
     pub dir: Option<PathBuf>,
     pub module: Option<String>,
     pub module_version: Option<String>,
@@ -23,29 +22,19 @@ pub struct Dist {
     pub distvname: String,
     pub dist: String,
     pub version: String,
-    /// sha256 of the downloaded archive
     pub sha256: Option<String>,
-    /// the archive came from public CPAN (recorded in install.json)
     pub cpan_archive: bool,
-    /// a git checkout's repository and the ref asked for (recorded in install.json)
     pub git: Option<String>,
     pub git_ref: Option<String>,
-    /// the commit checked out: the build is keyed by it
     pub git_rev: Option<String>,
-    /// found among the pinned versions (the snapshot): what the lock says, never cooled down
+    /// the snapshot's: never cooled down
     pub pinned: bool,
-    /// the build of it the project's resolver picked in the artifact repository: used as it
-    /// is, with nothing looked up or fetched
     pub prebuilt: Option<PathBuf>,
-    /// its `uris` are the only places its archive comes from (the main CLI's index pin): no
-    /// other host is tried for it
+    /// its `uris` are the only places its archive comes from (the main CLI's index pin)
     pub exclusive: bool,
-    /// a cpanfile `url`'s dist: the url (a file's or a directory's as its real path), which
-    /// its build records as what it was made from, for the resolver's `url` pin
     pub asked: Option<String>,
-    /// named by a URL (a target, or a cpanfile `url`) that has a PAUSE path, not found in an
-    /// index: `uris` is that URL alone. On a host that isn't public CPAN, a build of the
-    /// PAUSE release is used only when it was made from the same bytes (`Engine::prebuilt`)
+    /// named by a URL that has a PAUSE path, not found in an index. On a host that isn't public
+    /// CPAN, a build of the release is used only when it was made from the same bytes.
     pub from_url: bool,
 }
 
@@ -76,9 +65,7 @@ impl Dist {
         }
     }
 
-    /// `path` is a PAUSE path with or without the leading "M/MI/": "MIYAGAWA/Plack-1.0.tar.gz".
-    /// An error for one that isn't (check_pause_path): it would name a file outside the
-    /// mirror, the download cache or the work directory.
+    /// `path` may lack the leading "M/MI/". An error when it isn't a PAUSE path (`check_pause_path`).
     pub fn cpan(path: &str, url: Option<String>, mirrors: &[String]) -> anyhow::Result<Dist> {
         let path = check_pause_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut d = Dist::empty(Source::Cpan);
@@ -98,11 +85,8 @@ impl Dist {
 
 }
 
-/// `path` (from an index, a snapshot, MetaDB or MetaCPAN, or a cpanfile's `dist`) as a
-/// PAUSE path, expanded: "AUTHOR/Foo-1.0.tar.gz" or "A/AU/AUTHOR/Foo-1.0.tar.gz", relative,
-/// with no empty, `.` or `..` component and no backslash, NUL or other control character. Such a path is joined to
-/// the download cache, the work directory and `--save-dists`, and to a mirror's URL: one
-/// that isn't could name any file there. The error says what's wrong with it.
+/// `path` as a PAUSE path, expanded. It's joined to the download cache, the work directory and a
+/// mirror's URL, so one with `..`, a backslash or a control character could name any file there.
 pub fn check_pause_path(path: &str) -> Result<String, String> {
     let bad = |why: &str| Err(format!("Invalid PAUSE path {path:?}: {why}"));
     if path.is_empty() {
@@ -122,7 +106,6 @@ pub fn check_pause_path(path: &str) -> Result<String, String> {
     }
     let id_ok = |id: &str| id.len() >= 2 && id.bytes().take(2).all(|b| b.is_ascii_uppercase()) && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-');
     let parts: Vec<&str> = path.split('/').collect();
-    // A/AU/AUTHOR/file..., or AUTHOR/file... (which expand_pause_path makes the former)
     let full = parts.len() >= 4 && parts[0].len() == 1 && parts[1].len() == 2 && id_ok(parts[2]) && parts[2].starts_with(parts[1]) && parts[1].starts_with(parts[0]);
     let short = parts.len() >= 2 && id_ok(parts[0]);
     if !full && !short {
@@ -137,15 +120,12 @@ pub fn check_pause_path(path: &str) -> Result<String, String> {
     Ok(expanded)
 }
 
-/// Whether `s` is one path component and only names something in its directory: not
-/// empty, `.` or `..`, and with no slash, backslash or NUL (a cpanid or distvname that names
-/// an artifact's directory)
+/// One path component that can't name anything outside its directory
 pub fn safe_component(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0'])
 }
 
-/// `path` with `.` and `..` resolved by name (no filesystem access); a `..` with nothing
-/// before it to take away is kept
+/// By name, with no filesystem access; a `..` with nothing before it is kept
 pub fn lexical_normalize(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out: Vec<Component> = vec![];
@@ -165,9 +145,8 @@ pub fn lexical_normalize(path: &Path) -> PathBuf {
     out.iter().collect()
 }
 
-/// `path`, when it's lexically under `root` (and isn't root itself): what the download
-/// cache, the work directory and the artifact repository check a path made from index data
-/// against before they read, write, rename or delete it. An error names both.
+/// `path`, when it's lexically under `root` (and isn't root itself): checks a path made from index
+/// data before it's read, written or deleted.
 pub fn contained(root: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     let (r, p) = (lexical_normalize(root), lexical_normalize(path));
     // normalized, a `..` is only ever at the front: a path under root has none after it
@@ -177,12 +156,10 @@ pub fn contained(root: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     anyhow::bail!("{} isn't under {}", path.display(), root.display())
 }
 
-/// "MIYAGAWA/Foo-1.0.tar.gz" -> "M/MI/MIYAGAWA/Foo-1.0.tar.gz"
 pub fn expand_pause_path(path: &str) -> String {
     let p = path.trim_start_matches('/');
     let first = p.split('/').next().unwrap_or("");
     if first.len() >= 2 && first.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-') {
-        // (a path that's "M/MI/..." already starts with one letter, and is left as it is)
         format!("{}/{}/{}", &first[..1], &first[..2], p)
     } else {
         p.to_string()
@@ -198,8 +175,6 @@ pub struct DistnameInfo {
 }
 
 impl DistnameInfo {
-    /// CPAN::DistnameInfo->new: cpanid from `X/XY/CPANID/`, filename everything after it
-    /// (PAUSE subdirectories kept), and dist/version from distname_info when it's an archive.
     pub fn new(path: &str) -> DistnameInfo {
         let mut p = path.to_string();
         while p.contains("//") {
@@ -233,7 +208,6 @@ fn pause_prefix(p: &str) -> Option<(&str, &str)> {
     if let Some(r) = try_at(p) {
         return Some(r);
     }
-    // the optional `(.*?/)?authors/id/` or `id/` in front, shortest first
     let mut from = 0;
     while let Some(i) = p[from..].find("id/") {
         let at = from + i;
@@ -248,8 +222,7 @@ fn pause_prefix(p: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// the archive name without its extension, for what CPAN::DistnameInfo counts as one:
-/// `([^/]+)\.(tar\.(?:g?z|bz2)|zip|tgz)$`, any case
+/// What CPAN::DistnameInfo counts as an archive: `([^/]+)\.(tar\.(?:g?z|bz2)|zip|tgz)$`, any case
 pub fn strip_archive_ext(f: &str) -> Option<&str> {
     let lower = f.to_ascii_lowercase();
     for ext in [".tar.gz", ".tar.z", ".tar.bz2", ".zip", ".tgz"] {
@@ -260,11 +233,10 @@ pub fn strip_archive_ext(f: &str) -> Option<&str> {
     None
 }
 
-/// CPAN::DistnameInfo::distname_info: (dist, version), version "" for none (undef).
 pub fn distname_info(file: &str) -> (String, String) {
     let b = file.as_bytes();
-    // the regex: ^((?:UNIT)+)(.*)$. Once a UNIT matches, the rest (more units, or .*) always
-    // succeeds, so perl never backtracks into an earlier unit: take each unit's first match
+    // the regex: ^((?:UNIT)+)(.*)$. Perl never backtracks into an earlier unit, as .* always
+    // succeeds, so take each unit's first match
     let mut end = 0;
     let ends = token_ends(b);
     while let Some(e) = unit(b, end, &ends) {
@@ -284,15 +256,13 @@ pub fn distname_info(file: &str) -> (String, String) {
         version = v.to_string();
     }
     // ^(-[Vv].*)-(\d.*): Unicode-Collate-Standard-V3_1_1-0.1, the V3_1_1 is the dist's
-    // (.* is greedy: the last -digit)
     if version.len() > 1 && version.starts_with('-') && matches!(version.as_bytes()[1], b'V' | b'v')
         && let Some(i) = last_dash_digit(&version, 2)
     {
         dist.push_str(&version[..i]);
         version = version[i + 1..].to_string();
     }
-    // (.+_.*)-(\d.*): Task-Deprecations5_14-1.00 (5_14 is the dist's); greedy, so the last
-    // -digit after an underscore that has something before it
+    // (.+_.*)-(\d.*): Task-Deprecations5_14-1.00 (5_14 is the dist's)
     if let Some(u) = version.get(1..).and_then(|v| v.find('_')).map(|u| u + 1)
         && let Some(i) = last_dash_digit(&version, u + 1)
     {
@@ -313,7 +283,6 @@ pub fn distname_info(file: &str) -> (String, String) {
             dist.truncate(i);
         }
     }
-    // a bare-number version takes the dist's last -word: Foo-1.0-2 style splits
     if !version.is_empty() && version.bytes().all(|c| c.is_ascii_digit())
         && let Some(i) = dist.rfind('-')
         && i + 1 < dist.len()
@@ -328,7 +297,6 @@ pub fn distname_info(file: &str) -> (String, String) {
     (dist, version)
 }
 
-/// the last `-` followed by a digit, at or after `from`
 fn last_dash_digit(s: &str, from: usize) -> Option<usize> {
     let b = s.as_bytes();
     (from..b.len().saturating_sub(1)).rev().find(|&i| b[i] == b'-' && b[i + 1].is_ascii_digit())
@@ -337,7 +305,6 @@ fn last_dash_digit(s: &str, from: usize) -> Option<usize> {
 /// One UNIT of distname_info's regex, from `pos`; where perl's backtracking first finds
 /// it ending:
 ///   [-+.]* (?:[A-Za-z0-9]+|(?<=\D)_|_(?=\D))* (?:[A-Za-z](?=[^A-Za-z]|$)|\d(?=-)) (?<![._-][vV])
-/// `ends` is `token_ends(b)`.
 fn unit(b: &[u8], pos: usize, ends: &[Option<usize>]) -> Option<usize> {
     let mut a_end = pos;
     while a_end < b.len() && matches!(b[a_end], b'-' | b'+' | b'.') {
@@ -347,15 +314,13 @@ fn unit(b: &[u8], pos: usize, ends: &[Option<usize>]) -> Option<usize> {
     (pos..=a_end).rev().find_map(|a| ends[a])
 }
 
-/// For each position, where the token loop (greedy *) then the terminator first end when
-/// they start there. Worked out from the end of the name back, since a position's answer
-/// only depends on later ones: linear, and no deeper for a long name.
+/// For each position, where the token loop then the terminator first end. Worked out from the
+/// end back: linear, and no deeper for a long name.
 fn token_ends(b: &[u8]) -> Vec<Option<usize>> {
     let n = b.len();
     let alnum = |i: usize| i < n && b[i].is_ascii_alphanumeric();
     let mut ends: Vec<Option<usize>> = vec![None; n + 1];
-    // for a position in a run of alphanumerics: the first end among the positions after
-    // it up to the run's end, the furthest first (one more token, the longest first)
+    // the first end among the positions after this one in its run of alphanumerics, furthest first
     let mut later: Option<usize> = None;
     for pos in (0..n).rev() {
         let mut r = None;
@@ -370,7 +335,6 @@ fn token_ends(b: &[u8]) -> Vec<Option<usize>> {
                 r = ends[pos + 1];
             }
         }
-        // no more tokens: the terminator, then the lookbehind
         if r.is_none() {
             let c = b[pos];
             let term = (c.is_ascii_alphabetic() && (pos + 1 == n || !b[pos + 1].is_ascii_alphabetic())) || (c.is_ascii_digit() && b.get(pos + 1) == Some(&b'-'));
@@ -384,11 +348,9 @@ fn token_ends(b: &[u8]) -> Vec<Option<usize>> {
     ends
 }
 
-/// A dist's name without its version, from its release name ("JSON-PP-4.19" => "JSON-PP")
 pub(crate) fn name_of(distvname: &str) -> String {
     DistnameInfo::new(&format!("{distvname}.tar.gz")).dist
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -403,7 +365,6 @@ mod tests {
         assert_eq!(i.distvname, "Plack-1.0047");
         let (d, v) = distname_info("Perl6-Str-v0.0.4");
         assert_eq!((d.as_str(), v.as_str()), ("Perl6-Str", "v0.0.4"));
-        // CPAN::DistnameInfo's rules (tests/distname-diff checks all of 02packages)
         let dv = |p: &str| {
             let i = DistnameInfo::new(p);
             (i.dist, i.version)
@@ -424,8 +385,6 @@ mod tests {
         assert_eq!(expand_pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz"), "M/MI/MIYAGAWA/Plack-1.0.tar.gz");
     }
 
-    /// A path from an index or a snapshot that could name a file outside the
-    /// download cache, the work directory or the mirror is refused
     #[test]
     fn pause_paths_checked() {
         for ok in ["M/MI/MIYAGAWA/Plack-1.0.tar.gz", "MIYAGAWA/Plack-1.0.tar.gz", "L/LO/LOCAL/sub/Foo-1.tar.gz", "AB-C9/Foo-1.zip"] {
@@ -472,7 +431,6 @@ mod tests {
         for bad in ["/c/dists", "/c/dists/ns/../../evil", "/c/dists/../dists2/x", "/elsewhere/x", "/c/dists/ns/../.."] {
             assert!(contained(root, Path::new(bad)).is_err(), "{bad}");
         }
-        // a relative root: a leading .. isn't dropped
         assert!(contained(Path::new("cache"), Path::new("cache/../../x")).is_err());
         assert!(contained(Path::new("../cache"), Path::new("../cache/x")).is_ok());
         assert_eq!(lexical_normalize(Path::new("/a/../../b/./c")), Path::new("/b/c"));

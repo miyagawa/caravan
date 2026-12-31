@@ -1,31 +1,16 @@
-//! The engine's scheduler: a dist's install is a task, a chain of steps that each
-//! run to the next point where the task has to wait, and a fixed pool of worker threads
-//! runs the steps that are ready. A task that waits (for the dists it depends on, for a
-//! build slot, for another process's build lock) holds no thread: it's parked here with the
-//! step to go on with, so the thread count doesn't grow with the tree.
-//!
-//! Three kinds of step:
-//!   - a configure or build step runs its commands holding one of the `-j` build slots.
-//!     The slots go by level, then by rank (the estimated chain of work waiting on the
-//!     step), then to the step that asked first (`Engine::cpu_priority`);
-//!   - a task's first step looks the module up, downloads and unpacks it: at most
-//!     `IO_STEPS` of those run at once;
-//!   - anything else (what follows a wait, or a build slot's step) is bookkeeping that runs
-//!     at once on any free worker.
+//! The scheduler: a dist's install is a task, a chain of steps that a fixed pool of worker threads
+//! runs. A task that waits is parked here and holds no thread, so the thread count doesn't grow with
+//! the tree. Configure and build steps hold one of the `-j` build slots; a task's first step counts
+//! against `IO_STEPS`; anything else is bookkeeping that runs at once on any free worker.
 
 use super::*;
 use std::collections::VecDeque;
 
-/// A task's next step
 pub(super) type Cont = fn(&Engine, Box<Work>) -> Next;
 
-/// What a step ends with: how its task goes on
 pub(super) enum Next {
-    /// the task is done
     Done(Box<Work>, DepOutcome),
-    /// go on once these tasks are done
     Wait(Box<Work>, Vec<TaskId>, Cont),
-    /// go on holding a build slot
     Cpu(Box<Work>, StepKind, Cont),
     /// go on at once (after a step that held a build slot, without it)
     Go(Box<Work>, Cont),
@@ -33,10 +18,8 @@ pub(super) enum Next {
     Later(Box<Work>, Duration, Cont),
 }
 
-/// First steps (lookup, download, unpack) running at once
 const IO_STEPS: usize = 16;
 
-/// How often a task waiting for another process's build lock looks again
 pub(super) const LOCK_POLL: Duration = Duration::from_millis(20);
 
 struct CpuItem {
@@ -50,34 +33,27 @@ struct CpuItem {
 
 #[derive(Default)]
 struct Queues {
-    /// steps to run at once
     now: VecDeque<(Box<Work>, Cont)>,
-    /// tasks' first steps
     io: VecDeque<(Box<Work>, Cont)>,
-    /// steps waiting for a build slot
     cpu: Vec<CpuItem>,
     later: Vec<(Instant, Box<Work>, Cont)>,
     cpu_free: usize,
     io_running: usize,
     arrivals: u64,
-    /// tasks started and not done
     live: usize,
     stop: bool,
-    /// a worker panicked between steps, and its task couldn't be failed for it (it was done
-    /// already, or failing it panicked): what it said. The count of live tasks may never
-    /// reach zero, so `drain` ends here
+    /// a worker panicked between steps, and its task couldn't be failed for it: what it said. The
+    /// count of live tasks may never reach zero, so `drain` ends here
     broken: Option<String>,
     /// waiting task -> how many of the tasks it waits for are left, and its next step
     parked: HashMap<TaskId, (usize, Box<Work>, Cont)>,
     /// task -> the tasks waiting for it
     wakers: HashMap<TaskId, Vec<TaskId>>,
-    /// worker threads busy, and the most at once (CARAVAN_TRACE)
     busy: usize,
     peak: usize,
 }
 
 impl Queues {
-    /// The step a free build slot goes to
     fn next_cpu(&self) -> Option<usize> {
         (0..self.cpu.len()).max_by_key(|&i| (self.cpu[i].level, self.cpu[i].rank, std::cmp::Reverse(self.cpu[i].arrival)))
     }
@@ -112,7 +88,6 @@ impl Sched {
         crate::sync::lock(&self.q)
     }
 
-    /// A new task, starting with `cont`
     pub(super) fn spawn(&self, work: Box<Work>, cont: Cont) {
         let mut q = self.lock();
         q.live += 1;
@@ -121,8 +96,7 @@ impl Sched {
         self.cv.notify_all();
     }
 
-    /// Park `work` until the `pending` tasks are done. Called with the engine's state
-    /// locked, as `wake` is, so a task that finishes meanwhile isn't missed.
+    /// Called with the engine's state locked, as `wake` is, so a task that finishes meanwhile isn't missed
     fn park(&self, work: Box<Work>, pending: &[TaskId], cont: Cont) {
         let mut q = self.lock();
         for p in pending {
@@ -131,7 +105,6 @@ impl Sched {
         q.parked.insert(work.id, (pending.len(), work, cont));
     }
 
-    /// Task `id` is done: the tasks that waited only for it go on
     pub(super) fn wake(&self, id: TaskId) {
         let mut q = self.lock();
         for waiter in q.wakers.remove(&id).unwrap_or_default() {
@@ -147,9 +120,8 @@ impl Sched {
         self.cv.notify_all();
     }
 
-    /// Up to `max` build slots that are free right now, for a running step's `make -jN`
-    /// (none while a step waits above the lowest level: a waiting step goes before extra
-    /// -j for one that runs)
+    /// None while a step waits above the lowest level: a waiting step goes before extra -j for one
+    /// that runs
     pub(super) fn try_extra(&self, max: usize) -> Extra<'_> {
         let mut q = self.lock();
         let n = if q.cpu.iter().any(|c| c.level > 0) { 0 } else { q.cpu_free.min(max) };
@@ -157,7 +129,6 @@ impl Sched {
         Extra(self, n)
     }
 
-    /// Wait until every task is done, or a worker panicked between steps: then what it said
     fn drain(&self) -> Option<String> {
         let mut q = self.lock();
         while q.live > 0 && q.broken.is_none() {
@@ -167,7 +138,6 @@ impl Sched {
     }
 }
 
-/// Tells the workers to stop once they have nothing to run, when dropped
 struct StopWorkers<'a>(&'a Sched);
 
 impl Drop for StopWorkers<'_> {
@@ -187,9 +157,7 @@ impl Drop for IoSlot<'_> {
 }
 
 impl Engine {
-    /// Run `run` with the worker pool up: `jobs` build slots, and threads enough for them,
-    /// the first steps and the bookkeeping between. Returns when `run` has, and every task
-    /// it started (and theirs) is done.
+    /// Returns when `run` has, and every task it started (and theirs) is done
     pub(super) fn with_workers<'s, 'e, T>(&'s self, s: &'s std::thread::Scope<'s, 'e>, run: impl FnOnce() -> T) -> T {
         {
             let mut q = self.sched.lock();
@@ -205,8 +173,7 @@ impl Engine {
                 spawned.expect("can't start a worker thread");
             }
         }
-        // the workers stop when this returns, and when `run` panics: the scope waits for
-        // them either way
+        // the workers stop when `run` panics too: the scope waits for them either way
         let _stop = StopWorkers(&self.sched);
         let out = run();
         if let Some(said) = self.sched.drain() {
@@ -255,9 +222,8 @@ impl Engine {
                 q.busy += 1;
                 q.peak = q.peak.max(q.busy);
             }
-            // a step's own panic fails its task (run_step_of). One in the bookkeeping around
-            // it would lose the task, and the run would wait for it for good: the task is
-            // failed here, as for a step's
+            // a step's own panic fails its task (run_step_of). One in the bookkeeping around it would
+            // lose the task, and the run would wait for it for good: the task is failed here
             let (id, module) = match &run {
                 Run::Plain(w, _) | Run::Io(w, _) => (w.id, w.module.clone()),
                 Run::Cpu(item) => (item.work.id, item.work.module.clone()),
@@ -301,19 +267,17 @@ impl Engine {
         }
     }
 
-    /// Run a task's step and the ones that follow at once
     fn run_chain(&self, work: Box<Work>, cont: Cont) {
         if let Some(next) = self.run_step_of(work, cont) {
             self.dispatch(next);
         }
     }
 
-    /// One step, as its task: None when it panicked (the task then failed: a bug that
-    /// panics fails its module, not the run, and the tasks waiting for it go on)
+    /// None when it panicked: a bug that panics fails its module, not the run, and the tasks waiting
+    /// for it go on
     fn run_step_of(&self, mut work: Box<Work>, cont: Cont) -> Option<Next> {
         let (id, module) = (work.id, work.module.clone());
         let _scope = TaskScope::enter(Some(id), work.urgent);
-        // its output and events go into its dist's own log, once it has one
         let _log = crate::log::DistScope::enter(work.job.dist_log.as_ref());
         // the failed step's output a later step reports was kept on the thread that ran it
         let _ = runner::take_last_failure();
@@ -339,7 +303,6 @@ impl Engine {
         self.sched.cv.notify_all();
     }
 
-    /// Act on what a step ended with, running what can go on at once on this thread
     fn dispatch(&self, mut next: Next) {
         loop {
             next = match next {
@@ -349,7 +312,6 @@ impl Engine {
                         panic!("CARAVAN_TEST_PANIC_DONE {}", work.module);
                     }
                     let id = work.id;
-                    // a source checked after its build that didn't get one
                     self.named_unbuilt(&work);
                     // its build lock goes before its waiters do
                     drop(work);
@@ -405,8 +367,6 @@ impl Next {
     }
 }
 
-/// A task: one requirement being installed, with everything its steps carry from one to
-/// the next
 pub(super) struct Work {
     pub job: Job,
     pub id: TaskId,
@@ -416,30 +376,21 @@ pub(super) struct Work {
     pub depth: usize,
     pub version: Option<String>,
     pub dep: Option<Dep>,
-    /// some dist needs it before it can configure: its steps take build slots first
     pub urgent: bool,
-    /// the output of its last failed command, for the step that reports it
     last_failure: Option<String>,
-    /// the dependencies it's waiting for, and whether they all installed
     pub wait: Option<DepWait>,
     pub deps_ok: bool,
     /// the module it's installed as instead (a dist the cpanfile takes from elsewhere)
     pub redirect: Option<DepReq>,
-    /// the task that's building its dist
     pub waiting_on: Option<TaskId>,
-    /// the release picked for it
     pub dist: Option<Dist>,
     pub working: bool,
     pub lock_announced: bool,
-    /// the unpacked dist
     pub dir: Option<PathBuf>,
-    /// its build in the artifact repository, when there's one already
     pub prebuilt: Option<PathBuf>,
     pub build: Option<Box<Build>>,
-    /// a source that may make modules in its build (a `.pm.PL`, no lib/), with what it has
-    /// before: the build's output is checked for a module named for it (`Engine::named_check`),
-    /// else what it had when the task ends without one
-    /// (the release as it was then, which names the source to the other names)
+    /// a source that may make modules in its build, with what it has before: the build's output is
+    /// checked for a module named for it (`Engine::named_check`)
     pub provides_after: Option<Box<(Vec<String>, Dist)>>,
 }
 
@@ -470,27 +421,22 @@ impl Work {
     }
 }
 
-/// A dist's build, from its configure requirements to its artifact
 pub(super) struct Build {
     pub meta: Meta,
     pub static_install: bool,
     pub skip_configure: bool,
     pub config_deps: Vec<Dep>,
-    /// the dist's name for the configure step's messages
     pub target: String,
     pub state: ConfigureState,
     pub provides: Option<BTreeMap<String, crate::pmfile::Provided>>,
     pub meta_name: String,
     pub meta_version: String,
     pub distname: String,
-    /// the runtime requirements that install alongside the build (split-deps)
     pub later_deps: Vec<Dep>,
     pub later: Option<DepWait>,
-    /// how the build went; None when there was nothing to build it with
     pub built: Option<bool>,
 }
 
-/// One requirement a task (or the run, for a target) asked for, and how far it got
 pub(super) struct DepReq {
     pub module: String,
     pub version: Option<String>,
@@ -499,8 +445,8 @@ pub(super) struct DepReq {
 }
 
 pub(super) enum ReqState {
-    /// not asked yet. `waited`: it was, and waited for the task that had the module, while
-    /// this requirement narrowed what's wanted of it; so it's looked at again
+    /// `waited`: it waited for the task that had the module, while this requirement narrowed what's
+    /// wanted of it; so it's looked at again
     New { waited: bool },
     /// waiting for the task that installs it; `recheck`: then look again, as above
     Waiting { other: TaskId, recheck: bool },
@@ -520,9 +466,7 @@ impl DepReq {
     }
 }
 
-/// The dependencies a task is installing before it goes on
 pub(super) struct DepWait {
-    /// the ones to install
     pub reqs: Vec<DepReq>,
     pub fail: Vec<String>,
     /// one after another (`-j1`, as cpanm installs)
@@ -531,12 +475,11 @@ pub(super) struct DepWait {
     /// the task's build lock, let go while it waits and taken again after
     pub held: Option<(PathBuf, String)>,
     pub announced: bool,
-    /// let go of the build lock when these aren't done yet (they install alongside the
-    /// build: the first import wins)
+    /// let go of the build lock when these aren't done yet: they install alongside the build, and
+    /// the first import wins
     pub unlock: bool,
     /// where the messages go and the builds are collected, when not the task's own job
     pub job: Option<Job>,
-    /// the dist they're for, as the bailout names it
     pub target: String,
     pub then: Cont,
 }

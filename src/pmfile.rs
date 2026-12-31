@@ -1,7 +1,4 @@
-//! Packages and versions read from .pm files. `provides` for a dist whose META has none
-//! comes from Parse::PMFile (PAUSE's indexer), run in the dist's perl. A module's
-//! `$VERSION` is read as Module::Metadata reads it when it's a simple
-//! `$VERSION = '1.23'` line; anything else is left to perl (`StaticVersion::Dynamic`).
+//! Packages and versions read from .pm files, without running perl for a simple `$VERSION` line.
 
 use crate::meta::Meta;
 use std::collections::BTreeMap;
@@ -38,10 +35,8 @@ pub fn list_files(dir: &Path) -> Vec<String> {
     out
 }
 
-/// cpanm's extract_packages: `provides` for a dist whose META has none. caravan picks the files
-/// (Menlo's rules, META no_index directories and files) and Parse::PMFile reads them, in the
-/// dist's perl, as cpanm does: PAUSE's rules for which packages count, their versions, and
-/// no_index packages and namespaces. One perl per build, only for a META without provides.
+/// cpanm's extract_packages: caravan picks the files by Menlo's rules, and Parse::PMFile (PAUSE's
+/// indexer) reads them in the dist's perl.
 pub fn extract_packages(dir: &Path, meta: &Meta, perl: &Path) -> BTreeMap<String, Provided> {
     let files: Vec<String> = list_files(dir)
         .into_iter()
@@ -125,8 +120,7 @@ fn parse_pmfiles(dir: &Path, meta: &Meta, files: &[String], perl: &Path) -> anyh
         .unwrap_or_default())
 }
 
-/// Module::Metadata's $PKG_REGEXP / $CLASS_REGEXP: `^[\s{;]*package NAME VERSION? \s* [;{]`.
-/// Returns the name and the version, if any.
+/// Module::Metadata's $PKG_REGEXP / $CLASS_REGEXP: `^[\s{;]*package NAME VERSION? \s* [;{]`
 fn package_decl(line: &str) -> Option<(String, Option<String>)> {
     let t = line.trim_start_matches(|c: char| c.is_whitespace() || c == '{' || c == ';');
     let rest = t.strip_prefix("package").or_else(|| t.strip_prefix("class"))?;
@@ -171,9 +165,8 @@ fn pkg_name_len(s: &str) -> Option<usize> {
     }
 }
 
-/// Module::Metadata's $VERS_REGEXP: `$VERSION`, `$Foo::VERSION`, `*VERSION` or `($VERSION)`,
-/// then `=` but not `==`, `=~` or `=>`. Returns where the sigil is, the package named before
-/// VERSION ("" for none), and where the value starts.
+/// Module::Metadata's $VERS_REGEXP. Returns where the sigil is, the package named before VERSION
+/// ("" for none), and where the value starts.
 fn version_assignment(line: &str) -> Option<(usize, String, usize)> {
     let b = line.as_bytes();
     let mut from = 0;
@@ -211,8 +204,7 @@ fn version_assignment(line: &str) -> Option<(usize, String, usize)> {
     None
 }
 
-/// The value of `our $VERSION = '1.23';` (from where the value starts), and the RCS idiom
-/// `do { my @r = (q$Revision: 2.24 $ =~ /\d+/g); sprintf "%d."."%02d" x $#r, @r }`.
+/// Also reads the RCS idiom `do { my @r = (q$Revision: 2.24 $ =~ /\d+/g); sprintf "%d."."%02d" x $#r, @r }`.
 /// None for anything perl should evaluate.
 fn simple_version(line: &str, value_at: usize) -> Option<String> {
     if let Some(v) = rcs_version(line) {
@@ -236,9 +228,8 @@ fn simple_version(line: &str, value_at: usize) -> Option<String> {
     if quoted || lit.starts_with('v') || lit.matches('.').count() >= 2 {
         Some(lit.to_string())
     } else {
-        // an unquoted number: perl evaluates it (1.19_02 -> 1.1902, 1.10 -> 1.1); leave to
-        // perl what it reads differently: octal 010, more digits than version.pm keeps (it
-        // rounds to 9 decimals, caps at 2**31-1), and what prints as 3e-06
+        // perl evaluates an unquoted number (1.19_02 -> 1.1902, 1.10 -> 1.1). Leave to perl octal
+        // 010, more digits than version.pm keeps, and what prints as 3e-06
         let (int, frac) = lit.split_once('.').unwrap_or((lit, ""));
         let frac = frac.replace('_', "");
         if (int.len() > 1 && int.starts_with('0')) || int.len() > 9 || frac.len() > 9 || (int == "0" && frac.starts_with("0000")) {
@@ -248,8 +239,7 @@ fn simple_version(line: &str, value_at: usize) -> Option<String> {
     }
 }
 
-/// A version string version.pm reads as written: `1.23`, `1.23_01`, `v1.2.3`, `1.2.3_4`.
-/// Anything else (`1.2.3.`, `1..2`, `1_000`, `1.2_3_4`, `v`, numbers past 2**31) goes to perl.
+/// What version.pm reads as written. Anything else (`1..2`, `1_000`, `v`, numbers past 2**31) goes to perl.
 fn lax_version(s: &str) -> bool {
     let body = s.strip_prefix('v').unwrap_or(s);
     let (main, alpha) = match body.split_once('_') {
@@ -276,7 +266,6 @@ fn rcs_version(line: &str) -> Option<String> {
     Some(format!("{}.{}", first, more.iter().map(|n| format!("{n:02}")).collect::<String>()).trim_end_matches('.').to_string())
 }
 
-/// Stringify a decimal numeric literal the way perl does.
 fn perl_number(lit: &str) -> Option<String> {
     let s = lit.replace('_', "");
     let (int, frac) = match s.split_once('.') {
@@ -291,13 +280,10 @@ fn perl_number(lit: &str) -> Option<String> {
     Some(if frac.is_empty() { int.to_string() } else { format!("{int}.{frac}") })
 }
 
-/// A package's $VERSION as Module::Metadata would report it, if it can be read without
-/// running perl.
 #[derive(Debug, PartialEq)]
 pub enum StaticVersion {
     /// None: the package has no (static) version, i.e. undef
     Found(Option<String>),
-    /// an expression only perl can evaluate
     Dynamic,
 }
 
@@ -306,7 +292,6 @@ pub fn static_version(path: &Path, package: &str) -> StaticVersion {
     static_version_in(&bytes, package)
 }
 
-/// [`static_version`], of a .pm file's bytes
 pub(crate) fn static_version_in(bytes: &[u8], package: &str) -> StaticVersion {
     let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes));
     let mut current = "main".to_string();
@@ -336,7 +321,6 @@ pub(crate) fn static_version_in(bytes: &[u8], package: &str) -> StaticVersion {
             continue;
         }
         let Some((sigil, qual, value_at)) = version_assignment(line) else { continue };
-        // whose VERSION: `$Foo::Bar::VERSION` names it, a bare `$VERSION` is the current package's
         let owner = if qual.is_empty() { current.clone() } else { qual };
         if owner != package {
             continue;
@@ -432,7 +416,6 @@ mod static_version_tests {
         assert_eq!(check(rcs, "Foo"), Found(Some("2.04".into())));
         // a BOM and CRLF line endings (Module::Find 0.09, Carton #265)
         assert_eq!(check("\u{feff}package Foo;\r\nour $VERSION = '0.09';\r\n1;\r\n", "Foo"), Found(Some("0.09".into())));
-        // Module::Metadata's rules
         assert_eq!(check("{ package Foo;\nour $VERSION = '1.5';\n", "Foo"), Found(Some("1.5".into())));
         assert_eq!(check(";package Foo;\nour $VERSION = '1.5';\n", "Foo"), Found(Some("1.5".into())));
         assert_eq!(check("package Foo;\nwarn 1 if $VERSION >= 2;\nour $VERSION = '3';\n", "Foo"), Found(Some("3".into())));
@@ -482,7 +465,6 @@ mod static_version_tests {
         let meta = Meta::load(&dir.join("META.json")).unwrap();
         let got: Vec<String> = extract_packages(&dir, &meta, Path::new("perl")).into_keys().collect();
         std::fs::remove_dir_all(&dir).unwrap();
-        // as Parse::PMFile: package matches exactly, namespace only below it
         assert_eq!(got, ["Foo", "Foo::Hidden::Not", "Foo::Internal", "Foo::InternalY"]);
     }
 }

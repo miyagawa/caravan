@@ -1,6 +1,4 @@
-//! Windows: LockFileEx (through std), job objects and console control handlers, spawn and
-//! wait in place of exec, links that need no privilege, renames retried while a scanner
-//! holds the file.
+//! Windows: LockFileEx, job objects, console control handlers, and spawn and wait in place of exec.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
@@ -16,18 +14,14 @@ use windows_sys::Win32::Storage::FileSystem as wfs;
 use windows_sys::Win32::System::Diagnostics::ToolHelp as th;
 use windows_sys::Win32::System::{Console as con, JobObjects as job, Threading as thr};
 
-/// What separates the entries of PATH and PERL5LIB
 pub const PATH_SEP: &str = ";";
 
-/// The file that takes anything and holds nothing
 pub const NULL_DEVICE: &str = "NUL";
 
-/// Whether two names that differ only in case are one file here
 pub const FOLDS_CASE: bool = true;
 
-/// First thing in main, before any thread starts: the console takes the escape sequences
-/// the status line is drawn with, and HOME, which Windows doesn't set, is the user's
-/// profile directory for everything that asks for it.
+/// The console takes the status line's escape sequences, and HOME, which Windows doesn't set, is
+/// the user's profile directory.
 pub fn init() {
     for which in [con::STD_OUTPUT_HANDLE, con::STD_ERROR_HANDLE] {
         // SAFETY: a console mode is read into, and set from, a local
@@ -47,18 +41,13 @@ pub fn init() {
     }
 }
 
-/// The user's home directory: HOME (which `init` sets), or the profile directory itself
-/// where `init` hasn't run
 pub fn home() -> Option<String> {
     std::env::var("HOME").ok().filter(|h| !h.is_empty()).or_else(|| std::env::var("USERPROFILE").ok().filter(|p| !p.is_empty()))
 }
 
-/// Whether a program here reads and writes a file as text, changing its line ends, unless
-/// it's told not to (`patch --binary`)
 pub const TEXT_MODE_FILES: bool = true;
 
-/// Run `main` on a stack as deep as caravan expects: the main thread has 1 MB here, against
-/// Unix's 8, so it runs on a thread that has as much
+/// The main thread has 1 MB of stack here, against Unix's 8
 pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| match std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, main) {
         Ok(h) => h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
@@ -66,9 +55,7 @@ pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
     })
 }
 
-// ---- processes
-
-/// A job object: the processes in it end when it's closed (when caravan ends, however it does)
+/// The processes in it end when it's closed (when caravan ends, however it does)
 struct Job(HANDLE);
 
 // SAFETY: a job handle may be used from any thread
@@ -93,7 +80,6 @@ impl Job {
         }
     }
 
-    /// Put a process (and what it starts from now on) in the job
     fn assign(&self, process: HANDLE) -> std::io::Result<()> {
         // SAFETY: both handles are open
         if unsafe { job::AssignProcessToJobObject(self.0, process) } == 0 {
@@ -118,7 +104,7 @@ impl Drop for Job {
     }
 }
 
-/// A handle of caravan's own on a process it started, to end it when there's no job to end
+/// To end a process when there's no job to end
 struct Process(HANDLE);
 
 // SAFETY: a process handle may be used from any thread
@@ -146,8 +132,7 @@ impl Drop for Process {
     }
 }
 
-/// Let a process started suspended run: resume its one thread, found among the system's
-/// (std's `Child` doesn't give the thread's handle)
+/// std's `Child` doesn't give the thread's handle, so it's found among the system's
 fn resume(pid: u32) -> std::io::Result<()> {
     // SAFETY: the snapshot and the thread handle are checked, and closed once; the entry
     // is a local with its size set
@@ -180,9 +165,8 @@ fn resume(pid: u32) -> std::io::Result<()> {
     }
 }
 
-/// Start `cmd` in a new job: suspended, so nothing it starts can be outside the job, put in
-/// the job, then let run. Without a job (it can't be made, or joined: caravan is itself in
-/// one that doesn't allow another) the command still runs, and is ended alone.
+/// Started suspended, so nothing it starts can be outside the job. Without a job (caravan is itself
+/// in one that doesn't allow another) the command still runs, and is ended alone.
 fn spawn_in_job(cmd: &mut Command) -> std::io::Result<(Child, Option<Job>)> {
     cmd.creation_flags(thr::CREATE_SUSPENDED);
     let mut child = cmd.spawn()?;
@@ -222,8 +206,7 @@ fn set_ctrl_handler() {
     }
 }
 
-/// `name` as a file in `dir` that can be run: as it's spelled, or with one of PATHEXT's
-/// extensions (prove is prove.bat in Strawberry Perl)
+/// With PATHEXT's extensions too: prove is prove.bat in Strawberry Perl
 pub fn runnable_in(dir: &Path, name: &OsStr) -> Option<PathBuf> {
     let p = dir.join(name);
     if p.extension().is_some() && p.is_file() {
@@ -241,9 +224,7 @@ pub fn runnable_in(dir: &Path, name: &OsStr) -> Option<PathBuf> {
     None
 }
 
-/// `cmd` with its program found as cmd.exe would find it: std's `Command` only adds
-/// `.exe`, and most of what a perl installs is a `.bat`. Searched in the PATH `cmd` sets
-/// for the program, else caravan's.
+/// std's `Command` only adds `.exe`, and most of what a perl installs is a `.bat`
 fn resolved(cmd: &Command) -> Option<Command> {
     let prog = Path::new(cmd.get_program());
     if prog.components().count() != 1 {
@@ -265,10 +246,8 @@ fn resolved(cmd: &Command) -> Option<Command> {
     Some(c)
 }
 
-/// Run `cmd` in caravan's place: there's no exec here, so it's started and waited for, and
-/// caravan ends with its exit code. Ctrl-C goes to the command (the console sends it to both;
-/// caravan ignores its own), and the command ends with caravan if caravan is killed. Only returns
-/// when the command couldn't be started, with why.
+/// There's no exec here: caravan waits, and ends with the command's exit code. It ignores its own
+/// Ctrl-C, which the console sends to both.
 pub fn exec(cmd: &mut Command) -> std::io::Error {
     let mut found = resolved(cmd);
     // the job lives until caravan exits: the command ends with caravan if caravan is killed
@@ -288,8 +267,7 @@ pub fn exec(cmd: &mut Command) -> std::io::Error {
     }
 }
 
-/// The command that runs `script` as a shell would: cmd.exe, which takes the line as it's
-/// written (no argv quoting on the way)
+/// cmd.exe takes the line as it's written (no argv quoting on the way)
 pub fn shell(script: impl AsRef<OsStr>) -> Command {
     let mut c = Command::new(std::env::var_os("COMSPEC").filter(|c| !c.is_empty()).unwrap_or_else(|| "cmd.exe".into()));
     let mut line = OsString::from("\"");
@@ -299,7 +277,6 @@ pub fn shell(script: impl AsRef<OsStr>) -> Command {
     c
 }
 
-/// What ends a started command: its job, else the command alone
 struct Running {
     job: Option<Job>,
     process: Option<Process>,
@@ -323,14 +300,12 @@ fn groups() -> std::sync::MutexGuard<'static, Vec<(isize, Arc<Running>)>> {
     crate::sync::lock(&GROUPS)
 }
 
-/// A started command and what it starts: a job object
 pub struct Group {
     id: isize,
     running: Arc<Running>,
 }
 
-/// Start `cmd` as a group of its own. It stays in caravan's console, so Ctrl-C reaches it
-/// (`_own` is Unix's choice of a process group).
+/// It stays in caravan's console, so Ctrl-C reaches it (`_own` is Unix's choice of a process group)
 pub fn spawn_grouped(cmd: &mut Command, _own: bool) -> std::io::Result<(Child, Group)> {
     let (child, job) = spawn_in_job(cmd)?;
     let running = Arc::new(Running { job, process: Process::of(&child).ok() });
@@ -340,7 +315,6 @@ pub fn spawn_grouped(cmd: &mut Command, _own: bool) -> std::io::Result<(Child, G
 }
 
 impl Group {
-    /// What `stop_group` takes
     pub fn id(&self) -> isize {
         self.id
     }
@@ -361,7 +335,6 @@ impl Drop for Group {
     }
 }
 
-/// From the interrupt handler: stop the group of a `Group::id`, if it's still running
 pub fn stop_group(id: isize) {
     let groups = groups();
     if let Some((_, running)) = groups.iter().find(|(i, _)| *i == id) {
@@ -369,7 +342,7 @@ pub fn stop_group(id: isize) {
     }
 }
 
-/// Is a process with this pid running (or one we may not ask about)?
+/// True too for one we may not ask about
 pub fn pid_alive(pid: u32) -> bool {
     // SAFETY: the handle is checked, and closed once
     unsafe {
@@ -385,26 +358,21 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// The command that starts another at utility QoS: none on Windows
 pub fn utility_qos_prefix() -> Option<&'static [&'static str]> {
     None
 }
 
-/// Why `what` can't be done on this system, if it can't
 pub fn unsupported(what: &str) -> Option<String> {
     Some(format!("{what} isn't supported on Windows yet"))
 }
 
-/// The user's shell, for the commands that start one: $SHELL where a Unix-like shell set
-/// it (Git Bash, MSYS2), else cmd.exe
+/// $SHELL where a Unix-like shell set it (Git Bash, MSYS2), else cmd.exe
 pub fn user_shell() -> Option<String> {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(|| std::env::var("COMSPEC").ok()).or_else(|| Some("cmd.exe".into()))
 }
 
-/// Run an interactive program on the console (a shell) and wait for it. Ctrl-C goes to
-/// every process on the console: meanwhile caravan's handler takes it as handled, as for
-/// `exec`, so it's the shell's and doesn't end caravan. (A handler, not ignoring Ctrl-C,
-/// which the shell would inherit.)
+/// caravan's handler takes Ctrl-C as handled meanwhile, so it's the shell's. Not by ignoring
+/// Ctrl-C, which the shell would inherit.
 pub fn run_interactive(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
     let mut child = cmd.spawn()?;
     let was = EXEC_WAITING.swap(true, Ordering::SeqCst);
@@ -423,8 +391,7 @@ pub fn owned_by_root(_m: &Metadata) -> bool {
     false
 }
 
-/// Call `f` when the console sends Ctrl-C or Ctrl-Break, or is closed, on the thread
-/// Windows starts for that; caravan then ends
+/// Windows starts a thread to call `f` on
 pub fn on_interrupt(f: fn()) {
     ON_INTERRUPT.store(f as usize, Ordering::SeqCst);
     set_ctrl_handler();
@@ -439,7 +406,6 @@ pub fn sleep_1ms_raw() {
     std::thread::sleep(std::time::Duration::from_millis(1));
 }
 
-/// A path made ready for the handler
 pub struct RawPath(PathBuf);
 
 impl RawPath {
@@ -447,8 +413,6 @@ impl RawPath {
         Some(RawPath(p.to_path_buf()))
     }
 
-    /// Replace the file's content with `bytes` (`create`: make it if it's gone). False
-    /// when it couldn't be opened.
     pub fn overwrite(&self, bytes: &[u8], create: bool) -> bool {
         match std::fs::OpenOptions::new().write(true).truncate(true).create(create).open(&self.0) {
             Ok(mut f) => {
@@ -463,7 +427,6 @@ impl RawPath {
         std::fs::remove_file(&self.0).is_ok()
     }
 
-    /// Whether there was a directory tree and it's gone
     pub fn remove_tree(&self) -> bool {
         if std::fs::symlink_metadata(&self.0).is_err() {
             return false;
@@ -473,10 +436,6 @@ impl RawPath {
     }
 }
 
-// ---- locks
-
-/// An exclusive lock on `f` (LockFileEx): `wait` for it, or fail with WouldBlock when
-/// another process holds it
 pub fn flock(f: &File, wait: bool) -> std::io::Result<()> {
     if wait {
         return f.lock();
@@ -491,8 +450,7 @@ pub fn funlock(f: &File) {
     let _ = f.unlock();
 }
 
-/// The file to lock for the directory `dir`. A directory can't be locked here, and
-/// nothing is to be made in it, so it's a file named for the directory's path, under
+/// A directory can't be locked here, so it's a file named for the directory's path, under
 /// caravan's home, which every caravan of this user shares.
 pub fn open_dir_lock(dir: &Path) -> std::io::Result<File> {
     let real = std::fs::canonicalize(dir)?;
@@ -502,8 +460,7 @@ pub fn open_dir_lock(dir: &Path) -> std::io::Result<File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{key}.lock")))
 }
 
-/// Let the processes caravan starts inherit `f`. The lock itself stays this process's: it
-/// ends with caravan, even if one of them is still running.
+/// The lock itself stays this process's: it ends with caravan, even if a child is still running
 pub fn inherit(f: &File) {
     // SAFETY: a handle this File owns
     unsafe { SetHandleInformation(f.as_raw_handle(), 1, 1) };
@@ -511,8 +468,6 @@ pub fn inherit(f: &File) {
 
 /// A lock file stays: an open file can't be removed for the next process to make anew
 pub fn remove_locked(_path: &Path) {}
-
-// ---- files
 
 fn handle_id(f: &File) -> std::io::Result<(u64, u64)> {
     // SAFETY: the information is read into a zeroed local
@@ -532,8 +487,7 @@ fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
     handle_id(&f)
 }
 
-/// Whether the open file `f` is still the one at `path`: not when there's none there; an
-/// error when the filesystem can't say (a caller that tries again would never stop)
+/// An error when the filesystem can't say: a caller that tries again would never stop
 pub fn same_file(f: &File, path: &Path) -> std::io::Result<bool> {
     let ours = handle_id(f)?;
     match path_id(path) {
@@ -543,12 +497,10 @@ pub fn same_file(f: &File, path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// What tells the file at `path` from every other (following links): volume and file index
 pub fn file_id(path: &Path) -> Option<(u64, u64)> {
     path_id(path).ok()
 }
 
-/// Modification time: seconds since the epoch, and nanoseconds
 pub fn mtime(m: &Metadata) -> (i64, i64) {
     match m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
         Some(d) => (d.as_secs() as i64, i64::from(d.subsec_nanos())),
@@ -556,13 +508,11 @@ pub fn mtime(m: &Metadata) -> (i64, i64) {
     }
 }
 
-/// When the file last changed or was made (seconds since the epoch)
 pub fn changed(m: &Metadata) -> i64 {
     let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     secs(m.modified()).max(secs(m.created()))
 }
 
-/// The permission bits Unix would show: all there is here is read-only or not
 pub fn mode(m: &Metadata) -> u32 {
     match (m.is_dir(), m.permissions().readonly()) {
         (true, _) => 0o40755,
@@ -571,7 +521,7 @@ pub fn mode(m: &Metadata) -> u32 {
     }
 }
 
-/// Read-only, when `mode` has no owner write bit; the rest of it means nothing here
+/// Read-only when `mode` has no owner write bit; the rest of it means nothing here
 pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     let mut p = std::fs::metadata(path)?.permissions();
     #[allow(clippy::permissions_set_readonly_false)]
@@ -579,8 +529,7 @@ pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     std::fs::set_permissions(path, p)
 }
 
-/// Whether caravan can write to the file, or make files in the directory (by making one:
-/// the read-only attribute says nothing about a directory, and ACLs decide)
+/// Tried by making a file: the read-only attribute says nothing about a directory, and ACLs decide
 pub fn writable(p: &Path) -> bool {
     if p.is_dir() {
         let probe = p.join(format!(".caravan-probe.{}", std::process::id()));
@@ -593,8 +542,7 @@ pub fn writable(p: &Path) -> bool {
     std::fs::OpenOptions::new().append(true).open(p).is_ok()
 }
 
-/// A link's target as Windows follows it: with `\` between its parts (a link whose target
-/// has a `/`, as an archive's has, is made and then leads nowhere)
+/// A link whose target has a `/`, as an archive's has, is made and then leads nowhere
 fn backslashed(target: &Path) -> PathBuf {
     match target.to_str() {
         Some(s) => PathBuf::from(s.replace('/', "\\")),
@@ -602,8 +550,6 @@ fn backslashed(target: &Path) -> PathBuf {
     }
 }
 
-/// Remove a link `symlink` or `symlink_dir` made: one to a directory (a symbolic link or a
-/// junction) is removed as a directory is, any other as a file
 pub fn remove_link(link: impl AsRef<Path>) -> std::io::Result<()> {
     let link = link.as_ref();
     match std::fs::remove_file(link) {
@@ -612,18 +558,15 @@ pub fn remove_link(link: impl AsRef<Path>) -> std::io::Result<()> {
     }
 }
 
-/// A link at `link` to the directory `target` (which needn't be there yet). A symbolic
-/// link when Windows lets this user make one (Developer Mode, or an elevated shell); else
-/// a junction, which needs no privilege.
+/// A symbolic link when Windows lets this user make one (Developer Mode, or an elevated shell);
+/// else a junction, which needs no privilege.
 pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
     let (target, link) = (&backslashed(target.as_ref()), link.as_ref());
     std::os::windows::fs::symlink_dir(target, link).or_else(|_| junction::create(std::path::absolute(link.parent().unwrap_or(Path::new("")).join(target))?, link))
 }
 
-/// A link at `link` to `target`, a directory's (`symlink_dir`) when that's what is there
-/// now. To a file: a symbolic link when allowed, else what needs no privilege: a hard
-/// link or, where there can't be one (another volume, a filesystem without them), a copy.
-/// Nothing that's at `link` already is replaced.
+/// To a file, without the privilege: a hard link or, where there can't be one (another volume), a
+/// copy. Nothing that's at `link` already is replaced.
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
     let (target, link) = (&backslashed(target.as_ref()), link.as_ref());
     let full = link.parent().unwrap_or(Path::new("")).join(target);
@@ -645,27 +588,23 @@ pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Res
     }
 }
 
-/// Rename, trying again while something else has the file open (a virus scanner, the
-/// search indexer): 10 times, 10ms apart at first and twice as long each time, about 10s
-/// in all, as uv does
+/// Tries again while something else has the file open (a virus scanner, the search indexer), as uv does
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
     // a directory is never replaced here, whoever holds what: that one isn't worth the wait
     let (from, to) = (from.as_ref(), to.as_ref());
     super::retry(|| std::fs::rename(from, to), |e| super::held_open(e.kind(), e.raw_os_error()) && !to.is_dir(), std::thread::sleep)
 }
 
-/// There's no atomic exchange of two paths here: the caller moves one aside
+/// There's no atomic exchange here: the caller moves one aside
 pub fn swap(_a: &Path, _b: &Path) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-/// Copy a file (no copy-on-write clones here)
 pub fn clone_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, to).map(|_| ())
 }
 
-/// A whole file's bytes, read: a mapped file can't be renamed over here, and the files
-/// mapped are replaced that way
+/// Read, not mapped: a mapped file can't be renamed over here, and these files are replaced that way
 pub struct Mmap(Vec<u8>);
 
 impl Mmap {
@@ -678,7 +617,6 @@ impl Mmap {
     }
 }
 
-/// Whether `symlink` can fail for want of a privilege
 pub const LINKS_MAY_FAIL: bool = true;
 
 /// Nothing to set on a file being written: every mode asked for has the owner's write bit
@@ -686,9 +624,6 @@ pub fn set_file_mode(_f: &File, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
-// ---- the terminal
-
-/// stderr's width, if it's a console
 pub fn terminal_width() -> Option<usize> {
     // SAFETY: the information is read into a zeroed local
     unsafe {
@@ -701,8 +636,7 @@ pub fn terminal_width() -> Option<usize> {
     }
 }
 
-/// While this lives, what's written to stdout goes to stderr (std asks for the standard
-/// handle at each write)
+/// std asks for the standard handle at each write
 pub struct StdoutToStderr(HANDLE);
 
 impl StdoutToStderr {
@@ -723,9 +657,7 @@ impl Drop for StdoutToStderr {
     }
 }
 
-// ---- strings
-
-/// An argument's or a path's bytes: UTF-8, but for an unpaired surrogate
+/// UTF-8, but for an unpaired surrogate
 pub fn os_bytes(s: &OsStr) -> &[u8] {
     s.as_encoded_bytes()
 }

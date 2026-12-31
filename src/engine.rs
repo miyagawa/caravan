@@ -1,16 +1,6 @@
-//! The builder: what cpanm's (Menlo::CLI::Compat) install logic does for one distribution
-//! (resolve -> fetch -> configure deps -> configure -> deps -> build -> test), with the
-//! dependencies of a distribution built in parallel.
-//!
-//! Each distribution is a task on the scheduler's worker pool (`sched`). Dependencies of
-//! one distribution are started at the same time; a request for a module or distribution
-//! already in progress waits for it, unless that would wait on itself (a dependency
-//! cycle), in which case it is skipped as cpanm does ("Already tried"). CPU-heavy steps
-//! (configure, build, test) take build slots (`--jobs`).
-//!
-//! Nothing is installed here. A build sees its dependencies' blib directories, and is
-//! published to the artifact repository (`save_meta`). The caller installs from there: a
-//! project by its resolver's graph, `caravan lib install` by the run's (`Engine::graph`).
+//! The builder: what cpanm's (Menlo::CLI::Compat) install logic does for one distribution, with its
+//! dependencies built in parallel. Nothing is installed here: a build is published to the artifact
+//! repository, and the caller installs from there.
 
 use crate::cpanfile::CpanFile;
 use crate::dist::{Dist, Source};
@@ -65,26 +55,19 @@ pub(crate) use workdir::new_run_dir;
 type TaskId = usize;
 
 thread_local! {
-    /// The task this thread is installing, and whether it was asked for as a configure
-    /// dependency (or by one): its steps then take build slots before others.
     static CUR_TASK: std::cell::Cell<Option<TaskId>> = const { std::cell::Cell::new(None) };
     static URGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// why this thread's last download or clone failed (fetch_module, git_clone)
     static FETCH_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    /// why this thread's last fetched archive was refused (`refused`)
     static FETCH_REFUSED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Leads a fetch error that is a refusal, not a failed download: the archive arrived but
-/// doesn't pass cpanfile.snapshot.sha256
+/// Leads a fetch error that is a refusal, not a failed download
 pub const REFUSED: &str = "refused: ";
 
 fn fetch_failed(e: String) {
     FETCH_ERROR.with(|f| *f.borrow_mut() = Some(crate::log::redact_uri(&e)));
 }
 
-/// The archive arrived, but the lock turned it down: why (already said to the job), in
-/// place of a fetch error
 fn refused(why: &str) {
     FETCH_REFUSED.with(|f| *f.borrow_mut() = Some(crate::log::redact_uri(why)));
 }
@@ -97,8 +80,6 @@ fn take_fetch_error() -> Option<String> {
     FETCH_ERROR.with(|f| f.borrow_mut().take())
 }
 
-/// Sets this thread's task and urgency, and puts the old ones back when dropped (a dependency
-/// installed inline runs on its parent's thread).
 struct TaskScope(Option<TaskId>, bool);
 
 impl TaskScope {
@@ -114,21 +95,14 @@ impl Drop for TaskScope {
     }
 }
 
-/// One thing to install: a module (or a path, URL, git repository or PAUSE path, as on
-/// cpanm's command line), and what's known about it beforehand
 #[derive(Clone, Debug, Default)]
 pub struct Target {
-    /// the module, or the source as the command line spelled it (what the run's messages
-    /// name it by)
     pub spec: String,
-    /// the requirement on it, as CPAN::Meta::Requirements reads one
     pub version: Option<String>,
-    /// where it comes from, when it isn't a module: the resolver takes it as it is
     pub source: Option<crate::target::Source>,
 }
 
 impl Target {
-    /// `arg`, read as it was typed (`crate::target`): `spelled` names it in messages
     pub fn typed(spelled: &str, t: crate::target::Target) -> Target {
         match t {
             crate::target::Target::Module { name, version } => Target { spec: name, version, source: None },
@@ -138,12 +112,10 @@ impl Target {
     }
 }
 
-/// What resolving one requirement came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DepOutcome {
     /// already there (core, installed, up to date), or nothing to build (a dry run's plan)
     Satisfied,
-    /// built (or reused) and published to the artifact repository
     Artifact(PathBuf),
     Failed,
 }
@@ -154,7 +126,6 @@ impl DepOutcome {
     }
 }
 
-/// The result of a run: one outcome per requested target, in order.
 pub struct BuildReport {
     pub roots: Vec<(String, DepOutcome)>,
 }
@@ -165,46 +136,32 @@ impl BuildReport {
     }
 }
 
-/// Why modules and dists weren't built
 #[derive(Clone, Default)]
 pub struct Failures {
-    /// dists that weren't built because their dependencies failed: name => what failed
     pub bailed: BTreeMap<String, Vec<String>>,
-    /// dists whose requirement on perl the perl in use doesn't meet: name => that requirement
     pub perl_needed: BTreeMap<String, String>,
-    /// modules no source could be asked about (every one failed with a network error):
-    /// module => the errors
+    /// modules no source could be asked about: module => the network errors
     pub unreachable: BTreeMap<String, Vec<String>>,
-    /// modules whose archive couldn't be downloaded, or repository cloned: module => why
     pub fetch_failed: BTreeMap<String, String>,
-    /// releases that failed, unbuilt, for needing a newer perl than the cpanfile's
-    /// requires 'perl': distvname => (the module, its version there, the perl its META needs)
+    /// distvname => (the module, its version there, the perl its META needs)
     pub(crate) perl_too_new: BTreeMap<String, crate::resolve::TooNew>,
 }
 
-/// What a CPAN archive, and a build made from one, must pass before the run uses it
 #[derive(Default)]
 pub struct ArchiveChecks {
-    /// the hashes archives must match (cpanfile.snapshot.sha256): pathname => sha256
+    /// pathname => sha256, from cpanfile.snapshot.sha256
     pub locked: HashMap<String, String>,
-    /// an archive `locked` doesn't list is refused before anything in it runs
-    /// (`caravan install --frozen` from more than one index)
+    /// refuse an archive `locked` doesn't list before anything in it runs
     pub require_hashes: bool,
-    /// an archive from public CPAN that `locked` doesn't list is checked against its author's
-    /// CHECKSUMS before anything in it runs (`pause`): for an install that records its hash
+    /// check an archive `locked` doesn't list against its author's CHECKSUMS before anything in it runs
     pub sums: bool,
-    /// the project's archives come from public CPAN alone (`pause::check_build`)
     pub only_public: bool,
-    /// PAUSE's signature must say the CHECKSUMS are right, and those of builds in the
-    /// artifact repository are checked too, before they're used (`passes_lock`)
+    /// PAUSE's signature must say the CHECKSUMS are right, for builds in the artifact repository too
     pub signatures: bool,
-    /// check a build in the artifact repository against `locked` before using it
-    /// (`passes_lock`)
     pub cached_builds: bool,
 }
 
 impl ArchiveChecks {
-    /// The hash the archive at `pathname` must have, when the lock lists it
     fn locked(&self, pathname: &str) -> Option<&String> {
         self.locked.get(&crate::dist::expand_pause_path(pathname))
     }
@@ -213,18 +170,11 @@ impl ArchiveChecks {
 #[derive(Default)]
 struct State {
     next_id: TaskId,
-    /// module name -> task
     modules: HashMap<String, TaskId>,
-    /// distvname -> task
     dists: HashMap<String, TaskId>,
     done: HashMap<TaskId, DepOutcome>,
-    /// task -> tasks it is waiting for
     waits: HashMap<TaskId, HashSet<TaskId>>,
-    /// global merge (installs into the artifact repository): what's wanted of each module
-    /// across the tree, and what each resolved to
     work: crate::resolve::Worklist,
-    /// the task building each dist (unpacked so far), and how far it got: what a build
-    /// slot's rank adds up
     builds: HashMap<TaskId, BuildNode>,
     /// this run's step times so far, ms: (sum, count) for configure, pure-Perl build, C build
     step_ms: [(u64, u64); 3],
@@ -236,8 +186,7 @@ impl State {
         self.next_id
     }
 
-    /// Whether `target` is reached from `from` along the waits: waiting the other way
-    /// would close a cycle
+    /// Whether `target` is reached from `from` along the waits: waiting the other way would close a cycle
     fn reaches(&self, from: TaskId, target: TaskId) -> bool {
         let mut stack = vec![from];
         let mut seen = HashSet::new();
@@ -256,90 +205,61 @@ impl State {
     }
 }
 
-/// A git checkout's key: its repository URL, ref and commit
 type GitKey = (String, Option<String>, Option<String>);
 
-/// A git checkout's clone, made once a run, or why it failed
 type GitClone = Arc<OnceLock<Result<Dist, String>>>;
 
 pub struct Engine {
-    /// a project's: module -> this perl's core version, for the snapshot pins core is used in
-    /// place of (`App::core_substitutes`). A dependency on one that core's version satisfies
-    /// is met, though the core list the engine counts by (the floor's) has it older.
+    /// module -> this perl's core version, for the snapshot pins core is used in place of. It satisfies
+    /// a dependency, though the floor's core list has it older.
     core_substitutes: HashMap<String, String>,
-    /// can this perl build XS? (probed once per perl, in the background)
     cc_ok: std::sync::Arc<OnceLock<Option<PathBuf>>>,
-    /// whether build steps mute clang's -Wcompound-token-split-by-macro
     cc_quiet: OnceLock<bool>,
     pub opts: Options,
     pub perl: Perl,
     checker: ModuleChecker,
-    /// which release each requirement is served by: the sources, in order, the cooldown
-    /// and the perl ceiling; and the list core is counted by (docs/RESOLVER.md). Asked from
-    /// the tasks' threads.
     picker: Arc<Picker>,
     http: Http,
     pub log: Arc<Logger>,
     pub base: PathBuf,
-    /// where the run's logs go: `base`, or a directory of its own in CARAVAN_LOG_DIR
     log_dir: PathBuf,
-    /// the dists' own logs so far, by source (`dist_log_key`), and the file names taken, in
-    /// lower case (a case-insensitive file system has one file for `Foo.log` and `foo.log`)
     dist_logs: Mutex<(HashMap<String, crate::log::DistLogFile>, HashSet<String>)>,
     cache_dir: PathBuf,
-    /// where a module that's installed counts as there already (`have`): the lib the
-    /// caller installs into (`Options::final_lib`), then perl's own lib, or with a lib that
-    /// isn't self-contained, perl's whole @INC
     search_inc: Vec<String>,
     perl_lib_dirs: Vec<String>,
-    /// env for all build subprocesses (the staging lib's, as local::lib sets it)
     env: Vec<(String, String)>,
-    /// the staging lib's arch directory, which a build's own paths may name
     staging_arch: PathBuf,
-    /// the artifact repository builds go into and are reused from
     repo: PathBuf,
     make: String,
-    /// another name for `make` that tells MakeMaker it's GNU make, by where the makes are
     gnu_makes: Mutex<HashMap<[Option<PathBuf>; 3], Option<&'static str>>>,
-    /// the target perl's `%Config`, shared with the makes run in this process
     make_perl_config: OnceLock<std::sync::Arc<HashMap<String, String>>>,
     state: Mutex<State>,
-    /// the run's main thread waits here for its targets
     cv: Condvar,
     sched: sched::Sched,
-    /// tasks some dist needs before it can configure, and so everything they need: their
-    /// steps take build slots first
+    /// tasks some dist needs before it can configure, and so everything they need
     urgent: Mutex<HashSet<TaskId>>,
-    /// `caravan lib install --dry-run`: what the plan prints
     scan: Mutex<plan::Scan>,
     checks: ArchiveChecks,
     /// the builds `passes_lock` turned down, by directory, with their stamp then
     rejected: Mutex<HashMap<PathBuf, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
-    /// checkout directory -> its clone (`git_clone`), or why it failed
     git_clones: Mutex<HashMap<GitKey, GitClone>>,
     fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
     /// system, and the one a build is waiting on comes out last
     unpack_sem: Semaphore,
-    /// lookahead: modules to fetch ahead, while execute() runs
     ahead: lookahead::AheadQueue,
     ahead_seen: Mutex<HashSet<String>>,
     /// work_name (AUTHOR/Foo-1.0.tar.gz) -> its lookahead fetch
     ahead_cells: Mutex<HashMap<String, lookahead::AheadCell>>,
     built_dists: AtomicUsize,
-    /// long builds running now (`long_build`), which the other steps make way for
-    /// (`efficiency-cores`)
     long_builds: AtomicUsize,
     failures: Mutex<Failures>,
-    /// what the sources named for modules have, by build key, and the names waiting on one
     named: Mutex<NamedSources>,
     artifacts: Mutex<Vec<PathBuf>>,
     /// artifact -> the artifacts it needs at build/run time, itself first
     closures: Mutex<HashMap<PathBuf, Vec<PathBuf>>>,
-    /// artifact -> whether its blib/arch has files (an artifact doesn't change), for PERL5LIB
     arch_files: Mutex<HashMap<PathBuf, bool>>,
-    /// artifact -> what each of its dependencies resolved to
     edges: Mutex<HashMap<PathBuf, Vec<crate::resolve::Resolved>>>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
 }
@@ -347,22 +267,16 @@ pub struct Engine {
 pub struct Paths {
     pub home: PathBuf,
     pub cache_dir: PathBuf,
-    /// the perl the caller detected
     pub perl: Perl,
-    /// the run's staging lib: what the builds are configured for (INSTALL_BASE). Nothing
-    /// is installed into it; a build's paths that name it are rewritten
-    /// (`store::fix_staging_paths`)
+    /// what the builds are configured for (INSTALL_BASE); nothing is installed into it
     pub staging: PathBuf,
 }
 
 thread_local! {
-    /// this thread is running a long build's steps, which don't make way for themselves.
-    /// `run_build` runs its steps (make, test) on the thread that called it, and one thread
-    /// runs one build at a time, so a flag per thread is enough
+    /// `run_build` runs its steps on the thread that called it, so a flag per thread is enough
     static IN_LONG_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What a caught panic said
 pub(crate) fn panic_message(p: &(dyn std::any::Any + Send)) -> &str {
     p.downcast_ref::<&str>().copied().or_else(|| p.downcast_ref::<String>().map(|s| s.as_str())).unwrap_or("no message")
 }
@@ -371,17 +285,13 @@ fn path_sep() -> &'static str {
     crate::platform::PATH_SEP
 }
 
-/// The staging lib's base, absolute
 fn staging_base(staging: &Path) -> String {
     let base = crate::options::expand_tilde(&staging.to_string_lossy());
     std::path::absolute(&base).map(|p| p.to_string_lossy().into_owned()).unwrap_or(base)
 }
 
-/// The libraries a run puts on PERL5LIB, checked before anything is built: perl splits
-/// PERL5LIB on ':', so a library whose path has one would be two wrong directories to every
-/// build step, and the builds would fail on dependencies that are installed (cpanminus
-/// #498). -l / -L, the final lib, and the artifact repository builds read their
-/// dependencies from.
+/// perl splits PERL5LIB on ':', so a library whose path has one would be two wrong directories to
+/// every build step (cpanminus #498)
 fn lib_paths_fit(opts: &Options, paths: &Paths) -> Result<()> {
     let mut libs: Vec<(String, &str)> = vec![(staging_base(&paths.staging), "the library")];
     if let Some(f) = &opts.final_lib {
@@ -399,25 +309,20 @@ impl Engine {
         Engine::with_picker(opts, paths, None)
     }
 
-    /// An engine that asks `picker` for its releases: the one the project's walk asks for
-    /// its builds, made from the same options (`Picker::from_options`). None: its own.
     pub(crate) fn with_picker(mut opts: Options, paths: Paths, picker: Option<Arc<Picker>>) -> Result<Engine> {
         lib_paths_fit(&opts, &paths)?;
         let perl = paths.perl;
-        // caravan sets PERL_MM_OPT/PERL_MB_OPT itself, so a pure-Perl request in the user's
-        // (PUREPERL_ONLY=1 / --pureperl-only) becomes --pp, which reaches every build. A
-        // caller that names the artifact repository (a project's install) has chosen
-        // pure-Perl or not with it (`Ctx::pure_perl`): the two go together.
+        // caravan sets PERL_MM_OPT/PERL_MB_OPT itself, so a pure-Perl request in the user's becomes --pp.
+        // A caller that names the artifact repository has chosen pure-Perl or not with it.
         let repo = match &opts.artifact_repo {
             Some(r) => r.clone(),
             None => {
                 if crate::context::shell_pure_perl().is_some() {
                     opts.pure_perl = true;
                 }
-                // pure-Perl builds of XS dists differ from the default ones: an artifact repository of their own
+                // pure-Perl builds of XS dists differ from the default ones: a repository of their own
                 let pp = if opts.pure_perl { "-pp" } else { "" };
                 let r = paths.home.join("builds").join(format!("{}-{}{pp}", perl.cfg("version"), perl.archname));
-                // the Picker reads it from the options
                 opts.artifact_repo = Some(r.clone());
                 r
             }
@@ -429,23 +334,18 @@ impl Engine {
             opts.mirrors.push("https://www.cpan.org/".into());
         }
         let mirrors: Vec<String> = opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect();
-        // what the run may contact: the cooldown's MetaCPAN requests go by the process-wide mode, which this makes at least as strict
+        // the cooldown's MetaCPAN requests go by the process-wide mode, which this makes at least as strict
         let sources = match &opts.indexes {
             Some(set) => crate::sources::Sources::for_indexes(set),
             None => crate::sources::Sources::for_mirrors(if opts.mirror_only { crate::sources::Mode::MirrorOnly } else { crate::sources::Mode::Normal }, &mirrors.iter().map(String::as_str).collect::<Vec<_>>()),
         };
         crate::sources::restrict(&sources);
 
-        // the run's work directory, laid out like ~/.cpanm's, and its logs: build.log, the
-        // run's header and timeline, and a log for each dist it builds. No link to the
-        // latest run: runs at once would race for it, and a later run would take it from
-        // the failure it pointed at. Each failure names its log instead.
+        // No link to the latest run: runs at once would race for it. Each failure names its log instead.
         let home = paths.home.clone();
         let now = crate::clock::now_secs();
         prune_work_dirs(&home.join("work"), 7);
         let base = new_work_dir(&home.join("work"), now)?;
-        // CARAVAN_LOG_DIR (CI keeping the logs as artifacts): a directory of the run's own
-        // there, named as the work directory is; what's kept there is the caller's to clear
         let log_dir = match crate::dirs::log_dir() {
             Some(d) => new_work_dir(&d, now).with_context(|| format!("CARAVAN_LOG_DIR: can't make a directory in {}", d.display()))?,
             None => base.clone(),
@@ -521,17 +421,14 @@ impl Engine {
         ));
         e.setup_staging(&staging_base(&paths.staging));
         e.log.log(&e.run_header());
-        // CARAVAN_TEST_CC_PROBE_DIR (caravan's own tests): where the probe's answer is kept, so tests
-        // with a cache of their own share one answer instead of compiling for it each time
+        // caravan's own tests share one probe answer, though each has a cache of its own
         let cc_cache_dir = std::env::var_os("CARAVAN_TEST_CC_PROBE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| e.cache_dir.clone());
         e.start_cc_probe(&cc_cache_dir);
         Ok(e)
     }
 
-    /// What build.log records of the run after its first lines (cpanminus #495): the command
-    /// line, the perl, the mirrors, whether tests run, where modules go, and the environment
-    /// variables that change any of it. No credentials: URLs lose their userinfo, and secrets'
-    /// values are left out (`log::env_for_log`).
+    /// No credentials: URLs lose their userinfo, and secrets' values are left out (`log::env_for_log`).
+    /// For cpanminus #495.
     fn run_header(&self) -> String {
         let o = &self.opts;
         let quote = |a: String| if a.is_empty() || a.contains(|c: char| c.is_whitespace() || "'\"$\\".contains(c)) { format!("'{}'", a.replace('\'', "'\\''")) } else { a };
@@ -563,8 +460,6 @@ impl Engine {
         h
     }
 
-    /// The staging lib `base`: the builds' environment (INSTALL_BASE, PERL5LIB, PATH), and
-    /// where a module that's installed counts as there already (`search_inc`)
     fn setup_staging(&mut self, base: &str) {
         let mut perl_lib = vec![self.perl.cfg("archlibexp").to_string(), self.perl.cfg("privlibexp").to_string()];
         if self.opts.self_contained {
@@ -574,13 +469,10 @@ impl Engine {
         self.perl_lib_dirs = perl_lib.into_iter().filter(|s| !s.is_empty()).collect();
 
         let mut lib = format!("{base}/lib/perl5");
-        // builds install nothing into the staging lib (a build sees its dependencies'
-        // blibs), so there's nothing of theirs to find in it: what the run built is its
-        // tasks' to answer, and its graph's (`Engine::graph`)
+        // builds install nothing into the staging lib, so there's nothing of theirs to find in it
         let mut inc = vec![];
-        // what's already in the final lib satisfies dependencies too: it's where the run
-        // installs, and other installs (an earlier run, cpanm, cpm) put modules there that
-        // no build in the artifact repository stands for, so it's read from disk
+        // other installs (cpanm, cpm) put modules in the final lib that no build in the artifact
+        // repository stands for, so it's read from disk
         if let Some(f) = &self.opts.final_lib {
             let flib = format!("{f}/lib/perl5");
             inc.push(format!("{}/{}", flib, self.perl.archname));
@@ -609,8 +501,7 @@ impl Engine {
         self.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok())
     }
 
-    /// Build `targets`. An engine can be asked again: what it resolved, built or failed
-    /// before stands, and only what's new is worked on.
+    /// An engine can be asked again: what it resolved, built or failed before stands
     pub fn build_targets(&self, targets: Vec<Target>) -> BuildReport {
         crate::trace::mark(|| "engine run".into());
         // the scope ends when every task is done, the ones nothing waits for too
@@ -620,16 +511,14 @@ impl Engine {
     }
 
     fn execute_roots(&self, targets: Vec<Target>) -> BuildReport {
-        // the sources, for the resolver: it takes their kind as it was read
         for t in &targets {
             if let Some(s) = &t.source {
                 self.picker.typed.lock().unwrap().insert(t.spec.clone(), s.clone());
             }
         }
         let targets: Vec<(String, Option<String>)> = targets.into_iter().map(|t| (t.spec, t.version)).collect();
-        // the targets' trees build in parallel, like dependencies do; results in argument
-        // order. Every target's requirement is known before any lookup (Try::Tiny '< 0.30'
-        // in the cpanfile bounds Plack's Try::Tiny too)
+        // every target's requirement is known before any lookup (Try::Tiny '< 0.30' in the cpanfile
+        // bounds Plack's Try::Tiny too)
         {
             let mut st = self.state.lock().unwrap();
             for (m, v) in &targets {
@@ -648,9 +537,6 @@ impl Engine {
         BuildReport { roots }
     }
 
-    /// What the run resolved, as the project's resolver records its walk: the builds, what
-    /// each of their dependencies resolved to with the phases that ask for it, and the
-    /// targets as the roots.
     pub fn graph(&self, report: &BuildReport) -> crate::resolve::GraphRec {
         let roots = report.roots.iter().filter_map(|(m, o)| match o {
             DepOutcome::Artifact(p) => Some(crate::resolve::Resolved { module: m.clone(), req: String::new(), phases: 0, to: Some(p.clone()) }),
@@ -659,8 +545,6 @@ impl Engine {
         crate::resolve::GraphRec::from_builds(&self.artifacts(), &self.edges.lock().unwrap(), roots)
     }
 
-    /// Count a module in perl's own lib as core only at `core`'s version: a project's core
-    /// floor (`requires 'perl'`), the list its resolver goes by (`App::core`)
     pub fn set_core_floor(&mut self, core: crate::perl::CoreList) {
         self.picker.set_core(core);
     }
@@ -669,11 +553,8 @@ impl Engine {
         self.core_substitutes = modules;
     }
 
-    /// What the project's resolver knows before a `build`: every requirement its walk
-    /// merged (the cpanfile's, those of the builds it picked, and the constraints that narrow
-    /// a module without asking for it), so each lookup sees them from the start; and the
-    /// build it picked for each module, which is used as it is while it fits what's wanted
-    /// (global merge only)
+    /// Every requirement the project's walk merged, so each lookup sees them from the start, and the
+    /// build it picked for each module, which is used while it fits what's wanted
     pub fn seed(&self, wanted: &Requirements, picks: HashMap<String, (PathBuf, String)>) {
         let mut st = self.state.lock().unwrap();
         for (m, r) in &wanted.map {
@@ -682,34 +563,27 @@ impl Engine {
         self.picker.seed(picks);
     }
 
-    /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
-    /// `name` is what the log calls it.
     pub fn set_local_index(&mut self, name: &str, index: PackagesIndex) {
         self.opts.mirror_index = Some(name.to_string());
         self.picker.set_local_index(name, index);
     }
 
-    /// What archives and cached builds must pass (none of it, until this)
     pub fn set_checks(&mut self, checks: ArchiveChecks) {
         self.checks = checks;
     }
 
-    /// What the runs so far couldn't get or build
     pub fn failures(&self) -> Failures {
         Failures { perl_too_new: self.picker.perl_too_new(), ..self.failures.lock().unwrap().clone() }
     }
 
-    /// Distributions built (not reused) in this run
     pub fn built_count(&self) -> usize {
         self.built_dists.load(Ordering::SeqCst)
     }
 
-    /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.
     pub fn set_cpanfile_options(&self, cf: CpanFile) {
         let _ = self.picker.cpanfile.set(cf);
     }
 
-    /// Artifacts built or used in this run.
     pub fn artifacts(&self) -> Vec<PathBuf> {
         self.artifacts.lock().unwrap().clone()
     }
@@ -719,9 +593,8 @@ impl Engine {
     }
 }
 
-/// A local cpanfile url as a path (CpanFile::load made it absolute): its real path, so two
-/// urls naming one file (through a symlinked directory) are one source, and pin the same
-/// artifact. Another url as it is.
+/// A local url becomes its real path, so two urls naming one file (through a symlinked directory)
+/// are one source, and pin the same artifact
 pub(crate) fn source_url(url: &str) -> String {
     match crate::http::file_url_path(url).and_then(Result::ok) {
         Some(p) => std::fs::canonicalize(&p).unwrap_or(p).display().to_string(),
@@ -729,11 +602,8 @@ pub(crate) fn source_url(url: &str) -> String {
     }
 }
 
-/// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:
-/// the author's directory and the file name, so two authors' Foo-1.0.tar.gz don't meet:
-/// AUTHOR/Foo-1.0.tar.gz, a directory a file name without an author can't be.
-/// An archive that's no PAUSE release goes by where it's from (`source_owner`), so two
-/// URLs' v1.0.tar.gz don't meet either.
+/// The author's directory, or where the archive is from (`source_owner`), keeps two archives of one
+/// name apart. This also keys the lookahead fetch.
 pub(super) fn work_name(dist: &Dist, name: &str) -> String {
     if !dist.cpanid.is_empty() {
         return format!("{}/{name}", dist.cpanid);

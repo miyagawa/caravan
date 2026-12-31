@@ -1,9 +1,7 @@
-//! Installing artifacts into a lib (a rollout): where each blib directory goes (`Layout`),
-//! the copy through the target perl's ExtUtils::Install, and the files two dists both install.
+//! Installing artifacts into a lib (a rollout) through the target perl's ExtUtils::Install.
 
 use super::*;
 
-/// Where each blib directory installs.
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub lib: PathBuf,
@@ -15,7 +13,6 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// An install base (local::lib / -L): lib/perl5, lib/perl5/$archname, bin, man.
     pub fn base(base: &Path, archname: &str) -> Layout {
         let lib = base.join("lib/perl5");
         Layout {
@@ -28,8 +25,6 @@ impl Layout {
         }
     }
 
-    /// The perl's site directories (installsitelib and friends), as a global install uses.
-    /// CARAVAN_TEST_SITE_DIR (for caravan's own tests) stands an install base in for them.
     pub fn site(perl: &crate::perl::Perl) -> Option<Layout> {
         if let Some(d) = test_site_dir() {
             return Some(Layout::base(&d, &perl.archname));
@@ -46,7 +41,6 @@ impl Layout {
         })
     }
 
-    /// Can we install here? (the lib, arch, bin and script dirs, or their nearest existing parents, are writable)
     pub fn writable(&self) -> bool {
         [&self.lib, &self.arch, &self.bin, &self.script].iter().all(|d| {
             let mut p: &Path = d;
@@ -63,21 +57,17 @@ impl Layout {
     }
 }
 
-/// One artifact for rollout_all.
 pub struct Rollout {
     pub dir: PathBuf,
-    /// write a .packlist of the installed files here
     pub packlist: Option<PathBuf>,
-    /// install blib/meta's install.json and MYMETA.json here (`<arch>/.meta/<dist>`), as cpm's
-    /// _install_blib_meta does
+    /// install.json and MYMETA.json go here (`<arch>/.meta/<dist>`), as cpm's _install_blib_meta does
     pub meta: Option<PathBuf>,
     /// install only `meta`: the dist's own `make install` put its files in place
     pub meta_only: bool,
 }
 
-/// Runs ExtUtils::Install::install from each artifact's directory, as Carmel's rollout does:
-/// one JSON request on stdin, one JSON line per artifact on stdout (its output, which
-/// ExtUtils::Install prints, goes to /dev/null).
+/// As Carmel's rollout does. One JSON request on stdin, one JSON line per artifact on stdout; what
+/// ExtUtils::Install prints goes to /dev/null.
 pub(super) const ROLLOUT_PL: &str = r#"
 use strict;
 use ExtUtils::Install ();
@@ -139,17 +129,10 @@ for my $job (@{ $req->{jobs} }) {
 }
 "#;
 
-/// The files warned about in this run: each once, as the main CLI checks @INC and then local/
 pub(super) static WARNED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
 
-/// Install artifacts' blib directories into `layout` with the perl's own ExtUtils::Install:
-/// the dist's INSTALL.SKIP, blib/lib going to the arch dir when blib/arch has files,
-/// modes and mtimes are all ExtUtils::Install's. Then links into the artifact repository in XS modules are
-/// rewritten (relink_macho / relink_elf). Returns each artifact's installed files, in order.
-///
-/// A few perls share the work; artifacts that ship the same file go to the same one, in
-/// reverse order, so the first of them in `jobs` wins, as the first on @INC does (Carton
-/// #293). Each such file is warned about (`warn_clashes`).
+/// Artifacts that ship the same file go to the same perl, in reverse order, so the first of them
+/// in `jobs` wins, as the first on @INC does (Carton #293).
 pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout, settings: &crate::settings::Settings) -> Vec<Result<Vec<PathBuf>>> {
     let manifests: Vec<Manifest> = jobs.iter().map(|j| Manifest::read(&j.dir).unwrap_or_else(|| Manifest::scan(&j.dir))).collect();
     let n = if settings.disabled("par-rollout") { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
@@ -241,9 +224,7 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout, settings: &cr
     results
 }
 
-/// The files of an artifact's blib (by its manifest, as blib/...) that aren't where ExtUtils::Install
-/// puts them in `layout`: blib/lib's in the lib or, when blib/arch has files, the arch dir;
-/// man pages aren't checked (a layout may have none), nor a dist with an INSTALL.SKIP
+/// Man pages aren't checked (a layout may have none), nor a dist with an INSTALL.SKIP
 pub(super) fn missing_files(dir: &Path, manifest: &Manifest, layout: &Layout) -> Vec<PathBuf> {
     if dir.join("INSTALL.SKIP").exists() {
         return vec![];
@@ -259,8 +240,7 @@ pub(super) fn missing_files(dir: &Path, manifest: &Manifest, layout: &Layout) ->
     missing
 }
 
-/// Where each blib directory of an artifact goes in `layout`, as ExtUtils::Install decides:
-/// when blib/arch has anything, blib/lib goes to the arch dir too.
+/// As ExtUtils::Install decides: when blib/arch has anything, blib/lib goes to the arch dir too
 pub(super) fn blib_targets<'a>(manifest: &Manifest, layout: &'a Layout) -> impl Fn(&str) -> Option<PathBuf> + 'a {
     let lib_to_arch = manifest.files("arch").iter().any(|rel| Path::new(rel).file_name().is_some_and(|n| n != ".exists"));
     move |d: &str| match d {
@@ -274,9 +254,6 @@ pub(super) fn blib_targets<'a>(manifest: &Manifest, layout: &'a Layout) -> impl 
     }
 }
 
-/// Split artifacts into at most `n` lists for parallel rollout. Artifacts that share a file
-/// (same path under lib/arch, bin/script or a man dir) stay in one list, in reverse order,
-/// so the first one's copy is the one left in place; the lists are balanced by file count.
 pub(super) fn rollout_chunks(manifests: &[Manifest], n: usize) -> Vec<Vec<usize>> {
     let mut parent: Vec<usize> = (0..manifests.len()).collect();
     fn find(p: &mut [usize], mut i: usize) -> usize {
@@ -331,9 +308,6 @@ pub(super) fn rollout_chunks(manifests: &[Manifest], n: usize) -> Vec<Vec<usize>
         .collect()
 }
 
-/// Where an artifact's files install, as (place, path under it): blib/lib goes to the arch
-/// dir when blib/arch has files, script and bin both to bin/. Man pages aren't counted:
-/// they follow the modules.
 pub(super) fn install_keys(m: &Manifest) -> impl Iterator<Item = (&'static str, &str)> {
     let lib_to_arch = m.files("arch").iter().any(|rel| Path::new(rel).file_name().is_some_and(|n| n != ".exists"));
     m.dirs.iter().flat_map(move |(d, files)| {
@@ -348,14 +322,11 @@ pub(super) fn install_keys(m: &Manifest) -> impl Iterator<Item = (&'static str, 
     })
 }
 
-/// How a clash names the file: as under lib/perl5 (or the arch dir), or bin/...
 pub(super) fn clash_file(to: &str, rel: &str) -> String {
     if to == "bin" { format!("bin/{rel}") } else { rel.to_string() }
 }
 
-/// The files that more than one of `manifests` installs to the same place: each file with
-/// the artifacts that write it, in their order. Not an artifact with an INSTALL.SKIP
-/// (`skip`), whose blib isn't what it installs.
+/// `skip` is for an artifact with an INSTALL.SKIP, whose blib isn't what it installs
 pub fn file_clashes(manifests: &[Manifest], skip: impl Fn(usize) -> bool) -> Vec<(String, Vec<usize>)> {
     let mut first: HashMap<(&str, &str), usize> = HashMap::new();
     let mut clashes: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
@@ -381,8 +352,6 @@ pub fn file_clashes(manifests: &[Manifest], skip: impl Fn(usize) -> bool) -> Vec
     clashes.into_iter().map(|((to, rel), w)| (clash_file(to, rel), w)).collect()
 }
 
-/// The warning for a file `names` (dist names) all install, `used`'s copy being the one in
-/// place; None when it was said already
 pub(super) fn clash_line(file: &str, names: &[String], used: &str) -> Option<String> {
     if !WARNED.lock().unwrap().get_or_insert_with(Default::default).insert(file.to_string()) {
         return None;
@@ -401,9 +370,8 @@ pub(super) fn print_clashes(text: &str) {
     }
 }
 
-/// Say which files more than one of the artifacts in `dirs` installs (Carton #293: an Alt::
-/// dist and the dist it replaces), once per file, with whose copy is used: the first one's
-/// (a rollout, as on @INC), or the last one's (`last`: one `make install` after another).
+/// The first one's copy is used (a rollout, as on @INC), or with `last` the last one's (one
+/// `make install` after another)
 pub fn warn_clashes(dirs: &[&Path], manifests: &[Manifest], last: bool) {
     let mut text = String::new();
     for (file, w) in file_clashes(manifests, |i| dirs[i].join("INSTALL.SKIP").exists()) {
@@ -414,12 +382,10 @@ pub fn warn_clashes(dirs: &[&Path], manifests: &[Manifest], last: bool) {
     print_clashes(&text);
 }
 
-/// The packlist path ExtUtils::MakeMaker uses for an artifact's main package.
 pub fn packlist_path(a: &Artifact, layout: &Layout) -> PathBuf {
     layout.arch.join("auto").join(a.package().replace("::", "/")).join(".packlist")
 }
 
-/// Where an artifact's install record goes in `layout`: cpanm's `<arch>/.meta/<dist>`
 pub fn meta_dir(a: &Artifact, layout: &Layout) -> PathBuf {
     layout.arch.join(".meta").join(a.path.file_name().unwrap_or_default())
 }
@@ -438,7 +404,6 @@ mod clash_tests {
             m(&[("lib", &["Crypt/RSA.pm", "Alt/Crypt/RSA/BigInt.pm"]), ("libdoc", &["Crypt::RSA.3pm"])]),
             m(&[("lib", &["Crypt/RSA.pm", "Crypt/RSA/Key.pm"]), ("libdoc", &["Crypt::RSA.3pm"]), ("script", &["rsa"])]),
             m(&[("bin", &["rsa"])]),
-            // blib/lib goes to the arch dir with blib/arch: not the same file
             m(&[("lib", &["Crypt/RSA.pm"]), ("arch", &["auto/Crypt/RSA/RSA.bundle"])]),
         ];
         assert_eq!(file_clashes(&ms, |_| false), vec![("bin/rsa".to_string(), vec![1, 2]), ("Crypt/RSA.pm".to_string(), vec![0, 1])]);

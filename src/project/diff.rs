@@ -3,9 +3,6 @@
 use super::*;
 
 impl App {
-    /// `caravan diff [REF | OLD NEW] [--no-changes]`: what changed in cpanfile.snapshot since
-    /// git's HEAD (or REF, or between two snapshot files), and for each upgraded or
-    /// downgraded dist, what its changelog adds.
     pub(super) fn cmd_diff(&self, args: DiffArgs) -> Result<()> {
         let DiffArgs { no_changes, code, what } = args;
         let (old, new, against) = match what {
@@ -23,7 +20,7 @@ impl App {
         for c in &changes {
             println!("{}", c.summary());
         }
-        // the cache only, and nothing said when there's none (CARAVAN_NO_AUDIT=1: no section)
+        // the cache only, and nothing said when there's none
         if let Some(data) = crate::audit::passive_enabled().then(|| self.advisory_data(crate::audit::Fetch::CachedOnly).ok()).flatten() {
             let lines = advisory_changes(&data, &changes);
             if !lines.is_empty() {
@@ -50,8 +47,7 @@ impl App {
                 let file = self.dist_archive(&side.pathname, &side.provides, &tmp)?;
                 Ok(crate::unpack::read_top_file(&file, is_changelog)?.map(|(name, b)| (name, String::from_utf8_lossy(&b).into_owned())))
             };
-            // a downgrade: the entries in (new, old], which the change drops, from the old
-            // (newer) release's changelog, as an upgrade shows (old, new] from the new one's
+            // a downgrade: the entries the change drops, from the old (newer) release's changelog
             let down = Version::parse(&n.version).zip(Version::parse(&o.version)).is_some_and(|(n, o)| n < o);
             let (from, to) = if down { (n, o) } else { (o, n) };
             match (read(from), read(to)) {
@@ -83,8 +79,6 @@ impl App {
         Ok(())
     }
 
-    /// caravan diff --code: each upgraded dist's old and new archives unpacked side by side and
-    /// compared with `git diff --no-index`, as Dist-1.0/lib/... vs Dist-1.1/lib/...
     pub(super) fn code_diff(&self, changes: &[SnapshotChange], new: &Snapshot, only: &[String]) -> Result<()> {
         let wanted = |c: &SnapshotChange| {
             only.is_empty()
@@ -143,14 +137,10 @@ impl App {
         parse_snapshot_bytes(&out.stdout)
     }
 
-    /// A snapshot dist's archive: from the download cache, else downloaded into `tmp`.
     pub(super) fn dist_archive(&self, pathname: &str, provides: &[String], tmp: &Path) -> Result<PathBuf> {
-        // the dist's own mirrors' copies only
         if let Some(p) = self.archive_mirrors_for(pathname, Some(provides)).iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).find(|p| p.is_file()) {
             return Ok(p);
         }
-        // from the mirrors a build fetches it from: the indexes in order, the default last,
-        // or a front end's mirrors
         let dest = tmp.join(pathname);
         std::fs::create_dir_all(dest.parent().unwrap())?;
         let mut tried = vec![];
@@ -171,7 +161,6 @@ impl App {
 
 }
 
-/// A dist that differs between two snapshots: A(dded), D(eleted) or M(odified)
 pub(super) struct SnapshotChange {
     pub(super) kind: char,
     pub(super) dist: String,
@@ -182,15 +171,12 @@ pub(super) struct SnapshotChange {
 pub(super) struct ChangeSide {
     pub(super) version: String,
     pub(super) pathname: String,
-    /// the commit a dist from git was built from
     pub(super) commit: Option<String>,
-    /// the packages that snapshot says it provides: a pin on one says where its archive is
+    /// a pin on one of them says where its archive is
     pub(super) provides: Vec<String>,
 }
 
 impl SnapshotChange {
-    /// How a changed dist differs: "0.32 -> 0.33"; for a dist from git that moved to
-    /// another commit, "0.32: 3f2a9c1 -> 8b0e7d2" or "0.32 -> 0.33, 3f2a9c1 -> 8b0e7d2"
     pub(super) fn span(&self) -> String {
         let (Some(o), Some(n)) = (&self.old, &self.new) else { return String::new() };
         self.span_with(o, n, &o.version, &n.version)
@@ -227,9 +213,7 @@ impl SnapshotChange {
     }
 }
 
-/// The PAUSE ID a pathname's archive is in, as CPAN::DistnameInfo reads it: "ETHER" for
-/// E/ET/ETHER/Try-Tiny-0.32.tar.gz or ETHER/Try-Tiny-0.32.tar.gz. None for no pathname (a dist
-/// from a url or git) or one not under an author directory.
+/// None for no pathname (a dist from a url or git) or one not under an author directory.
 pub(super) fn pause_author(pathname: &str) -> Option<String> {
     if pathname.is_empty() {
         return None;
@@ -241,11 +225,9 @@ pub(super) fn pause_author(pathname: &str) -> Option<String> {
 /// (distvname, version, pathname, git commit)
 pub(super) type SideKey = (String, String, String, Option<String>);
 
-/// The dists that differ between two snapshots. A dist from git that moved to another
-/// commit is a change too, not only another version.
+/// A dist from git that moved to another commit is a change too, not only another version.
 pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot) -> Vec<SnapshotChange> {
-    // dist name => [old, new] as (distvname, version, pathname); a dist from a url or git
-    // has no pathname, so it goes by its snapshot name
+    // a dist from a url or git has no pathname, so it goes by its snapshot name
     let mut dists: BTreeMap<String, [Option<SideKey>; 2]> = BTreeMap::new();
     let mut provides: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
     for (i, s) in [old, new].iter().enumerate() {
@@ -292,10 +274,9 @@ pub(super) fn starts_entry(line: &str, version: &str) -> bool {
         })
 }
 
-/// What `new` adds over `old`, for a changelog. By version first: from the line that starts
-/// `new_v`'s entry to the one that starts `old_v`'s (newest first or last). Else by text:
-/// past the lines both start with (the title), up to where `new` goes on as `old` did
-/// (three lines in a row).
+/// By version first: from the line that starts `new_v`'s entry to the one that starts `old_v`'s.
+/// Else by text: past the lines both start with, up to where `new` goes on as `old` did (three
+/// lines in a row).
 pub(super) fn changelog_added<'a>(old: &str, new: &'a str, old_v: &str, new_v: &str) -> Vec<&'a str> {
     let o: Vec<&str> = old.lines().collect();
     let n: Vec<&'a str> = new.lines().collect();
@@ -345,8 +326,6 @@ pub(super) fn changelog_added<'a>(old: &str, new: &'a str, old_v: &str, new_v: &
     trim(n[p..end].to_vec())
 }
 
-/// A line that looks like the start of some version's entry: a version number among its
-/// first words
 pub(super) fn starts_entry_any(line: &str) -> bool {
     !line.starts_with([' ', '\t'])
         && line.split_whitespace().take(3).any(|w| {
@@ -383,7 +362,6 @@ mod tests {
         let old = "Revision history for Foo\n\n0.30  2017-01-01\n  - old thing\n";
         let new = "Revision history for Foo\n\n0.32  2024-08-16\n  - newest\n\n0.31  2021-11-23\n  - newer\n\n0.30  2017-01-01\n  - old thing\n";
         assert_eq!(changelog_added(old, new, "0.30", "0.32"), vec!["0.32  2024-08-16", "  - newest", "", "0.31  2021-11-23", "  - newer"]);
-        // markdown headings, v-prefixed versions
         let md = "# Changes\n\n## [v2.0] - 2024\n- big\n\n## [v1.9] - 2023\n- small\n";
         assert_eq!(changelog_added("", md, "1.9", "2.0"), vec!["## [v2.0] - 2024", "- big"]);
     }
@@ -397,7 +375,6 @@ mod tests {
 
     #[test]
     fn changelog_without_versions() {
-        // no line starts an entry: the text that's new, up to where the old text goes on
         let old = "Changes\n\n* fixed x\n* fixed y\n* fixed z\n";
         let new = "Changes\n\n* added w\n\n* fixed x\n* fixed y\n* fixed z\n";
         assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["* added w"]);

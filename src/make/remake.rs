@@ -1,6 +1,4 @@
-//! Deciding what to remake and in which order, as GNU make does (its `remake.c`): a
-//! target's prerequisites are brought up to date first, in the order written, and its
-//! recipe runs when the target isn't there or a prerequisite is newer.
+//! Deciding what to remake and in which order, as GNU make does (its `remake.c`).
 
 use super::Stop;
 use super::expand::{Auto, Vars};
@@ -12,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-/// A file's modification time, in nanoseconds; a file that isn't there is older than any
+/// In nanoseconds; a file that isn't there is older than any
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Mtime {
     Missing,
@@ -29,7 +27,6 @@ enum Stage {
     Done(bool),
 }
 
-/// The implicit rule found for a target
 #[derive(Clone)]
 struct Chosen {
     source: String,
@@ -66,8 +63,6 @@ enum Progress {
     Pending,
 }
 
-/// What the make waits for: a job's end (its target, rule, how it went), or a slot it
-/// asked for
 enum Event {
     Finished(String, usize, Result<bool, Stop>),
     Slot,
@@ -82,34 +77,25 @@ pub struct Make {
     ctx: Arc<Ctx>,
     nodes: HashMap<String, Node>,
     dirs: HashMap<PathBuf, Option<HashSet<OsString>>>,
-    /// compare times by the second, as a make without sub-second times does (macOS's
-    /// GNU make 3.81): for comparing the two (CARAVAN_MAKE_WHOLE_SECONDS)
+    /// compare times by the second, as macOS's GNU make 3.81 does (CARAVAN_MAKE_WHOLE_SECONDS)
     whole_seconds: bool,
-    /// a recipe failed while the run was being given up
     failed_meanwhile: bool,
     /// a part-made target that couldn't be removed for the system make to make again
     stuck: Option<String>,
-    /// only ask whether anything would run (the Makefile's own rule)
     question: bool,
     pub commands_started: usize,
-    /// a Makefile was remade: it's to be read again
     running: usize,
-    /// a job is running on this make's own slot
     own_slot_busy: bool,
     waiting: VecDeque<(String, usize, Job)>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     slot_line: SlotLine,
-    /// a slot is asked for and not yet granted
     asked: bool,
-    /// slots granted and not yet used
     granted: usize,
-    /// shared slots its running jobs are on
     held: usize,
 }
 
 impl Drop for Make {
-    /// The slots this make was granted and didn't use go back
     fn drop(&mut self) {
         *self.slot_line.lock().unwrap() = None;
         while let Ok(ev) = self.rx.try_recv() {
@@ -131,9 +117,7 @@ impl Make {
         Make { db, vars, ctx, whole_seconds, failed_meanwhile: false, stuck: None, nodes: HashMap::new(), dirs: HashMap::new(), question: false, commands_started: 0, running: 0, own_slot_busy: false, waiting: VecDeque::new(), tx, rx, slot_line, asked: false, granted: 0, held: 0 }
     }
 
-    /// Make the goals (the Makefile's first target when none is named): make's exit status
     pub fn run(&mut self, goals: &[String]) -> Result<i32, Stop> {
-        // what would be refused part-way is refused now, while nothing has run
         self.check_ahead(goals)?;
         if self.ctx.probe {
             return Ok(0);
@@ -142,8 +126,7 @@ impl Make {
         // whatever ended it, no job outlives the make: another make may take over
         self.drain();
         if matches!(r, Err(Stop::Refuse(_))) {
-            // a recipe that failed meanwhile is how the run ended: the system make might
-            // not run it again. So is a target that couldn't be taken back
+            // a recipe that failed meanwhile is how the run ended: the system make might not run it again
             if self.failed_meanwhile {
                 return Ok(2);
             }
@@ -154,10 +137,8 @@ impl Make {
         r
     }
 
-    /// Go through every rule the goals could reach, and expand its recipe as it would be
-    /// run: a refusal that would come when the run got there comes here, before any
-    /// recipe has changed the tree. What can only be known later (a file a recipe makes)
-    /// is still refused then.
+    /// A refusal that would come part-way comes here, before any recipe has changed the tree.
+    /// What can only be known later (a file a recipe makes) is still refused then.
     fn check_ahead(&mut self, goals: &[String]) -> Result<(), Stop> {
         let makefiles: HashSet<String> = self.db.makefiles.iter().map(|m| m.trim_start_matches("./").to_string()).collect();
         let mut todo: Vec<String> = makefiles.iter().cloned().collect();
@@ -168,8 +149,8 @@ impl Make {
         }
         let hands_over = self.ctx.hands_over_sub_makes();
         let mut seen: HashSet<String> = HashSet::new();
-        // (a file, how many of its prerequisites are still to be looked at): the files
-        // being looked at, each a prerequisite of the one before
+        // (a file, how many of its prerequisites are still to be looked at), each a prerequisite
+        // of the one before
         let mut path: Vec<(String, usize)> = vec![];
         while let Some(name) = todo.pop() {
             while path.last().is_some_and(|p| p.1 == 0) {
@@ -199,7 +180,6 @@ impl Make {
                 todo.extend(deps.iter().cloned());
                 pushed += deps.len();
                 let Some(recipe) = recipe else {
-                    // one of make's built-in rules
                     if let Some(c) = &implicit {
                         return Err(Stop::Refuse(format!("make's built-in rule that makes {name} from {}", c.source)));
                     }
@@ -230,9 +210,8 @@ impl Make {
         Ok(())
     }
 
-    /// make brings the Makefiles themselves up to date first, and starts over when one
-    /// changed (MakeMaker's rule runs Makefile.PL again and then fails, for the user to
-    /// look): a Makefile that is out of date is the system make's
+    /// make would remake the Makefiles first and start over (MakeMaker's rule runs Makefile.PL
+    /// again and then fails): a Makefile that is out of date is the system make's
     fn check_makefiles(&mut self) -> Result<(), Stop> {
         for m in self.db.makefiles.clone() {
             let name = m.trim_start_matches("./").to_string();
@@ -300,13 +279,10 @@ impl Make {
         Ok(0)
     }
 
-    /// Nothing runs and nothing waits to: what's still pending was dropped after a failure
     fn idle(&self) -> bool {
         self.running == 0 && self.waiting.is_empty()
     }
 
-    /// Let the running jobs end; the waiting ones never start. A recipe that failed or gave
-    /// up meanwhile has nobody to ask how it ended: its target goes as it would have
     fn drain(&mut self) {
         self.waiting.clear();
         while self.running > 0 {
@@ -324,22 +300,18 @@ impl Make {
             } else if self.deletes(&name) {
                 self.discard_partial(&name, i, true);
             }
-            // once: a later drain has nothing left to do for it
             if let Some(r) = self.nodes.get_mut(&name).and_then(|n| n.rules.get_mut(i)) {
                 r.finished = None;
             }
         }
     }
 
-    /// Whether make removes this target when its recipe failed: with .DELETE_ON_ERROR, or
-    /// when a signal ended the recipe, and never a .PRECIOUS one
     fn deletes(&self, name: &str) -> bool {
 !self.ctx.precious.iter().any(|p| p == name) && (self.ctx.delete_on_error || self.ctx.killed.lock().unwrap().contains(name))
     }
 
-    /// Remove a target its recipe changed and didn't finish: as .DELETE_ON_ERROR has it
-    /// for a failure, and for a recipe that gave up part-way so that the make taking over
-    /// doesn't find the target up to date and skip the rest of the recipe
+    /// Also for a recipe that gave up part-way, so that the make taking over doesn't find the
+    /// target up to date and skip the rest of the recipe
     fn discard_partial(&mut self, name: &str, i: usize, say: bool) {
         if self.db.files.get(name).is_some_and(|f| f.phony) {
             return;
@@ -359,8 +331,6 @@ impl Make {
         }
     }
 
-    /// Block until a running job ends, and record how. A slot that's granted meanwhile
-    /// starts a waiting job.
     fn wait_for_one(&mut self) {
         while self.running > 0 {
             match self.rx.recv() {
@@ -372,9 +342,8 @@ impl Make {
                 }
                 Ok(Event::Finished(name, rule, result)) => {
                     self.running -= 1;
-                    // slots aren't tied to jobs, as make's tokens aren't: while a job
-                    // is left, it's on the make's own slot, and a shared one goes back
-                    // (to whoever asked first, this make included)
+                    // slots aren't tied to jobs, as make's tokens aren't: while a job is left, it's on
+                    // the make's own slot, and a shared one goes back
                     if self.held > 0 {
                         self.held -= 1;
                         self.ctx.slots.give();
@@ -395,8 +364,6 @@ impl Make {
         }
     }
 
-    /// Start the waiting jobs there are slots for, and give back a granted slot nothing
-    /// waits for
     fn start_waiting(&mut self) {
         while let Some((name, rule, job)) = self.waiting.pop_front() {
             if let Some(back) = self.start(name, rule, job) {
@@ -410,8 +377,7 @@ impl Make {
         }
     }
 
-    /// Start a job on a thread if a slot is free; the job back when none is, with a slot
-    /// asked for
+    /// The job back when no slot is free, with one asked for
     fn start(&mut self, name: String, rule: usize, job: Job) -> Option<(String, usize, Job)> {
         let own_slot = !self.own_slot_busy;
         if own_slot {
@@ -452,7 +418,6 @@ impl Make {
         self.file_mtime(name)
     }
 
-    /// The file's own time
     fn file_mtime(&mut self, name: &str) -> Mtime {
         if self.db.files.get(name).is_some_and(|f| f.phony) {
             return Mtime::Missing;
@@ -484,7 +449,6 @@ impl Make {
         }
     }
 
-    /// Bring a file up to date: each of its `::` rules in turn, or its one rule
     fn update(&mut self, name: &str, parent: Option<&str>) -> Result<Progress, Stop> {
         self.node(name);
         if let Some(ok) = self.nodes[name].done {
@@ -511,8 +475,6 @@ impl Make {
         listing.as_ref().is_some_and(|l| l.contains(file))
     }
 
-    /// The implicit rules that could make `name`, in the order make tries them: (source,
-    /// stem, recipe)
     fn candidates(&self, name: &str) -> Vec<Chosen> {
         let base_at = name.rfind('/').map_or(0, |i| i + 1);
         let base = &name[base_at..];
@@ -534,7 +496,6 @@ impl Make {
             out.push(Chosen { source: stem.to_string(), stem: stem.to_string(), recipe: None });
         }
         {
-            // the built-in rules that check a file out of RCS or SCCS
             let dir = &name[..base_at];
             for source in [format!("{name},v"), format!("{dir}RCS/{base},v"), format!("{dir}RCS/{base}"), format!("{dir}s.{base}"), format!("{dir}SCCS/s.{base}")] {
                 out.push(Chosen { source, stem: name.to_string(), recipe: None });
@@ -543,8 +504,6 @@ impl Make {
         out
     }
 
-    /// The implicit rule for a target without a recipe: the first whose source is there or
-    /// is named in the Makefile
     fn search_implicit(&mut self, name: &str, explicit: &[String]) -> Result<Option<Chosen>, Stop> {
         let candidates = self.candidates(name);
         for (n, c) in candidates.iter().enumerate() {
@@ -553,9 +512,8 @@ impl Make {
                 return Ok(Some(c.clone()));
             }
             if !terminal && let Some(f) = self.db.files.get(&c.source) {
-                // a file the Makefile names ought to exist. One that is only another
-                // target's prerequisite does to GNU make before 4.4; later ones look
-                // further first
+                // one that is only another target's prerequisite ought to exist to GNU make before
+                // 4.4; later ones look further first
                 if f.is_target || explicit.contains(&c.source) {
                     return Ok(Some(c.clone()));
                 }
@@ -648,7 +606,6 @@ impl Make {
             if pending {
                 return Ok(Progress::Pending);
             }
-            // every prerequisite is up to date: does the target need its recipe?
             let mut must_make = noexist;
             let mut deps_changed = false;
             let mut newer: Vec<&str> = vec![];
@@ -677,7 +634,6 @@ impl Make {
             }
             let Some(recipe) = recipe else {
                 if let Some(c) = &implicit {
-                    // GNU make would run its built-in rule here
                     return Err(Stop::Refuse(format!("make's built-in rule that makes {name} from {}", c.source)));
                 }
                 if phony || is_target {
@@ -688,7 +644,6 @@ impl Make {
                 return Ok(self.finish(name, i, false, false));
             };
             if recipe.lines.is_empty() {
-                // `target: ;`: made, by nothing
                 return Ok(self.finish(name, i, true, false));
             }
             if self.question {
@@ -707,7 +662,6 @@ impl Make {
                 self.waiting.push_back(back);
             }
         }
-        // the recipe is running, or has just ended
         match self.nodes.get_mut(name).unwrap().rules[i].finished.take() {
             None => Ok(Progress::Pending),
             Some(Err(e)) => {
@@ -730,8 +684,7 @@ impl Make {
         let node = self.nodes.get_mut(name).unwrap();
         node.rules[i].stage = Stage::Done(ok);
         if ran && !phony {
-            // the recipe may have written it: its time is read again when it's asked for.
-            // With -n it wasn't written, and counts as just made unless every line was a
+            // with -n it wasn't written, and counts as just made unless every line was a
             // `$(MAKE)` one, which ran
             node.mtime = None;
             node.pretend_new |= node.rules[i].pretend;
@@ -743,7 +696,6 @@ impl Make {
         Progress::Done(ok)
     }
 
-    /// The recipe's lines, expanded for this target
     #[allow(clippy::too_many_arguments)]
     fn job(&self, name: &str, deps: &[String], newer: &[&str], implicit: Option<&Chosen>, recipe: &Arc<Recipe>) -> Result<Job, Stop> {
         let mut all: Vec<&str> = vec![];
@@ -762,8 +714,7 @@ impl Make {
         let ignore = self.db.ignore.iter().any(|s| s == name);
         let mut lines = vec![];
         for raw in &recipe.lines {
-            // `@`, `-` and `+` written before the line's first word are for every line it
-            // expands to (a variable of several lines)
+            // a prefix before the line's first word is for every line it expands to
             let prefix = &raw[..raw.len() - raw.trim_start_matches(['@', '-', '+', ' ', '\t']).len()];
             let recurse = prefix.contains('+') || raw.contains("$(MAKE)") || raw.contains("${MAKE}");
             let (silent, ignore) = (silent || prefix.contains('@'), ignore || prefix.contains('-'));

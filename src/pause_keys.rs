@@ -1,14 +1,11 @@
-//! The keys PAUSE signs its CHECKSUMS files with: the RSA signing subkeys of the "PAUSE Batch
-//! Signing Key" (primary 2E66557AB97C19C791AF8E20328DA867450F89EC). PAUSE makes a new one
-//! each summer. A directory's CHECKSUMS keeps the signature of the year it last changed in,
-//! so the old ones stay in the list. PAUSE may use a new one within days, and until it's here
-//! `verify-pause-signatures = true` refuses what it signs: `ci/pause-keys` looks for one every day.
+//! The RSA signing subkeys PAUSE signs its CHECKSUMS files with (primary
+//! 2E66557AB97C19C791AF8E20328DA867450F89EC). PAUSE makes a new one each summer; `ci/pause-keys`
+//! looks for it. A directory's CHECKSUMS keeps its old signature until it changes, so old keys stay.
 
 pub struct Key {
-    /// the v4 fingerprint, which its last 8 bytes (the key ID) are part of
+    /// v4; its last 8 bytes are the key ID
     pub fingerprint: &'static str,
-    /// when it was made (seconds since the epoch): part of the fingerprint, and no signature by
-    /// it is older
+    /// seconds since the epoch: part of the fingerprint, and no signature by it is older
     pub created: u32,
     /// PAUSE signed with SHA-1 while it used this key
     pub sha1: bool,

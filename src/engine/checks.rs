@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// The perl `meta` needs to configure, build or run: the highest of them, as written
 pub(crate) fn meta_perl(meta: &Meta) -> Option<String> {
     let prereqs = &meta.prereqs;
     ["configure", "build", "runtime"]
@@ -13,7 +12,6 @@ pub(crate) fn meta_perl(meta: &Meta) -> Option<String> {
         .map(|(_, w)| w)
 }
 
-/// A requirement on perl (`5.010001`, `v5.10.1`, `>= 5.010`) that asks for a newer perl than `ceiling`
 pub fn perl_too_new(want: &str, ceiling: &Version) -> bool {
     Requirement::parse(&crate::store::decimal_perl_version(want)).ok().and_then(|r| r.minimum).is_some_and(|v| &v > ceiling)
 }
@@ -35,19 +33,9 @@ fn unsatisfy_how(ver: &str, want: &str) -> String {
 }
 
 impl Engine {
-    /// What the run has of a module without building it, and the version it counts at:
-    /// the answer to "is it there already". What the run built isn't asked here: a build
-    /// goes to the artifact repository or into the lib, and a module with a task is that
-    /// task's to answer (`req_poll`). Two things are read from disk, in @INC's order:
-    ///
-    /// - the lib the run installs into (cpanm's local::lib or site lib, `-L DIR`'s lib,
-    ///   perl's whole @INC for an install that isn't self-contained). Other tools install
-    ///   there too, so no record of caravan's stands for it; a module counts at the version
-    ///   its file has.
-    /// - whether perl's own lib has the module's file. Where a core list decides
-    ///   (`Picker::core`), the version is the list's and the file isn't read; but a perl
-    ///   can ship without modules its Module::CoreList names (a distribution's minimal
-    ///   perl package), and those are installed like any other.
+    /// What the run built isn't asked here: a module with a task is that task's to answer (`req_poll`).
+    /// Other tools install into the lib too, so it's read from disk. A perl can ship without modules its
+    /// Module::CoreList names (a distribution's minimal perl package), so core's files are looked for too.
     pub(super) fn have(&self, module: &str) -> CoreCount {
         let rel = crate::module_name::to_file(module);
         let hit = self.search_inc.iter().filter(|d| !d.is_empty()).find_map(|d| {
@@ -57,8 +45,8 @@ impl Engine {
         let Some((dir, file)) = hit else {
             return CoreCount::Absent;
         };
-        // a pure-Perl lib install: what's in the lib's arch directory is a compiled build's
-        // (ExtUtils::Install puts a dist's modules there when it has anything in blib/arch)
+        // ExtUtils::Install puts a dist's modules in the arch directory when it has anything in
+        // blib/arch, so what's there is a compiled build's
         if self.opts.pure_perl
             && self.opts.replace_compiled
             && let Some(f) = &self.opts.final_lib
@@ -77,9 +65,7 @@ impl Engine {
         }
     }
 
-    /// The list core is counted by (`Picker::core`): the one the run was given, else for a
-    /// self-contained lib this perl's own. None: what's installed in perl's lib counts as
-    /// it is (cpanm into this perl's @INC).
+    /// None: what's installed in perl's lib counts as it is (cpanm into this perl's @INC)
     fn core_list(&self) -> Option<&crate::perl::CoreList> {
         if self.opts.self_contained { Some(self.picker.core_or(|| self.checker.core().clone())) } else { self.picker.core() }
     }

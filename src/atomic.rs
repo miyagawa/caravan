@@ -1,14 +1,10 @@
-//! Writing files so that a reader sees the old content or the new, never part of either:
-//! each file is written to a temp name beside it and renamed over it. The temp names are
-//! unique per process, thread and call, so concurrent writers (threads share the pid)
-//! never write into each other's temp file.
+//! Writing files so that a reader sees the old content or the new, never part of either.
 
 use crate::platform;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// A name beside `path` that no other process, thread or call uses:
-/// `.<name>.tmp.<pid>.<thread>.<n>`
+/// Unique per process, thread and call (threads share the pid)
 pub fn temp_path(path: &Path) -> PathBuf {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -18,8 +14,6 @@ pub fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.tmp.{}.{thread}.{n}", std::process::id()))
 }
 
-/// Write `bytes` to a temp file beside `path` (flushed to disk with `sync`); the caller
-/// renames it. The temp file is removed on an error.
 fn write_temp(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<PathBuf> {
     let tmp = temp_path(path);
     let written = std::fs::File::create(&tmp).and_then(|mut f| {
@@ -38,20 +32,16 @@ fn write_temp(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<PathBuf>
     }
 }
 
-/// fsync `dir`, so the renames into it reach the disk
 fn sync_dir(dir: &Path) {
     if let Ok(d) = std::fs::File::open(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }) {
         let _ = d.sync_all();
     }
 }
 
-/// The file a write through `path` replaces: the one a symbolic link names (a snapshot
-/// kept in a shared directory), so the link stays and its target is what changes. A link
-/// to a file that isn't there yet names where it's made; a relative target is the link's
-/// directory's.
+/// The file a symbolic link names, so the link stays and its target is what changes. The target
+/// may not be there yet.
 fn link_target(path: &Path) -> std::io::Result<PathBuf> {
     let mut at = path.to_path_buf();
-    // as the kernel: so many links, then it's a loop
     for _ in 0..40 {
         match std::fs::read_link(&at) {
             Ok(to) => at = at.parent().unwrap_or(Path::new("")).join(to),
@@ -61,7 +51,6 @@ fn link_target(path: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
 }
 
-/// The temp file for `path` with `bytes`, with the permissions of the file it replaces
 fn write_replacement(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<PathBuf> {
     let tmp = write_temp(path, bytes, sync)?;
     if let Ok(m) = std::fs::metadata(path) {
@@ -70,10 +59,8 @@ fn write_replacement(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<P
     Ok(tmp)
 }
 
-/// Replace `path` with `bytes` atomically: a temp file beside it, renamed over it. With
-/// `sync`, the data is on disk before the rename, and the rename after it. `path` itself is
-/// replaced, a symbolic link too (`publish` writes through one where asked), and a replaced
-/// file's permissions are kept.
+/// With `sync`, the data is on disk before the rename, and the rename after it. A symbolic link
+/// at `path` is replaced itself. A replaced file's permissions are kept.
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>, sync: bool) -> std::io::Result<()> {
     let tmp = write_replacement(path, bytes.as_ref(), sync)?;
     if let Err(e) = platform::rename(&tmp, path) {
@@ -86,15 +73,10 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>, sync: bool) -> std::io
     Ok(())
 }
 
-/// Publish files that belong together (a snapshot, its checksums, the env that records its
-/// hash): every new content is written to its temp file first, and only once all are
-/// written are they renamed into place, in the order given. A write error leaves every
-/// file as it was; a file whose content is already `bytes` is left alone (and its mtime).
-/// Put the file that makes the others count last: a crash between renames leaves the
-/// earlier ones new and the later ones old.
-///
-/// A path in `through_links` that's a symbolic link is written through: the file it names
-/// is replaced (or made), and the link stays. Any other path is replaced itself.
+/// Every new content is written to its temp file before any is renamed, so a write error leaves
+/// every file as it was. A file whose content is already `bytes` is left alone (and its mtime).
+/// Put the file that makes the others count last: a crash between renames leaves the earlier
+/// ones new and the later ones old. A symbolic link in `through_links` is written through.
 pub fn publish(files: &[(&Path, &[u8])], through_links: &[&Path], sync: bool) -> std::io::Result<()> {
     let changed: Vec<&(&Path, &[u8])> = files.iter().filter(|(p, b)| std::fs::read(p).ok().as_deref() != Some(*b)).collect();
     let mut temps: Vec<(PathBuf, PathBuf)> = vec![];
@@ -130,8 +112,6 @@ pub fn publish(files: &[(&Path, &[u8])], through_links: &[&Path], sync: bool) ->
     Ok(())
 }
 
-/// Replace `path`, an existing file, with `bytes`, keeping its permissions: as
-/// `write_atomic`, for a file rewritten in place (a script's #! line, a relinked binary)
 pub fn rewrite(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     let tmp = write_replacement(path, bytes.as_ref(), false)?;
     platform::rename(&tmp, path).inspect_err(|_| {
@@ -139,17 +119,13 @@ pub fn rewrite(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     })
 }
 
-/// An exclusive lock on a file (made if needed), released when dropped: flock(2), or
-/// LockFileEx on Windows
 pub struct FileLock(std::fs::File);
 
 impl FileLock {
-    /// Wait for the lock on `path`
     pub fn take(path: &Path) -> std::io::Result<FileLock> {
         Self::take_or(path, || {})
     }
 
-    /// Wait for the lock on `path`, calling `waiting` first when another process holds it
     pub fn take_or(path: &Path, waiting: impl FnOnce()) -> std::io::Result<FileLock> {
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
         if platform::flock(&f, false).is_err() {
@@ -159,17 +135,15 @@ impl FileLock {
         Ok(FileLock(f))
     }
 
-    /// Wait for the lock on the directory `dir` itself: nothing is made in it. The processes
-    /// started while it's held inherit it, so one that outlives a killed caravan still holds
-    /// the lock while it works (on Unix; a Windows lock ends with caravan).
+    /// The processes started while it's held inherit it, so one that outlives a killed caravan
+    /// still holds the lock while it works (on Unix; a Windows lock ends with caravan)
     pub fn take_dir(dir: &Path) -> std::io::Result<FileLock> {
         let lock = FileLock::lock_dir(dir)?;
         platform::inherit(&lock.0);
         Ok(lock)
     }
 
-    /// Wait for the lock on the directory `dir` itself, for this process alone: the
-    /// processes it starts don't inherit it
+    /// For this process alone: the processes it starts don't inherit it
     pub fn lock_dir(dir: &Path) -> std::io::Result<FileLock> {
         let f = platform::open_dir_lock(dir)?;
         while let Err(e) = platform::flock(&f, true) {
@@ -226,7 +200,6 @@ mod tests {
     #[test]
     fn write_atomic_error_keeps_the_old_file() {
         let d = dir("werr");
-        // a directory where the file goes: the rename fails, the temp is removed
         let f = d.join("taken");
         std::fs::create_dir(&f).unwrap();
         std::fs::write(f.join("x"), "").unwrap();
@@ -264,15 +237,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "new a");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "new b");
 
-        // the second file's temp can't be written (its directory is gone): neither changes
         let c = d.join("gone").join("c");
         assert!(publish(&[(&a, b"newer a"), (&c, b"c")], &[], false).is_err());
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "new a");
         assert_eq!(names(&d), ["a", "b"]);
     }
 
-    /// only a path `publish` is told to write through is written through its link, one
-    /// whose file isn't there yet included; any other write replaces the link itself
     #[test]
     fn links_are_followed_only_where_asked() {
         let d = dir("links");
@@ -280,7 +250,6 @@ mod tests {
         let (kept, snap, state) = (d.join("shared/kept"), d.join("snapshot"), d.join("state"));
         std::fs::write(&kept, "theirs").unwrap();
         platform::symlink("shared/kept", &state).unwrap();
-        // a relative link to a file that doesn't exist yet
         platform::symlink("shared/snapshot", &snap).unwrap();
         publish(&[(&snap, b"pins"), (&state, b"state")], &[&snap], false).unwrap();
         assert!(std::fs::symlink_metadata(&snap).unwrap().file_type().is_symlink(), "the snapshot's link stays");

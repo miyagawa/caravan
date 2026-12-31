@@ -10,12 +10,10 @@ use std::process::ExitCode;
 pub(super) fn run_main(args: Vec<String>) -> Result<ExitCode, ExitCode> {
     let mut r = script::parse(args).map_err(|e| exit_with(2, e))?;
     script::set_run_verbosity(&r);
-    // the script's own environment, as uv run gives a script with inline metadata
     // with --auto, the script can come after perl's switches (-MFoo script.pl)
     let target = if r.auto { scan::command_line(&r.rest).script } else { r.rest.first().cloned() };
     let block = target.filter(|t| Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
-    // --cpanfile names the project's environment: a script's own isn't it (--with adds
-    // to the project's)
+    // --cpanfile names the project's environment: a script's own isn't it
     if project_state::named().is_some() && r.script {
         return Err(exit_with(2, "caravan run --cpanfile runs with a project's cpanfile; --script makes a script's own environment"));
     }
@@ -36,7 +34,6 @@ pub(super) fn run_main(args: Vec<String>) -> Result<ExitCode, ExitCode> {
     if r.auto && r.frozen {
         return Err(exit_with(2, "caravan run --frozen is for a project's cpanfile.snapshot, not a script's own modules"));
     }
-    // --write edits the script's block and stops: it doesn't run the script
     if r.write && !r.dry_run {
         return Ok(script::write(&r, block.as_deref()));
     }
@@ -49,11 +46,8 @@ pub(super) fn run_main(args: Vec<String>) -> Result<ExitCode, ExitCode> {
     } else {
         (block, None)
     };
-    // --dry-run shows the guess on stdout (no script runs), and installs, runs and
-    // writes nothing
     if let Some(a) = auto.as_ref().filter(|_| r.dry_run) {
         println!("{}", a.message(r.write));
-        // --write --dry-run: the block as --write would leave it
         if r.write && !a.added.is_empty() {
             print!("{}", script::write_preview(&a.script, &a.added).map_err(|e| exit_with(1, e))?);
         }
@@ -69,10 +63,8 @@ pub(super) fn run_main(args: Vec<String>) -> Result<ExitCode, ExitCode> {
     let mut ctx = enter_project("run", false)?;
     // a pinned perl that isn't installed fails before the install, as exec does
     perls::check_pin(Some(&ctx)).map_err(|e| exit_with(1, e))?;
-    // the project installed first when it's out of date; exec never installs
     project_state::prepare_run(&ctx, r.frozen)?;
     ctx.prepared = true;
-    // --with: the extras on top of the project's modules, in an environment of their own
     if !r.with.is_empty() {
         return Ok(script::run_layered(&ctx, r));
     }

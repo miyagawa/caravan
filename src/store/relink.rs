@@ -1,12 +1,7 @@
-//! Paths a build bakes into its files: an XS module's link to a shared library of another
-//! artifact (Mach-O install names, ELF rpaths, libtool's .la files), rewritten for where the
-//! files end up.
+//! Rewrites the paths a build bakes into its files: Mach-O install names, ELF rpaths, .la files.
 
 use super::*;
 
-/// After an artifact's files went into `layout` (by rollout, or the dist's own `make
-/// install`): libtool archives and the install names / RUNPATHs of XS modules that name the
-/// artifact repository name the lib instead.
 pub fn relink_installed(dir: &Path, layout: &Layout, files: &[PathBuf]) {
     let manifest = Manifest::read(dir).unwrap_or_else(|| Manifest::scan(dir));
     relink(dir, &manifest, layout, files);
@@ -18,7 +13,6 @@ pub(super) fn relink(dir: &Path, manifest: &Manifest, layout: &Layout, files: &[
     }
     let Some(store) = dir.parent().and_then(Path::parent).and_then(Path::parent) else { return };
     let to_dir = blib_targets(manifest, layout);
-    // libtool archives: artifact paths in them become the lib's, as cpanm's are
     for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "la")) {
         rewrite_la(f, &|p: &str| {
             let rest = Path::new(p).strip_prefix(store).ok()?;
@@ -29,7 +23,6 @@ pub(super) fn relink(dir: &Path, manifest: &Manifest, layout: &Layout, files: &[
             target.exists().then(|| target.display().to_string())
         });
     }
-    // where a rolled-out file is in the artifact
     let src_of = |f: &Path| -> Option<PathBuf> {
         ["arch", "lib", "script", "bin"].into_iter().find_map(|d| {
             let to = to_dir(d)?;
@@ -46,8 +39,8 @@ pub(super) fn relink(dir: &Path, manifest: &Manifest, layout: &Layout, files: &[
     }
 }
 
-/// Files that can't be Mach-O or ELF binaries, by extension, so the rollout doesn't open each
-/// one. A versioned shared library (libtickit.so.3) ends in what looks like a man section.
+/// By extension, so the rollout doesn't open each file. A versioned shared library
+/// (libtickit.so.3) ends in what looks like a man section.
 pub(super) fn may_be_macho(file: &Path) -> bool {
     file.file_name().is_some_and(|n| n.to_string_lossy().contains(".so."))
         || !matches!(
@@ -56,12 +49,9 @@ pub(super) fn may_be_macho(file: &Path) -> bool {
     )
 }
 
-/// A rolled-out XS module can point into the artifact repository for a shared library another dist
-/// built, Alien:: ones mostly (an rpath to Alien-TidyHTML5's blib, Carmel #61), and then
-/// breaks once the copy moves to a host without the artifact repository. Such paths are rewritten to
-/// @loader_path-relative ones into the same layout (where that dist is rolled out too),
-/// and the file is signed again (arm64 refuses unsigned code). Best effort: without
-/// otool/install_name_tool it stays as it was.
+/// An XS module can point into the artifact repository for a shared library another dist built
+/// (Carmel #61), and breaks once the copy moves to a host without it. The file is signed again:
+/// arm64 refuses unsigned code. Without otool/install_name_tool it stays as it was.
 pub(super) fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>) {
     use std::io::Read;
     let mut magic = [0u8; 4];
@@ -77,9 +67,6 @@ pub(super) fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> O
     edit_macho(file, &store.to_string_lossy(), &map, &id);
 }
 
-/// Change a Mach-O file's load commands that name a path containing `needle`: LC_RPATH and
-/// the LC_*_DYLIB loads through `map`, its own LC_ID_DYLIB through `id` (None keeps one),
-/// with install_name_tool, then re-sign it ad hoc.
 pub(super) fn edit_macho(file: &Path, needle: &str, map: &dyn Fn(&str) -> Option<String>, id: &dyn Fn(&str) -> Option<String>) {
     let Ok(bytes) = std::fs::read(file) else { return };
     let macho = matches!(bytes.get(..4), Some([0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe] | [0xce, 0xfa, 0xed, 0xfe]));
@@ -118,8 +105,6 @@ pub(super) fn edit_macho(file: &Path, needle: &str, map: &dyn Fn(&str) -> Option
     }
 }
 
-/// Rewrite the paths in a libtool archive (.la): its `libdir` and the libraries and `-L`
-/// dirs in `dependency_libs`, through `map` (None keeps a path). Written only on a change.
 pub fn rewrite_la(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
     let Ok(text) = std::fs::read_to_string(file) else { return };
     let mut changed = false;
@@ -160,7 +145,6 @@ pub fn rewrite_la(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
     }
 }
 
-/// A path without the trailing '/' that joining an empty one leaves, and with no `//`
 pub(super) fn trim_slash(p: &str) -> String {
     let mut s = p.to_string();
     while s.contains("//") {
@@ -169,16 +153,9 @@ pub(super) fn trim_slash(p: &str) -> String {
     if s.len() > 1 { s.trim_end_matches('/').to_string() } else { s }
 }
 
-/// A fresh artifact names the lib it was built for (INSTALL_BASE, caravan's staging lib, which
-/// is never filled): libtool writes it as the libdir of its .la files and the install name
-/// of its shared libraries, and the libraries linked against them load them from there; its
-/// .la files, and on Linux the RUNPATH of an XS module linked against an Alien library (Tickit.so
-/// against libtickit), also name the dependencies' work dirs. Nothing is there later, so the
-/// next link fails, or the module doesn't load. Point them into the artifact repository: a
-/// path under `staging_arch` to this artifact's blib/arch when it has it, else to the closure
-/// artifact that has it; a dir that resolves into an artifact (a work dir left as a symlink to
-/// the artifact repository) to where it resolves. An ELF RUNPATH entry is rewritten in place, so it gets the
-/// shorter of an `$ORIGIN`-relative path and the artifact repository path. Rollout then makes them the lib's.
+/// A fresh artifact names the lib it was built for (caravan's staging lib, which is never filled)
+/// and its dependencies' work dirs. Nothing is there later, so the next link fails, or the module
+/// doesn't load: point them into the artifact repository. Rollout then makes them the lib's.
 pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBuf]) {
     let arch = artifact.join("blib/arch");
     let files = crate::paths::files_and_links(&arch);
@@ -194,7 +171,6 @@ pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBu
     if cfg!(target_os = "macos") {
         let needle = staging_arch.to_string_lossy();
         for f in others.iter().filter(|f| may_be_macho(f) && !f.is_symlink()) {
-            // a library's own install name is where it is in the artifact repository
             let id = |p: &str| Path::new(p).strip_prefix(staging_arch).ok().map(|_| f.display().to_string());
             edit_macho(f, &needle, &in_staging, &id);
         }
@@ -208,7 +184,7 @@ pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBu
         (real != path && closure.iter().chain(std::iter::once(&artifact.to_path_buf())).any(|c| real.starts_with(c))).then(|| real.display().to_string())
     };
     if cfg!(target_os = "linux") {
-        // the shorter of the relative and the artifact repository path, so it more likely fits
+        // rewritten in place: the shorter path more likely fits
         for f in others.iter().filter(|f| may_be_macho(f) && !f.is_symlink()) {
             let Some(dir) = f.parent().and_then(|d| std::fs::canonicalize(d).ok()) else { continue };
             let rel = |p: &str| -> Option<String> {
@@ -225,10 +201,8 @@ pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBu
     }
 }
 
-/// An artifact path's rolled-out location (<builds>/<AUTHOR>/<Dist>/blib/<d>/REST -> to_dir(d)/REST),
-/// relative to `dir`. The library's dist may not be rolled out: Alien:: dists are often
-/// configure-time requirements only, yet their shared libraries are loaded at run time, so
-/// it's copied there then.
+/// The library's dist may not be rolled out: Alien:: dists are often configure-time requirements
+/// only, yet their shared libraries are loaded at run time, so it's copied there then.
 pub(super) fn rolled_out(p: &str, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>, dir: &Path) -> Option<PathBuf> {
     let rest = Path::new(p).strip_prefix(store).ok()?;
     let parts: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
@@ -247,11 +221,8 @@ pub(super) fn rolled_out(p: &str, store: &Path, to_dir: &dyn Fn(&str) -> Option<
     Some(relative_path(&dir, &target))
 }
 
-/// Linux's side of relink_macho: an ELF's DT_RUNPATH / DT_RPATH entries into the artifact repository become
-/// `$ORIGIN`-relative ones into the layout, written in place (padded with NULs) when they fit,
-/// which they do unless the rollout is deeper than the artifact repository. An entry is into the artifact repository when
-/// it's an artifact repository path, a `$ORIGIN`-relative one (fix_staging_paths writes those), resolved from
-/// `src`, the file's own place in the artifact repository, or a work dir that resolves into the artifact repository.
+/// An entry can be an artifact repository path, a `$ORIGIN`-relative one (fix_staging_paths writes
+/// those), resolved from `src`, the file's own place there, or a work dir that resolves into it.
 pub(super) fn relink_elf(file: &Path, src: Option<&Path>, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>) {
     let Some(dir) = file.parent() else { return };
     let real_store = std::fs::canonicalize(store).ok();
@@ -270,9 +241,7 @@ pub(super) fn relink_elf(file: &Path, src: Option<&Path>, store: &Path, to_dir: 
     edit_elf(file, &map);
 }
 
-/// Rewrite an ELF file's DT_RUNPATH / DT_RPATH entries through `map` (None keeps one), in
-/// place, into a fresh file so a hard link elsewhere keeps its bytes. 64-bit little-endian
-/// ELF only; anything else stays as it was.
+/// Into a fresh file, so a hard link elsewhere keeps its bytes
 pub(super) fn edit_elf(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
     if file.is_symlink() {
         return;
@@ -293,11 +262,8 @@ pub(super) fn edit_elf(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
     }
 }
 
-/// The in-place edits that rewrite `bytes`' DT_RUNPATH / DT_RPATH strings: (offset, new bytes,
-/// as long as the old string, NUL-padded). An entry `map` returns None for is kept; a string
-/// that would grow is left alone.
+/// (offset, new bytes NUL-padded to the old length). A string that would grow is left alone.
 pub(super) fn elf_rpath_edits(bytes: &[u8], map: &dyn Fn(&str) -> Option<String>) -> Vec<(usize, Vec<u8>)> {
-    // ELFCLASS64, little-endian
     if bytes.len() < 64 || bytes[4] != 2 || bytes[5] != 1 {
         return vec![];
     }
@@ -346,13 +312,10 @@ pub(super) fn elf_rpath_edits(bytes: &[u8], map: &dyn Fn(&str) -> Option<String>
     out
 }
 
-// ELF files and libtool's .la files are Unix's
 #[cfg(all(test, unix))]
 mod elf_tests {
     use super::elf_rpath_edits;
 
-    /// A minimal ELF64 LE: one PT_LOAD over the whole file, a PT_DYNAMIC with DT_STRTAB and
-    /// DT_RUNPATH, and the string table
     fn tiny_elf(runpath: &str) -> (Vec<u8>, usize) {
         let mut b = vec![0u8; 0x400];
         b[..4].copy_from_slice(b"\x7fELF");
@@ -367,7 +330,6 @@ mod elf_tests {
             b[at + 16..at + 24].copy_from_slice(&vaddr.to_le_bytes());
             b[at + 32..at + 40].copy_from_slice(&size.to_le_bytes());
         };
-        // loaded at 0x1000: vaddr = offset + 0x1000
         ph(&mut b, 64, 1, 0, 0x1000, 0x400);
         ph(&mut b, 120, 2, 0x100, 0x1100, 48);
         let ent = |b: &mut Vec<u8>, at: usize, tag: u64, val: u64| {
@@ -391,10 +353,8 @@ mod elf_tests {
         assert_eq!(*off, at);
         assert_eq!(new.len(), old.len(), "rewritten in place");
         assert_eq!(std::str::from_utf8(&new[..new.iter().position(|&c| c == 0).unwrap()]).unwrap(), "$ORIGIN/../../share/lib:/usr/lib");
-        // nothing into the artifact repository, or a longer string: no edit
         assert!(elf_rpath_edits(&tiny_elf("/usr/lib").0, &map).is_empty());
         assert!(elf_rpath_edits(&tiny_elf("/store/x").0, &|_| Some("x".repeat(40))).is_empty());
-        // not ELF64 LE
         let mut be = b.clone();
         be[5] = 2;
         assert!(elf_rpath_edits(&be, &map).is_empty());
@@ -406,9 +366,6 @@ mod elf_tests {
         String::from_utf8(s[..s.iter().position(|&c| c == 0).unwrap()].to_vec()).unwrap()
     }
 
-    /// An XS module linked against an Alien library names the Alien's work dir (a symlink into
-    /// the artifact repository) in its RUNPATH: import makes it `$ORIGIN`-relative into the artifact repository,
-    /// and rollout makes that relative into the layout.
     #[test]
     fn runpath_through_a_work_dir() {
         use std::path::Path;
@@ -424,7 +381,6 @@ mod elf_tests {
         let work = t.join("w/1798159005.3839480/.unpack-Alien-L-1.tar.gz/Alien-L-1/blib/arch").display().to_string();
         std::fs::write(&so, tiny_elf(&format!("{work}:/usr/lib")).0).unwrap();
         super::fix_staging_paths(&xs, &staging, std::slice::from_ref(&alien));
-        // the shorter of the two
         let (rel, abs) = ("$ORIGIN/../../../../../Alien-L-1/blib/arch".to_string(), format!("{}/blib/arch", std::fs::canonicalize(&alien).unwrap().display()));
         if cfg!(target_os = "linux") {
             assert_eq!(runpath_of(&so), format!("{}:/usr/lib", if abs.len() < rel.len() { &abs } else { &rel }));
@@ -437,7 +393,6 @@ mod elf_tests {
         let to_dir = |d: &str| (d == "arch").then(|| arch.clone());
         super::relink_elf(&rolled, Some(&so), &store, &to_dir);
         assert_eq!(runpath_of(&rolled), "$ORIGIN/../..:/usr/lib");
-        // a work dir path left in an older artifact is mapped too
         std::fs::write(&rolled, tiny_elf(&work).0).unwrap();
         super::relink_elf(&rolled, Some(&so), &store, &to_dir);
         assert_eq!(runpath_of(&rolled), "$ORIGIN/../..");

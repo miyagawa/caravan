@@ -2,15 +2,13 @@
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-/// Lock `m`, also after a thread that held it panicked
+/// Also after a thread that held it panicked
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A counting semaphore whose waiters have a priority level (0 the lowest, up to
-/// `LEVELS - 1`) and, within a level, a rank: a free permit goes to the waiter at the
-/// highest level waiting, never to a lower one, and among those to the highest rank, then
-/// to the one that came first.
+/// A counting semaphore: a free permit goes to the waiter at the highest level (0 the lowest), then
+/// to the highest rank, then to the one that came first
 pub struct Semaphore {
     st: Mutex<SemState>,
     cv: Condvar,
@@ -18,7 +16,7 @@ pub struct Semaphore {
 
 pub const LEVELS: usize = 4;
 
-/// `f` on each of `items`, on up to 8 threads; a panic in one only loses that item
+/// A panic in one only loses that item
 pub fn par_for<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
     let n = items.len().min(8);
     if n <= 1 {
@@ -43,13 +41,11 @@ pub fn par_for<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
 
 struct SemState {
     free: usize,
-    /// (level, rank, arrival) per waiter
     waiting: Vec<(usize, u64, u64)>,
     arrivals: u64,
 }
 
 impl SemState {
-    /// The arrival number of the waiter a free permit goes to
     fn next(&self) -> Option<u64> {
         self.waiting.iter().max_by_key(|w| (w.0, w.1, std::cmp::Reverse(w.2))).map(|w| w.2)
     }
@@ -106,12 +102,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Queue waiters at `levels` in that order behind a held permit; the order they get it in
     fn order_of(levels: &[(&'static str, usize)]) -> Vec<&'static str> {
         order_of_ranked(&levels.iter().map(|&(n, l)| (n, l, 0)).collect::<Vec<_>>())
     }
 
-    /// Queue waiters at (level, rank) in that order behind a held permit
     fn order_of_ranked(levels: &[(&'static str, usize, u64)]) -> Vec<&'static str> {
         let sem = Arc::new(Semaphore::new(1));
         let order = Arc::new(Mutex::new(vec![]));
@@ -124,7 +118,6 @@ mod tests {
                 st.fetch_add(1, Ordering::SeqCst);
                 let _g = sem.acquire_ranked(level, rank);
                 order.lock().unwrap().push(name);
-                // hold it a moment, so the next is chosen among all the rest
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }));
             while started.load(Ordering::SeqCst) < hs.len() {

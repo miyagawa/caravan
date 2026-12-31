@@ -1,8 +1,5 @@
-//! The artifact repository (Carmel/cpm style): each distribution is built once into
-//! `<CARAVAN_HOME>/builds/<perl version>-<archname>/<PAUSEID>/<Dist-Version>/` (the build directory,
-//! with `blib/` and `blib/meta/{install.json,MYMETA.json}`). Projects resolve against the
-//! artifacts and load modules straight from their blib directories, or roll them out into
-//! a lib.
+//! The artifact repository: each distribution is built once into
+//! `<CARAVAN_HOME>/builds/<perl version>-<archname>/<PAUSEID>/<Dist-Version>/`.
 
 use crate::meta::Meta;
 use crate::requirements::Requirements;
@@ -18,7 +15,6 @@ mod rollout;
 pub use relink::*;
 pub use rollout::*;
 
-/// The phases a requirement is for, as bits (`Artifact::phased_requirements`)
 pub mod phase {
     pub const CONFIGURE: u8 = 1;
     pub const BUILD: u8 = 2;
@@ -38,48 +34,40 @@ pub mod phase {
     }
 }
 
-/// What says a directory is a build: its metadata, in cpanm's .meta format
+/// What says a directory is a build, in cpanm's .meta format
 pub(crate) const INSTALL_JSON: &str = "blib/meta/install.json";
 
-/// A built distribution in the artifact repository. `blib/meta/install.json` (cpanm's .meta format) is
-/// read once, at load: the known-bad metadata is patched and `provides` cleaned there.
 #[derive(Debug)]
 pub struct Artifact {
     pub path: PathBuf,
     package: String,
     pathname: String,
-    /// what was asked to be built (a URL, a path, a module), and a git build's repo and ref
     target: Option<String>,
     git: Option<String>,
     git_ref: Option<String>,
-    /// the commit it was built from; None when install.json doesn't record one
     git_rev: Option<String>,
-    /// made with a cpanfile's build options (configure_args, env): their key
+    /// the key of a cpanfile's build options (configure_args, env)
     build_key: Option<String>,
     /// what a build that's no PAUSE release was made from (`engine::source_key`)
     source: Option<String>,
-    /// a build from a directory: what was in it (`dir_fingerprint`)
     source_fingerprint: Option<String>,
     sha256: Option<String>,
-    /// its archive came from public CPAN (a build an older caravan made doesn't say)
+    /// a build an older caravan made doesn't say
     cpan_archive: bool,
     /// the sha256 of a URL's archive it was built from, when that's another archive than
-    /// the PAUSE release of its name was built from (`Engine::url_variant`)
+    /// the PAUSE release's (`Engine::url_variant`)
     url_archive: Option<String>,
     /// package -> version (None: undef), without stale `Foo.pm` keys or invalid names
     provides: BTreeMap<String, Option<String>>,
     configure_requires: Vec<(String, String)>,
-    /// built with a distroprefs document, whose `depends` are in its MYMETA
     distroprefs: bool,
     meta: OnceLock<Option<Meta>>,
-    /// the archive's own META (`asked_to_configure`)
     archive_meta: OnceLock<Option<Meta>>,
     files: OnceLock<Manifest>,
 }
 
-/// The files of an artifact's blib, by blib subdirectory (lib, arch, script, bin, libdoc,
-/// bindoc), relative to it: `blib/meta/caravan-files.json`, written at import, so nothing
-/// walks blib trees afterwards. Older artifacts get one on first use.
+/// By blib subdirectory, relative to it. Written at import, so nothing walks blib trees
+/// afterwards. Older artifacts get one on first use.
 #[derive(Debug, Default, Clone)]
 pub struct Manifest {
     pub dirs: BTreeMap<String, Vec<String>>,
@@ -118,20 +106,17 @@ impl Manifest {
         Some(Manifest { dirs })
     }
 
-    /// Write it into `dir` (an artifact or an import in progress), atomically.
     pub fn write(&self, dir: &Path) -> Result<()> {
         let f = dir.join(MANIFEST);
         crate::atomic::write_atomic(&f, self.to_json(), false)?;
         Ok(())
     }
 
-    /// The artifact at `dir` has files to install (lib, arch, script or bin)
     pub fn installs_files(dir: &Path) -> bool {
         let m = Manifest::read(dir).unwrap_or_else(|| Manifest::scan(dir));
         ["lib", "arch", "script", "bin"].iter().any(|d| !m.files(d).is_empty())
     }
 
-    /// The artifact at `dir`'s manifest, or its blib scanned; None when it's gone
     pub fn load(dir: &Path) -> Option<Manifest> {
         Manifest::read(dir).or_else(|| dir.join("blib").is_dir().then(|| Manifest::scan(dir)))
     }
@@ -152,8 +137,7 @@ impl Artifact {
         }
         let mut provides = BTreeMap::new();
         for (k, v) in install["provides"].as_object().into_iter().flatten() {
-            // a stale META can list files as packages ("Net::SNMP::Util::OID.pm",
-            // Carmel #109); neither Carton's snapshot parser nor ours reads those
+            // a stale META can list files as packages ("Net::SNMP::Util::OID.pm", Carmel #109)
             let k = k.strip_suffix(".pm").unwrap_or(k);
             if crate::module_name::is_package(k) {
                 provides.entry(k.to_string()).or_insert_with(|| v.get("version").and_then(value_str));
@@ -191,7 +175,7 @@ impl Artifact {
         &self.package
     }
 
-    /// sha256 of the archive it was built from (artifacts from before caravan recorded it: None)
+    /// None for an artifact from before caravan recorded it
     pub fn sha256(&self) -> Option<&str> {
         self.sha256.as_deref()
     }
@@ -212,9 +196,8 @@ impl Artifact {
         self.target.as_deref()
     }
 
-    /// Whether it was built from `url`, a cpanfile `url` as `engine::source_url` gives it (a
-    /// URL, or a file's or directory's real path): by what it was made from, whoever asked
-    /// for the build and however they named it; an older caravan's build by its target
+    /// By what it was made from, whoever asked for the build and however they named it; an older
+    /// caravan's build by its target
     pub fn built_from(&self, url: &str) -> bool {
         match self.source.as_deref().and_then(|s| s.split_once(':')) {
             Some(("url" | "file" | "dir", from)) => from == url,
@@ -226,7 +209,6 @@ impl Artifact {
         self.source.is_some()
     }
 
-    /// The directory or archive file it was built from, when it's one of those
     fn source_path(&self) -> Option<&Path> {
         match self.source.as_deref().and_then(|s| s.split_once(':')) {
             Some(("file" | "dir", p)) => Some(Path::new(p)),
@@ -235,12 +217,9 @@ impl Artifact {
         }
     }
 
-    /// A build from a directory: whether the directory (its `target`) still holds what it
-    /// was built from (`dir_fingerprint`). A build an older caravan made recorded nothing, and
-    /// counts as changed. A build from an archive file that's no PAUSE release: whether the
-    /// file is still the archive it was built from, by its sha256 (hashed once per process).
-    /// Any other build is as its source is: an archive behind a URL is compared when it's
-    /// next downloaded (`import_replaces`).
+    /// Whether the directory or archive file it was built from is still the same. A directory
+    /// build an older caravan made recorded nothing, and counts as changed. An archive behind a
+    /// URL is compared when it's next downloaded (`import_replaces`).
     pub fn source_unchanged(&self) -> bool {
         if let (true, Some(want), Some(file)) = (self.pathname.is_empty(), &self.sha256, self.source_path().filter(|t| t.is_file())) {
             static SEEN: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
@@ -256,17 +235,14 @@ impl Artifact {
         }
     }
 
-    /// the key of the cpanfile build options it was made with; None for a plain build
     pub fn build_key(&self) -> Option<&str> {
         self.build_key.as_deref()
     }
 
-    /// a git build's repository and the ref it was asked for
     pub fn git(&self) -> Option<(&str, Option<&str>)> {
         self.git.as_deref().map(|g| (g, self.git_ref.as_deref()))
     }
 
-    /// a git build's commit
     pub fn git_rev(&self) -> Option<&str> {
         self.git_rev.as_deref()
     }
@@ -279,7 +255,6 @@ impl Artifact {
         self.provides.contains_key(pkg)
     }
 
-    /// The version of `pkg` as a string (Carmel prints version->parse($v || 0)).
     pub fn version_str_for(&self, pkg: &str) -> String {
         match self.provides.get(pkg) {
             Some(Some(v)) if !v.is_empty() && v != "0" => v.clone(),
@@ -305,13 +280,11 @@ impl Artifact {
             .as_ref()
     }
 
-    /// configure + build + runtime requires, merged (Carmel's requirements / snapshot's).
     pub fn requirements(&self) -> Requirements {
         self.phased_requirements().0
     }
 
-    /// What the build's tests require (MYMETA's test requires), without perl's own version:
-    /// a build made without running its tests still lists them
+    /// Without perl's own version. A build made without running its tests still lists them
     pub fn test_requirements(&self) -> Requirements {
         let mut reqs = Requirements::default();
         if let Some(m) = self.meta().and_then(|meta| meta.prereqs.get("test", "requires")) {
@@ -322,11 +295,9 @@ impl Artifact {
         reqs
     }
 
-    /// The version of `module` the dist asks for to configure, where its MYMETA says
-    /// `written`. A configure can write the version it ran with there, not the one the dist
-    /// asks for (ExtUtils::MakeMaker::CPANfile does, and Module::Build when the dist declares
-    /// none). That depends on what was installed when the build was made, so the archive's
-    /// META decides, and an implicit requirement is any version.
+    /// A configure can write the version it ran with in MYMETA, not the one the dist asks for
+    /// (ExtUtils::MakeMaker::CPANfile does, and Module::Build when the dist declares none). So
+    /// the archive's META decides, and an implicit requirement is any version.
     fn asked_to_configure(&self, module: &str, written: &str) -> String {
         if written.is_empty() || written == "0" {
             return written.to_string();
@@ -343,12 +314,10 @@ impl Artifact {
             // Module::Build adds itself by its major version alone (0.42 for 0.4234); a
             // longer one is the Build.PL's own
             (None, Some(_)) if written.split_once('.').is_none_or(|(_, d)| d.len() <= 2) => "0".to_string(),
-            // only the Makefile.PL or Build.PL names it
             (None, _) => written.to_string(),
         }
     }
 
-    /// `requirements`, and for each module the phases that require it (`phase::*` bits)
     pub fn phased_requirements(&self) -> (Requirements, BTreeMap<String, u8>) {
         let mut reqs = Requirements::default();
         let mut phases: BTreeMap<String, u8> = BTreeMap::new();
@@ -373,12 +342,10 @@ impl Artifact {
                 }
             }
         }
-        // install.json's configure_requires is what the build ran with, cpanm's toolchain
-        // minimums included (EUMM 6.58, Module::Build 0.38, ExtUtils::Install 1.46). The
-        // snapshot records what the dist asks for, as Carmel does: a declared module at its
-        // declared version (above); an implicit one (Module::Build for a Build.PL that declares
-        // nothing, EUMM for a statically installed Makefile.PL) at 0, so it's still pinned;
-        // ExtUtils::Install, which only caravan's own install step wants, not at all.
+        // install.json's configure_requires is what the build ran with, cpanm's toolchain minimums
+        // included. The snapshot records what the dist asks for, as Carmel does: an implicit module
+        // at 0, so it's still pinned, and ExtUtils::Install, which only caravan's own install step
+        // wants, not at all.
         for (module, _) in &self.configure_requires {
             if !declared_configure.contains_key(module) && module != "ExtUtils::Install" {
                 reqs.add(module, "0");
@@ -392,7 +359,6 @@ impl Artifact {
         self.path.join("blib")
     }
 
-    /// The blib file list (from the manifest; scanned and saved if there's none yet).
     pub fn manifest(&self) -> &Manifest {
         self.files.get_or_init(|| {
             Manifest::read(&self.path).unwrap_or_else(|| {
@@ -427,18 +393,17 @@ impl Artifact {
         found
     }
 
-    /// "Foo/Bar.pm" => ".../blib/lib/Foo/Bar.pm" (as Carmel: lib wins over arch)
+    /// As Carmel: lib wins over arch
     pub fn module_files(&self) -> BTreeMap<String, PathBuf> {
         self.files_in(&["arch", "lib"], |f| f.ends_with(".pm"))
     }
 
-    /// "cpanm" => ".../blib/script/cpanm"
     pub fn executables(&self) -> BTreeMap<String, PathBuf> {
         self.files_in(&["script", "bin"], |_| true)
     }
 }
 
-/// Carmel::DefaultPatches: fix up the metadata of known-broken distributions.
+/// Carmel::DefaultPatches
 fn patch(distname: &str, install: &mut Value) {
     match distname {
         // declares `package Time::Piece` (with its own version) inside MySQL.pm
@@ -462,9 +427,8 @@ fn value_str(v: &Value) -> Option<String> {
     }
 }
 
-/// The pid in the name of an import's staging copy: `.<Dist-Version>.tmp.<pid>.<thread>.<n>`
-/// (`atomic::temp_path`), or `.<Dist-Version>.tmp-<pid>` from older caravans. None for any
-/// other name.
+/// From `.<Dist-Version>.tmp.<pid>.<thread>.<n>` (`atomic::temp_path`), or
+/// `.<Dist-Version>.tmp-<pid>` from older caravans
 fn staging_pid(name: &str) -> Option<u32> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let rest = name.strip_prefix('.')?;
@@ -482,32 +446,24 @@ fn staging_pid(name: &str) -> Option<u32> {
 
 use crate::platform::{clone_file, pid_alive, swap};
 
-/// A staging copy left by an import that's gone: its name is import's (`staging_pid`), no
-/// process has its pid, and it hasn't changed for an hour (a repository shared between
-/// machines has other machines' pids in it).
+/// It has to be an hour old too: a repository shared between machines has other machines' pids in it
 fn stale_staging(dir: &Path) -> bool {
     stale_staging_at(dir, crate::clock::now_secs() as i64)
 }
 
-/// `stale_staging` at `now` (seconds since the epoch)
 fn stale_staging_at(dir: &Path, now: i64) -> bool {
     let Some(pid) = dir.file_name().and_then(|n| n.to_str()).and_then(staging_pid) else { return false };
     let old = std::fs::symlink_metadata(dir).is_ok_and(|m| now - crate::platform::changed(&m) > 3600);
     old && !pid_alive(pid)
 }
 
-/// All artifacts in an artifact repository directory. Loading only lists the directories; an artifact's
-/// install.json is read when it's asked for, and the package index is built the first
-/// time a lookup by package needs it, so resolving a pinned snapshot reads only the
-/// pinned artifacts however big the artifact repository is.
+/// An artifact's install.json is read when it's asked for, so resolving a pinned snapshot reads
+/// only the pinned artifacts however big the artifact repository is.
 pub struct Repository {
     entries: Vec<Entry>,
-    /// directory name (Dist-Version) -> entries
     by_name: HashMap<String, Vec<usize>>,
     by_path: HashMap<PathBuf, usize>,
-    /// package -> entries providing it
     packages: OnceLock<HashMap<String, Vec<usize>>>,
-    /// whose `disable` holds (par-rollout reads it one artifact at a time)
     settings: crate::settings::Settings,
 }
 
@@ -519,10 +475,7 @@ struct Entry {
 impl Repository {
     pub fn load(path: &Path, settings: &crate::settings::Settings) -> Repository {
         let mut repo = Repository { entries: vec![], by_name: HashMap::new(), by_path: HashMap::new(), packages: OnceLock::new(), settings: settings.clone() };
-        // <builds>/<PAUSEID>/<Dist-Version>/blib. A dot-name is import's: a staging copy
-        // (`.<Dist-Version>.tmp.*`, complete or not, left by an interrupted import) or a
-        // build lock (`.<Dist-Version>.lock`), never an artifact. A staging copy whose
-        // process is gone is removed as it's seen (see `stale_staging`).
+        // a dot-name is import's staging copy or a build lock, never an artifact
         let list = |d: &Path| -> Vec<PathBuf> {
             let mut v: Vec<PathBuf> = vec![];
             for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
@@ -539,7 +492,7 @@ impl Repository {
             v
         };
         for author in list(path) {
-            // a pre-PAUSE-ID artifact repository had <Dist-Version>/blib right here: move it under its author
+            // a pre-PAUSE-ID artifact repository had <Dist-Version>/blib right here
             if author.join(INSTALL_JSON).is_file() {
                 if let Some(moved) = migrate_flat(path, &author) {
                     repo.add(moved);
@@ -547,7 +500,6 @@ impl Repository {
                 continue;
             }
             for p in list(&author) {
-                // blib/meta marks a done one
                 if p.join("blib/meta").is_dir() {
                     repo.add(p);
                 }
@@ -570,15 +522,12 @@ impl Repository {
         e.artifact.get_or_init(|| Artifact::load(&e.path).ok()).as_ref()
     }
 
-    /// Read the artifacts of these dists (by directory name) on several threads, so the
-    /// resolver finds them parsed: a project's snapshot names them all up front.
     pub fn preload(&self, distnames: &[&str]) {
         let ix: Vec<usize> = distnames.iter().filter_map(|n| self.by_name.get(*n)).flatten().copied().collect();
         if ix.len() < 16 {
             return;
         }
         let _ = par_each(&self.settings, &ix, |&i| {
-            // and its MYMETA (the resolver reads the requirements) and file list (for @INC)
             if let Some(a) = self.get(i) {
                 a.meta();
                 a.manifest();
@@ -587,7 +536,6 @@ impl Repository {
         });
     }
 
-    /// The artifact in this directory.
     pub fn by_path(&self, path: &Path) -> Option<&Artifact> {
         self.by_path.get(path).and_then(|&i| self.get(i))
     }
@@ -595,8 +543,7 @@ impl Repository {
     fn packages(&self) -> &HashMap<String, Vec<usize>> {
         self.packages.get_or_init(|| {
             crate::trace::mark(|| format!("indexing {} artifacts", self.entries.len()));
-            // read the install.jsons on several threads first (each is parsed once, into
-            // its entry), then index them in order, so each list stays in load order
+            // parse on several threads first, then index in order, so each list stays in load order
             let ix: Vec<usize> = (0..self.entries.len()).collect();
             if ix.len() >= 16 {
                 let _ = par_each(&self.settings, &ix, |&i| {
@@ -616,7 +563,6 @@ impl Repository {
         })
     }
 
-    /// Artifacts providing `pkg`, highest version of it first, then highest main version.
     pub fn list(&self, pkg: &str) -> Vec<&Artifact> {
         let mut v: Vec<&Artifact> = self.packages().get(pkg).map(|ix| ix.iter().filter_map(|&i| self.get(i)).collect()).unwrap_or_default();
         v.sort_by(|a, b| b.version_for(pkg).cmp(&a.version_for(pkg)).then_with(|| b.version().cmp(&a.version())));
@@ -632,20 +578,15 @@ impl Repository {
         self.list(pkg).into_iter().filter(|a| req.accepts(&a.version_for(pkg))).collect()
     }
 
-    /// The artifacts of `distname` (a Dist-Version, as a snapshot names it): its directory
-    /// name under each owner (PAUSE id, `_`, or `ID@KEY` for a build with options), so only
-    /// they are read, not the rest of the artifact repository. An artifact's
-    /// distname is its directory name: more than one owner can have a build of it.
+    /// More than one owner (PAUSE id, `_`, or `ID@KEY` for a build with options) can have a build of it
     pub fn by_distname(&self, distname: &str) -> impl Iterator<Item = &Artifact> {
         self.by_name.get(distname).into_iter().flatten().filter_map(|&i| self.get(i))
     }
 
-    /// The artifact of `distname`, whatever it provides
     pub fn find_dist(&self, distname: &str) -> Option<&Artifact> {
         self.by_distname(distname).next()
     }
 
-    /// The first artifact of `distname` providing `pkg` that `cb` accepts
     pub fn find_dist_where(&self, pkg: &str, distname: &str, cb: impl Fn(&Artifact) -> bool) -> Option<&Artifact> {
         self.by_distname(distname).find(|a| a.provides_pkg(pkg) && cb(a))
     }
@@ -655,8 +596,6 @@ impl Repository {
     }
 }
 
-/// Move an artifact from the old flat layout (<builds>/<Dist-Version>) to
-/// <builds>/<PAUSEID>/<Dist-Version>, using its install.json pathname.
 fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(dir.join(INSTALL_JSON)).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
@@ -673,7 +612,6 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
     Some(dest)
 }
 
-/// Where a distribution's artifact lives: <builds>/<PAUSEID>/<Dist-Version>.
 /// An error when `cpanid` or `distvname` isn't one safe path component: they come from an
 /// index or a dist's META, and must not name a directory outside the repository.
 pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> Result<PathBuf> {
@@ -686,15 +624,11 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> Result<PathB
     crate::dist::contained(store, &store.join(owner).join(distvname))
 }
 
-/// What a build leaves at the top of a directory it's built in, and what else isn't the
-/// dist's own there (a project's local/ and .caravan/)
 const BUILD_LEFTOVERS: &[&str] = &["blib", "_build", "Makefile", "Makefile.old", "MYMETA.json", "MYMETA.yml", "pm_to_blib", "Build", "local", ".caravan"];
-/// Version control's directories, anywhere
 const VCS_DIRS: &[&str] = &[".git", ".hg", ".svn"];
 
-/// A copy of the directory a dist is built from, with none of an earlier build's
-/// (`BUILD_LEFTOVERS`) and no version control directory at its top: a pure-Perl build
-/// there doesn't pick up the compiled extension a build before it left in blib/arch
+/// Without an earlier build's leftovers: a pure-Perl build there doesn't pick up the compiled
+/// extension a build before it left in blib/arch
 pub fn clean_source_copy(from: &Path, to: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(to);
     std::fs::create_dir_all(to)?;
@@ -717,11 +651,8 @@ pub fn clean_source_copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// What's in a directory a dist is built from, to tell when it has changed: a hash of its
-/// files' names, sizes and modification times. Read once per process (a build in the
-/// directory adds files to it). Left out: what a build leaves there (blib, Makefile, MYMETA,
-/// _build, objects and the C made from XS), version control's directories, and `local`.
-/// Touching a file in the directory makes its build stale.
+/// A hash of the files' names, sizes and modification times, without what a build leaves there.
+/// Read once per process: a build in the directory adds files to it.
 pub fn dir_fingerprint(dir: &Path) -> String {
     use sha2::{Digest, Sha256};
     static SEEN: OnceLock<std::sync::Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
@@ -743,7 +674,6 @@ pub fn dir_fingerprint(dir: &Path) -> String {
                 walk(&e.path(), &format!("{path}/"), out);
                 continue;
             }
-            // a build's own: objects, and the C xsubpp writes next to a .xs
             let stem = |ext: &str| name.strip_suffix(ext).filter(|s| !s.is_empty());
             if stem(".o").is_some() || stem(".bs").is_some() || stem(".c").is_some_and(|s| names.contains(&format!("{s}.xs"))) {
                 continue;
@@ -764,17 +694,14 @@ pub fn dir_fingerprint(dir: &Path) -> String {
     f
 }
 
-/// Whether a build from an archive that's no PAUSE release replaces the artifact at `dest`:
-/// when that was built from other bytes (another sha256), as the archive at a URL or a path
-/// can change. The same archive's build stays, for whoever is using it.
+/// The archive at a URL or a path can change. The same archive's build stays, for whoever is using it
 pub fn import_replaces(dest: &Path, sha256: Option<&str>) -> bool {
     let Some(ours) = sha256 else { return false };
     let theirs = crate::paths::read_json(&dest.join(INSTALL_JSON)).and_then(|v| v["sha256"].as_str().map(String::from));
     theirs.is_some_and(|t| t != ours)
 }
 
-/// When an artifact was put in the repository: its file list's modification time, which
-/// `import` writes last. A build made again at the same path has another.
+/// Its file list's modification time, which `import` writes last: a rebuild at the same path has another
 pub fn artifact_stamp(dir: &Path) -> String {
     match std::fs::metadata(dir.join(MANIFEST)).or_else(|_| std::fs::metadata(dir.join(INSTALL_JSON))) {
         Ok(m) => {
@@ -785,17 +712,13 @@ pub fn artifact_stamp(dir: &Path) -> String {
     }
 }
 
-/// An artifact a build may stand in for: imported whole (its manifest is written last
-/// before the rename that publishes it) and with its install.json
+/// The manifest is written last before the rename that publishes it
 fn complete(dir: &Path) -> bool {
     dir.join(MANIFEST).is_file() && dir.join(INSTALL_JSON).is_file()
 }
 
-/// Copy a build directory into the artifact repository. Returns the artifact, and whether
-/// it's this build: when a complete artifact of the dist is already there (another process
-/// built it at the same moment), the first copy wins and this one is dropped, unless
-/// `replace` (a forced rebuild, `--reinstall`, or a build that wasn't asked to reuse
-/// artifacts), which swaps it in atomically, by rename.
+/// Returns the artifact, and whether it's this build: when a complete artifact of the dist is
+/// already there (another process built it at the same moment), that one wins, unless `replace`.
 pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool, replace: bool) -> Result<(PathBuf, bool)> {
     let store = &artifact_dir(store, cpanid, distvname)?.parent().unwrap().to_path_buf();
     std::fs::create_dir_all(store)?;
@@ -805,15 +728,13 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     }
     let tmp = crate::atomic::temp_path(&dest);
     let _ = std::fs::remove_dir_all(&tmp);
-    // the build dir is disposable: move it (same filesystem under CARAVAN_HOME) and leave a
-    // symlink behind so the work dir still shows it; copy across filesystems
+    // move it when it's on the same filesystem, and leave a symlink so the work dir still shows it
     if !copy && crate::platform::rename(build_dir, &tmp).is_ok() {
         let _ = crate::platform::symlink_dir(&dest, build_dir);
     } else {
         copy_tree(build_dir, &tmp)?;
     }
     Manifest::scan(&tmp).write(&tmp)?;
-    // publish with one rename into a free name; a rebuild swaps atomically with the old one
     if crate::platform::rename(&tmp, &dest).is_err() {
         if !replace && complete(&dest) {
             // published by another process since the check above
@@ -833,15 +754,12 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     Ok((dest, true))
 }
 
-/// A dist's build lock in the artifact repository: an flock(2) on
-/// `<repo>/<cpanid>/.<distvname>.lock`, next to import's temp dirs, so two processes
-/// sharing CARAVAN_HOME build a dist once. The holder removes the file as it lets go (a
-/// crashed one lets go with its fd, and leaves the file for the next to remove); a lock
-/// taken on a file that's no longer at the path is dropped and taken again.
+/// An flock(2) on `<repo>/<cpanid>/.<distvname>.lock`, so two processes sharing CARAVAN_HOME
+/// build a dist once. The holder removes the file as it lets go, so a lock taken on a file
+/// that's no longer at the path is dropped and taken again.
 pub struct BuildLock {
     _file: std::fs::File,
     path: PathBuf,
-    /// the dist, for a waiter's status line
     pub name: String,
 }
 
@@ -850,7 +768,6 @@ impl BuildLock {
         Ok(artifact_dir(store, cpanid, distvname)?.with_file_name(format!(".{distvname}.lock")))
     }
 
-    /// Take the lock at `path`; without `wait`, None when another process holds it
     pub fn take(path: &Path, name: &str, wait: bool) -> std::io::Result<Option<BuildLock>> {
         loop {
             if let Some(d) = path.parent() {
@@ -870,7 +787,6 @@ impl BuildLock {
         }
     }
 
-    /// Let go of it: where to take it again, and the dist's name
     pub fn release(self) -> (PathBuf, String) {
         (self.path.clone(), self.name.clone())
     }
@@ -883,7 +799,6 @@ impl Drop for BuildLock {
     }
 }
 
-/// One file (a symlink is copied with the file it names, next to it)
 fn copy_tree_file(from: &Path, to: &Path) -> Result<()> {
     if from.is_symlink() {
         let link = std::fs::read_link(from)?;
@@ -902,9 +817,8 @@ fn copy_tree_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A file copied with its permissions and its modification time. On Linux a copy otherwise has
-/// the time it was made: in a copied build, a Makefile could be older than its Makefile.PL, and
-/// make would then remake it and fail.
+/// On Linux a copy otherwise has the time it was made: a copied Makefile could be older than its
+/// Makefile.PL, and make would then remake it and fail.
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
     let context = || format!("copying {}", from.display());
     std::fs::copy(from, to).with_context(context)?;
@@ -914,7 +828,6 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Recursive copy, keeping permissions, modification times and symlinks.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -934,14 +847,11 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The compiled extensions in an artifact's blib/arch (`auto/Foo/Foo.bundle`): files ending
-/// in the perl's `dlext` (or .so, .bundle and .dll when it has none), as blib/arch paths
 pub fn compiled_objects(a: &Artifact, dlext: &str) -> Vec<String> {
     let exts: Vec<String> = if dlext.is_empty() { ["so", "bundle", "dll"].map(String::from).to_vec() } else { vec![dlext.to_string()] };
     a.manifest().files("arch").iter().filter(|f| exts.iter().any(|e| f.rsplit_once('.').is_some_and(|(_, x)| x == e))).map(|f| format!("blib/arch/{f}")).collect()
 }
 
-/// An artifact's dist name without its version: `DBI`, `JSON-XS`
 pub fn dist_of(a: &Artifact) -> String {
     if !a.pathname().is_empty() {
         let d = crate::cooldown::dist_name(a.pathname());
@@ -956,8 +866,6 @@ pub fn dist_of(a: &Artifact) -> String {
     }
 }
 
-/// A pure-Perl install's check: the lines saying which of its builds, built now or
-/// reused, compiled XS anyway (one per dist, with its extensions). They install as they are.
 pub fn compiled_lines(arts: &[&Artifact], dlext: &str) -> Vec<String> {
     let mut bad: Vec<(String, Vec<String>)> = arts.iter().map(|a| (dist_of(a), compiled_objects(a, dlext))).filter(|(_, o)| !o.is_empty()).collect();
     bad.sort();
@@ -971,19 +879,15 @@ pub fn compiled_lines(arts: &[&Artifact], dlext: &str) -> Vec<String> {
         .collect()
 }
 
-/// Print `compiled_lines`, as warnings are (not with -q)
 pub fn warn_compiled(arts: &[&Artifact], dlext: &str) {
     print_clashes(&compiled_lines(arts, dlext).concat());
 }
 
-/// CARAVAN_TEST_SITE_DIR: an install base that stands in for every perl's site library, so the
-/// test suite can install "into the perl" without touching a real one. Not for users.
+/// For the test suite, to install "into the perl" without touching a real one. Not for users.
 pub fn test_site_dir() -> Option<PathBuf> {
     std::env::var_os("CARAVAN_TEST_SITE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// Run `f` on each item on up to 8 threads (one with par-rollout in `disable`); the first
-/// error is returned (the rest still run).
 pub fn par_each<T: Sync>(settings: &crate::settings::Settings, items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
     let n = if settings.disabled("par-rollout") { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8).min(items.len()) };
     if n <= 1 {
@@ -1010,7 +914,7 @@ pub fn par_each<T: Sync>(settings: &crate::settings::Settings, items: &[T], f: i
     }
 }
 
-/// `p` with its `.` and `..` components resolved by name, as `$ORIGIN/..` is
+/// By name, as `$ORIGIN/..` is
 pub(crate) fn normalize_path(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
@@ -1025,7 +929,6 @@ pub(crate) fn normalize_path(p: &Path) -> PathBuf {
     out
 }
 
-/// `to` relative to the directory `from` (both absolute)
 pub(crate) fn relative_path(from: &Path, to: &Path) -> PathBuf {
     let f: Vec<_> = from.components().collect();
     let t: Vec<_> = to.components().collect();
@@ -1040,20 +943,16 @@ pub(crate) fn relative_path(from: &Path, to: &Path) -> PathBuf {
     out
 }
 
-/// Where a build's configured metadata is, in the order it's read: the copy save_meta makes
-/// in blib/meta (always JSON, converted from MYMETA.yml when that's all the configure
-/// wrote), then the build dir's own MYMETA.json, then MYMETA.yml (an artifact saved before
-/// blib/meta got the converted copy).
+/// In the order they're read: the copy save_meta makes (always JSON) first, MYMETA.yml last (an
+/// artifact saved before blib/meta got the converted copy)
 pub const META_FILES: &[&str] = &["blib/meta/MYMETA.json", "MYMETA.json", "MYMETA.yml"];
 
-/// A build's (or an artifact's) configured metadata: the first of [`META_FILES`] that exists.
 pub fn load_meta(dir: &Path) -> Option<Meta> {
     Meta::load_first(dir, META_FILES).map(|(_, m)| m)
 }
 
-/// A perl requirement in the decimal form MYMETA has after Makefile.PL (`v5.8.1` and
-/// `5.8.1` -> `5.008001`), so a statically installed dist, whose requirements come from
-/// META, is recorded the way Carmel records it. Anything else is left as it is.
+/// The form MYMETA has after Makefile.PL (`v5.8.1` -> `5.008001`), so a statically installed
+/// dist, whose requirements come from META, is recorded the way Carmel records it.
 pub fn decimal_perl_version(req: &str) -> String {
     let v = req.trim();
     if v.contains([' ', ',', '<', '>', '=', '!']) {
@@ -1081,8 +980,6 @@ mod configure_requirement_tests {
     use super::Artifact;
     use serde_json::json;
 
-    /// What a build asks for to configure: its META, MYMETA and install.json's
-    /// configure requirements, and whether a distroprefs document applied
     fn asked(name: &str, meta: Option<serde_json::Value>, mymeta: serde_json::Value, ran_with: serde_json::Value, prefs: bool) -> Vec<(String, String)> {
         let d = std::env::temp_dir().join(format!("caravan-configure-reqs-{}-{name}", std::process::id())).join("Foo-1");
         let _ = std::fs::remove_dir_all(&d);
@@ -1109,12 +1006,9 @@ mod configure_requirement_tests {
     #[test]
     fn meta_decides_not_what_configure_wrote() {
         assert_eq!(asked("raised", Some(json!({"C": "0.08"})), json!({"C": "0.12"}), json!({"C": "0.08"}), false), one("C", "0.08"));
-        // Module::Build's own version, for a Build.PL that declares none
         assert_eq!(asked("implicit", Some(json!({})), json!({"Module::Build": "0.42"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0"));
         assert_eq!(asked("no-meta", None, json!({"Module::Build": "0.42"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0"));
-        // the Build.PL's own
         assert_eq!(asked("build-pl", None, json!({"Module::Build": "0.4232"}), json!({"Module::Build": "0.38"}), false), one("Module::Build", "0.4232"));
-        // only the Makefile.PL names it
         assert_eq!(asked("makefile", None, json!({"C": "0.5"}), json!({}), false), one("C", "0.5"));
     }
 
@@ -1122,7 +1016,6 @@ mod configure_requirement_tests {
     fn distroprefs_depends_stay() {
         assert_eq!(asked("prefs", Some(json!({"C": "0.08"})), json!({"C": "0.10"}), json!({"C": "0.10"}), true), one("C", "0.10"));
         assert_eq!(asked("prefs-new", Some(json!({})), json!({"C": "0.10"}), json!({"C": "0.10"}), true), one("C", "0.10"));
-        // a version the configure wrote, in a build with some other recipe
         assert_eq!(asked("prefs-raised", Some(json!({"C": "0.08"})), json!({"C": "0.12"}), json!({"C": "0.08"}), true), one("C", "0.08"));
     }
 }
@@ -1167,11 +1060,9 @@ mod import_tests {
         assert!(!ours);
         assert_eq!(a, b);
         assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "first");
-        // a forced rebuild replaces it
         let (_, ours) = import(&build(&t, "c", "third"), &store, "AU", "Foo-1", false, true).unwrap();
         assert!(ours);
         assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "third");
-        // and so does any build over an incomplete one (no install.json)
         std::fs::remove_file(a.join(crate::store::INSTALL_JSON)).unwrap();
         let (_, ours) = import(&build(&t, "d", "fourth"), &store, "AU", "Foo-1", false, false).unwrap();
         assert!(ours);
@@ -1190,20 +1081,16 @@ mod import_tests {
             std::fs::write(from.join(f), f).unwrap();
             std::fs::File::options().write(true).open(from.join(f)).unwrap().set_modified(at(secs)).unwrap();
         }
-        // a release's files can be read-only
         let mut perm = std::fs::metadata(from.join("Makefile.PL")).unwrap().permissions();
         perm.set_readonly(true);
         std::fs::set_permissions(from.join("Makefile.PL"), perm).unwrap();
         super::copy_tree(&from, &t.join("tree")).unwrap();
-        // this one leaves the top directory's Makefile out, as a build made it
         super::clean_source_copy(&from, &t.join("source")).unwrap();
         for (f, secs) in [("tree/Makefile.PL", 1_000_000_000), ("tree/Makefile", 1_000_000_001), ("tree/sub/Makefile", 1_000_000_002), ("source/Makefile.PL", 1_000_000_000)] {
             assert_eq!(std::fs::metadata(t.join(f)).unwrap().modified().unwrap(), at(secs), "{f}");
         }
     }
 
-    /// an interrupted import's staging copy (`.<dist>.tmp.*`, blib/meta and all) and a build
-    /// lock aren't artifacts
     #[test]
     fn load_skips_dot_names() {
         let t = crate::testutil::TempDir::new("load-dots");
@@ -1226,7 +1113,6 @@ mod import_tests {
         }
     }
 
-    /// a staging copy is removed only when its process is gone and it's an hour old
     #[test]
     fn stale_staging_copies() {
         let t = crate::testutil::TempDir::new("load-stale");
@@ -1242,13 +1128,10 @@ mod import_tests {
         assert!(super::stale_staging_at(&dead, later));
         assert!(!super::stale_staging_at(&mine, later), "a live process's is kept");
         assert!(!super::stale_staging_at(&other, later), "a name import doesn't make is kept");
-        // load removes only what's stale now: all of them are recent
         super::Repository::load(&t.join("store"), &crate::settings::Settings::env());
         assert!(dead.is_dir() && mine.is_dir() && other.is_dir());
     }
 
-    /// A cpanid or distvname from an index or a META names one directory in the
-    /// repository, never one outside it
     #[test]
     fn artifact_dir_components() {
         let repo = Path::new("/r/builds");
@@ -1272,7 +1155,6 @@ mod import_tests {
         assert_eq!((p.as_path(), name.as_str()), (path.as_path(), "Foo-1"));
         // (Windows can't remove an open file for the next holder to make anew: it stays)
         assert!(cfg!(windows) || !path.exists(), "the holder removes the file as it lets go");
-        // a waiter that locked the removed file takes the new one
         let first = BuildLock::take(&path, "Foo-1", false).unwrap().expect("free");
         let waiter = std::thread::spawn({
             let path = path.clone();
@@ -1282,7 +1164,6 @@ mod import_tests {
         drop(first);
         assert!(waiter.join().unwrap());
         assert!(cfg!(windows) || !path.exists());
-        // and it's free again once the waiter's is dropped
         assert!(BuildLock::take(&path, "Foo-1", false).unwrap().is_some());
     }
 }

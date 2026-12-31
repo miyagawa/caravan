@@ -8,14 +8,11 @@ pub struct Dep {
     pub version: String,
     pub original_version: Option<String>,
     pub typ: String, // requires / recommends / suggests
-    /// cpanfile options: where to get it from
     pub dist: Option<String>,
     pub mirror: Option<String>,
     pub url: Option<String>,
-    /// cpanfile `git => URL, ref => REF`
     pub git: Option<String>,
     pub git_ref: Option<String>,
-    /// the phases that ask for it (`store::phase` bits)
     pub phases: u8,
 }
 
@@ -33,7 +30,6 @@ impl Dep {
     pub(super) fn requires_version(&self) -> &str {
         self.original_version.as_deref().unwrap_or(&self.version)
     }
-    /// Where it says the module comes from
     pub(super) fn origin(&self) -> Origin<'_> {
         Origin { dist: self.dist.as_deref(), mirror: self.mirror.as_deref(), url: self.url.as_deref(), git: self.git.as_deref(), git_ref: self.git_ref.as_deref() }
     }
@@ -47,10 +43,8 @@ impl Dep {
     }
 }
 
-/// The dependencies of these phases, of each relationship caravan installs (`types`: requires,
-/// and recommends or suggests when asked; never conflicts), merged as cpanm's
-/// merged_requirements: Err on a requirement two phases can't share, or one that doesn't
-/// parse, for the caller to fail the dist with (cpanm croaks).
+/// Never conflicts. Err on a requirement two phases can't share, or one that doesn't parse, for the
+/// caller to fail the dist with (cpanm croaks).
 pub(super) fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[String]) -> Result<Vec<Dep>, String> {
     let mut deps = vec![];
     for typ in types {
@@ -63,7 +57,6 @@ pub(super) fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[Str
 }
 
 /// cpanm's bundle_deps: the modules listed in the `=head1 CONTENTS` POD of the bundle's .pm
-/// (`Module [version] [- comment]` lines).
 pub(super) fn bundle_deps(dir: &Path, module: &str) -> Vec<Dep> {
     fn pms(d: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(d) else { return };
@@ -129,17 +122,13 @@ pub(super) fn upgrade_toolchain(deps: &mut Vec<Dep>) {
 }
 
 impl Engine {
-    /// Install `deps` for the task, then go on with `then`, which finds in `deps_ok`
-    /// whether they all installed (when not, the bailout is already said)
     pub(super) fn deps_await(&self, mut w: Box<Work>, target: &str, deps: Vec<Dep>, urgent: bool, then: Cont) -> Next {
         let dw = self.deps_begin(&mut w.job, w.id, w.depth, target, deps, urgent, then);
         w.wait = Some(dw);
         self.deps_poll(w)
     }
 
-    /// The dependencies among `deps` that need installing (cpanm's install_deps), started:
-    /// all at once, or the first of them with `-j1`. `urgent`: the dist can't configure
-    /// without them, so they go first.
+    /// `urgent`: the dist can't configure without them, so they go first
     #[allow(clippy::too_many_arguments)]
     pub(super) fn deps_begin(&self, job: &mut Job, id: TaskId, depth: usize, target: &str, deps: Vec<Dep>, urgent: bool, then: Cont) -> DepWait {
         let mut install: Vec<&Dep> = vec![];
@@ -162,13 +151,10 @@ impl Engine {
         }
 
         if !install.is_empty() {
-            // cpanm prints this unless --quiet; caravan shows it with --verbose (the main CLI's -v), since
-            // most dependencies come from the artifact repository and the line is mostly noise
             job.detail(&format!("==> Found dependencies: {}\n", install.iter().map(|d| d.module.as_str()).collect::<Vec<_>>().join(", ")));
         }
 
-        // this job's build lock isn't held while it waits for others (one of them may be
-        // waiting for it, in another process)
+        // not held while it waits for others: one of them may be waiting for it, in another process
         let held = if install.is_empty() { None } else { job.build_lock.take().map(|l| l.release()) };
         let mut reqs: Vec<DepReq> = install.iter().map(|d| DepReq::new(&d.module, Some(&d.version), Some(d))).collect();
         let sequential = reqs.len() == 1 || self.opts.jobs == 1;
@@ -177,8 +163,6 @@ impl Engine {
         DepWait { reqs, fail, sequential, urgent, held, announced: false, unlock: false, job: None, target: target.to_string(), then }
     }
 
-    /// The task's dependencies are done, or some are: wait for the rest, then take the
-    /// build lock again and go on
     pub(super) fn deps_poll(&self, mut w: Box<Work>) -> Next {
         let Some(mut dw) = w.wait.take() else { return Next::Done(w, DepOutcome::Failed) };
         let pending = self.reqs_poll(&mut dw.reqs, Some(w.id), w.depth + 1, dw.urgent, dw.sequential);
@@ -192,7 +176,6 @@ impl Engine {
         if let Some((path, name)) = dw.held.take() {
             match self.take_build_lock(&path, &name) {
                 Ok(lock) => w.job.build_lock = lock,
-                // another process took it meanwhile: it's building the dist
                 Err(_) => {
                     if !std::mem::replace(&mut dw.announced, true) {
                         w.job.emit(&Event::WaitingForBuild { dist: &name });
@@ -211,8 +194,6 @@ impl Engine {
             job.fail(&format!("Bailing out the installation for {}.", dw.target), true);
             self.failures.lock().unwrap().bailed.insert(dw.target.clone(), fail);
         }
-        // what was installed for another job of the task (the requirements that install
-        // alongside its build) is the task's
         if let Some(own) = own {
             for p in own.closure {
                 if !w.job.closure.contains(&p) {
@@ -225,12 +206,9 @@ impl Engine {
         (dw.then)(self, w)
     }
 
-    /// Whether the dependencies installed, and what didn't
     fn deps_finish(&self, job: &mut Job, dw: &DepWait) -> (bool, Vec<String>) {
         let mut fail = dw.fail.clone();
         if self.opts.scandeps {
-            // `caravan lib install --dry-run` fails as the install would: a required module that
-            // can't be found, or the perl a dist needs (nothing installed, so the outcomes decide)
             for r in &dw.reqs {
                 if let Some(dep) = &r.dep
                     && dep.is_requirement()
@@ -241,7 +219,6 @@ impl Engine {
             }
             return (fail.is_empty(), fail);
         }
-        // nothing was installed anywhere: the outcomes are the answer
         let closures = self.closures.lock().unwrap();
         for r in &dw.reqs {
             if let DepOutcome::Artifact(p) = r.outcome() {
@@ -293,8 +270,8 @@ impl Engine {
             .collect()
     }
 
-    /// Menlo's merge_with_cpanfile: the root cpanfile's requirements and options apply to
-    /// every dependency found later.
+    /// Menlo's merge_with_cpanfile: the root cpanfile's requirements and options apply to every
+    /// dependency found later
     pub(super) fn merge_with_cpanfile(&self, deps: &mut [Dep], is_cpanfile: bool) {
         if !is_cpanfile
             && let Some(reqs) = self.cpanfile_requirements.lock().unwrap().as_mut() {
@@ -323,9 +300,8 @@ impl Engine {
         }
     }
 
-    /// A dist that lists its own packages as prereqs (Bundle::CPAN does) can't have them
-    /// installed first: they're dropped, as cpanminus PR #503 does, when the dist has the
-    /// package's own .pm file
+    /// A dist that lists its own packages as prereqs (Bundle::CPAN does) can't have them installed
+    /// first: they're dropped, as cpanminus PR #503 does
     pub(super) fn drop_own_packages(&self, job: &mut Job, dir: &Path, b: &Build, deps: &mut Vec<Dep>) {
         // a .pm file that could hold the package, before reading packages (a perl run)
         let files = || crate::pmfile::list_files(dir);
@@ -344,9 +320,8 @@ impl Engine {
                 self.provides_for(dir, &b.meta)
             }
         };
-        // its own: the package's .pm is in the dist (Foo/Bar.pm, or Bar.pm at the top). A
-        // package the dist declares in some other file (AppConfig-MyFile's MyFile.pm adds a
-        // method to `package AppConfig`) belongs to another dist, which is still needed
+        // a package the dist declares in some other file (AppConfig-MyFile's MyFile.pm adds a method to
+        // `package AppConfig`) belongs to another dist, which is still needed
         let is_own = |d: &Dep| {
             own.get(&d.module).is_some_and(|p| {
                 let path = crate::module_name::to_file(&d.module);
@@ -365,10 +340,8 @@ impl Engine {
         job.chat(&format!("! {name} specifies its own modules as dependencies.\n! Omitting the following module(s) from the list of dependencies to be installed: {}.\n", mine.join(", ")));
     }
 
-    /// cpanm's extract_meta_prereqs: the first of MYMETA.json, MYMETA.yml (then META.json,
-    /// META.yml for a static META) that exists; if that one doesn't load, no deps. Features
-    /// are chosen from that file's own (a Makefile.PL may add some to MYMETA).
-    /// The dist's requirements in `phases`; `warn`: say so when configure wrote no MYMETA
+    /// cpanm's extract_meta_prereqs: if the first file that exists doesn't load, no deps. Features are
+    /// chosen from that file's own (a Makefile.PL may add some to MYMETA).
     pub(super) fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize, phases: &[&str], warn: bool) -> Result<Vec<Dep>, String> {
         let mut names = vec!["MYMETA.json", "MYMETA.yml"];
         if meta.dynamic_config == Some(false) {
@@ -394,8 +367,7 @@ impl Engine {
                 }
             }
         }
-        // (with no build script at all, the caller says that instead)
-        // always, naming the dist, as its dependencies are then left out
+        // with no build script at all, the caller says that instead
         if warn && (dir.join("Makefile.PL").exists() || dir.join("Build.PL").exists()) {
             let name = crate::paths::file_name(dir);
             job.fail(&format!("{name}: No MYMETA file is found after configure, so its dependencies aren't installed. Its toolchain is too old?"), true);
@@ -418,7 +390,6 @@ mod tests {
         p.add("runtime", "requires", "Net::HTTP", ">= 0, != 6.04");
         p.add("build", "requires", "Net::HTTP", "6");
         let all = ["requires".to_string(), "recommends".to_string(), "suggests".to_string()];
-        // a dist's `conflicts` that can't merge fail nothing: they aren't merged
         let deps = deps_from_prereqs(&p, &["build", "runtime"], &all).unwrap();
         assert_eq!(deps.iter().map(|d| (d.module.as_str(), d.version.as_str())).collect::<Vec<_>>(), [("Bar", "== 1.0"), ("Net::HTTP", ">= 6, != 6.04")]);
         assert!(deps.iter().all(|d| d.module != "Gone"));

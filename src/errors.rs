@@ -2,8 +2,7 @@
 
 use std::process::ExitCode;
 
-/// The candidate a mistyped command or option most likely meant: the nearest within two
-/// edits (a swap of two neighbours is one), none when two are as near
+/// The nearest within two edits (a swap of two neighbours is one), none when two are as near
 pub(crate) fn did_you_mean<'a>(word: &str, candidates: &[&'a str]) -> Option<&'a str> {
     // optimal string alignment distance
     fn distance(a: &[char], b: &[char]) -> usize {
@@ -34,9 +33,6 @@ pub(crate) fn did_you_mean<'a>(word: &str, candidates: &[&'a str]) -> Option<&'a
     }
 }
 
-/// A usage error of the main CLI's own argument parsers (add, remove, update, diff, perl ...),
-/// said as clap says its own: the argument, the one it most likely meant, the command's usage
-/// line, and exit status 2
 #[derive(Debug)]
 pub(crate) struct UsageError(pub(crate) String);
 
@@ -49,8 +45,6 @@ impl std::fmt::Display for UsageError {
 impl std::error::Error for UsageError {}
 
 impl UsageError {
-    /// `arg` isn't an option of the command whose help starts with the `usage` line
-    /// (`Usage: caravan add [OPTIONS] MODULE...`); `known`: its options, for the tip
     pub(crate) fn unexpected(arg: &str, known: &[&str], usage: &str) -> UsageError {
         let name = arg.split('=').next().unwrap_or(arg);
         let tip = did_you_mean(name, known).map(|g| format!("  tip: a similar argument exists: '{g}'\n\n")).unwrap_or_default();
@@ -58,45 +52,37 @@ impl UsageError {
         UsageError(format!("error: unexpected argument '{arg}' found\n\n{tip}{usage}\n\nFor more information, try '--help'.\n"))
     }
 
-    /// `opt` (as its help names it: `--phase <NAME>`) was given no value
     pub(crate) fn missing_value(opt: &str) -> UsageError {
         UsageError(format!("error: a value is required for '{opt}' but none was supplied\n\nFor more information, try '--help'.\n"))
     }
 
-    /// `value` isn't one `opt` takes (`why`: what it takes)
     pub(crate) fn invalid_value(value: &str, opt: &str, why: &str) -> UsageError {
         UsageError(format!("error: invalid value '{value}' for '{opt}': {why}\n\nFor more information, try '--help'.\n"))
     }
 
-    /// The command whose usage line is `usage` was given none of the arguments it needs
-    /// (`what`: as the usage names them, `<MODULE>...`)
     pub(crate) fn missing_required(what: &str, usage: &str) -> UsageError {
         let usage = usage.lines().next().unwrap_or(usage);
         UsageError(format!("error: the following required arguments were not provided:\n  {what}\n\n{usage}\n\nFor more information, try '--help'.\n"))
     }
 
-    /// `word` isn't one of the `commands` of the command whose help starts with `usage`
     pub(crate) fn unrecognized_subcommand(word: &str, commands: &[&str], usage: &str) -> UsageError {
         let tip = did_you_mean(word, commands).map(|g| format!("  tip: a similar subcommand exists: '{g}'\n\n")).unwrap_or_default();
         let usage = usage.lines().next().unwrap_or(usage);
         UsageError(format!("error: unrecognized subcommand '{word}'\n\n{tip}{usage}\n\nFor more information, try '--help'.\n"))
     }
 
-    /// A usage error in its own words
     pub(crate) fn message(msg: &str) -> UsageError {
         UsageError(format!("error: {msg}\n"))
     }
 
-    /// Print it, for the status to exit with
     pub(crate) fn print(&self) -> ExitCode {
         eprint!("{}", self.0);
         ExitCode::from(2)
     }
 }
 
-/// A fatal error of the main CLI, as printed: one `error: ` before its first line.
-/// A prefix the message already has (`error: `, or the `! ` of a warning) is replaced, and
-/// its other lines lose their `! `; it ends with one newline unless it ends with more
+/// One `error: ` before the first line, replacing a prefix the message has; the other lines
+/// lose their `! `
 pub(crate) fn error_text(msg: &str) -> String {
     // a usage line is printed as it is
     if msg.starts_with("Usage: ") {
@@ -125,13 +111,10 @@ pub(crate) fn error_text(msg: &str) -> String {
     out
 }
 
-/// An `error: ` line in the main CLI's style, as clap and cargo write theirs: lower case after
-/// `error: `. Many messages are shared with the front ends, which keep their tools' wording
-/// (Carmel's "Can't find a module named ..."), so the main CLI lower-cases them as it prints
-/// them: only those starting with one of caravan's own message openings, which no interpolated
-/// value can look like (an apostrophe, or more than one word: a module may be named `Run` or
-/// `No`). They're written without a trailing full stop: one here
-/// could belong to a path or perl's own message.
+/// Lower case after `error: `, as clap and cargo write theirs. Many messages keep the front
+/// ends' wording, so only caravan's own openings are lower-cased: a module may be named `Run`
+/// or `No`.
+/// A trailing full stop stays: it could belong to a path or perl's own message.
 fn error_style(line: &str) -> String {
     const OPENINGS: &[&str] = &[
         "Can't ", "Couldn't ", "There's ", "Cannot fetch ", "Could not parse ", "The cpanfile ", "The update for ", "No advisory data ", "No upgraded dist ", "No test suite ", "No cached copy ",
@@ -144,12 +127,10 @@ fn error_style(line: &str) -> String {
     line.to_string()
 }
 
-/// Print a fatal error of the main CLI ([`error_text`]) on stderr
 pub(crate) fn print_error(msg: impl std::fmt::Display) {
     eprint!("{}", error_text(&msg.to_string()));
 }
 
-/// Print a fatal error of the main CLI, for the status to exit with
 pub(crate) fn exit_with(status: u8, msg: impl std::fmt::Display) -> ExitCode {
     print_error(msg);
     ExitCode::from(status)
@@ -166,13 +147,11 @@ mod tests {
         assert_eq!(error_text("! a warning's prefix"), "error: a warning's prefix\n");
         assert_eq!(error_text("! Can't write to x.\n! Install elsewhere:\n!   caravan lib install -l ~/perl5 M"), "error: can't write to x.\nInstall elsewhere:\n  caravan lib install -l ~/perl5 M\n");
         assert_eq!(error_text("needs a project.\n\n  caravan init\n"), "error: needs a project.\n\n  caravan init\n");
-        // lower case after `error: `, for caravan's own openings only: never a name
         assert_eq!(error_text("Can't find a module named 'Foo' in the cpanfile dependencies\n"), "error: can't find a module named 'Foo' in the cpanfile dependencies\n");
         assert_eq!(error_text("The cpanfile has no feature 'x'"), "error: the cpanfile has no feature 'x'\n");
         assert_eq!(error_text("Run is given more than once: give one requirement for it"), "error: Run is given more than once: give one requirement for it\n");
         assert_eq!(error_text("No isn't on CPAN"), "error: No isn't on CPAN\n");
         assert_eq!(error_text("No::Such isn't on CPAN"), "error: No::Such isn't on CPAN\n");
-        // a full stop that may be a value's is kept
         assert_eq!(error_text("cpanfile: syntax error at cpanfile line 3."), "error: cpanfile: syntax error at cpanfile line 3.\n");
         assert_eq!(error_text("error: A failed\nerror: Can't B\n"), "error: A failed\nerror: can't B\n");
         assert_eq!(error_text("error: A failed\nerror: B failed\n"), "error: A failed\nerror: B failed\n");
@@ -191,9 +170,7 @@ mod tests {
         assert_eq!(did_you_mean("lsit", &cmds), Some("list"));
         assert_eq!(did_you_mean("instal", &cmds), Some("install"));
         assert_eq!(did_you_mean("pni", &cmds), Some("pin"));
-        // as near to two: no guess
         assert_eq!(did_you_mean("ab", &["ax", "ay"]), None);
-        // a one-letter word isn't anything's typo
         assert_eq!(did_you_mean("x", &["ls"]), None);
     }
 }

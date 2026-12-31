@@ -12,29 +12,22 @@ pub(crate) fn strip_illegal(e: &str) -> String {
     e.split_once(": ").map(|(_, r)| r.to_string()).unwrap_or_else(|| e.to_string())
 }
 
-/// `caravan update`: what its lookups found to move
 #[derive(Default)]
 pub(super) struct UpdatePicks {
-    /// the modules it re-picks, whose pins aren't left to core while it resolves, so it
-    /// takes the release the floor perl would; the install then leaves the new pin to core
-    /// if core is newer (`core_regraph`). Only the ones whose lookup asks for another release
-    /// than the pinned one: an unchanged pin stays with core.
+    /// the modules whose pins aren't left to core while it resolves, so an update gives the same
+    /// snapshot on every perl; the install then leaves the new pin to core if core is newer
+    /// (`core_regraph`)
     pub(super) repick: RefCell<Vec<String>>,
-    /// of `repick`, the pinned modules named without a version: the walk takes a release for
-    /// them though core satisfies the update's new minimum (`Resolver::repin`), so the pin
-    /// moves forward instead of going to core
+    /// of `repick`, the pinned modules named without a version: the walk takes a release for them
+    /// though core satisfies the update's new minimum (`Resolver::repin`)
     pub(super) repin: RefCell<HashSet<String>>,
-    /// a package of a pinned module's release, required so the release moves on (the pinned
-    /// module has no version), and pinned to the same index for the run
+    /// a package required because the pinned module has no version, pinned to the same index
     pub(super) index_pins: RefCell<BTreeMap<String, crate::indexes::Index>>,
 }
 
 impl App {
     pub(super) fn cmd_update(&self, modules: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to update yet: run `caravan install` first\n", self.snapshot_name()))?;
-        // a module whose lookup asks for another release than its pin is re-picked against
-        // the floor, though this perl's core satisfies it (`repick`, set as update_or_install
-        // looks it up): an update gives the same snapshot on every perl
         self.update_or_install(Some(&snapshot), modules)?;
         if crate::audit::passive_enabled() {
             match self.advisory_data(crate::audit::Fetch::Refresh) {
@@ -46,7 +39,6 @@ impl App {
     }
 
     pub(super) fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
-        // an update asks the git sources it updates for their ref's commit again
         if let Some(s) = snapshot {
             *self.state.git.refresh.borrow_mut() = git_refresh(s, args);
         }
@@ -63,7 +55,6 @@ impl App {
     }
 }
 
-/// The git sources an update of `args` (all of them for none) asks again
 fn git_refresh(snapshot: &Snapshot, args: &[String]) -> GitRefresh {
     if args.is_empty() {
         return GitRefresh::All;
@@ -81,19 +72,16 @@ fn distvname(distfile: &str) -> String {
     crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(distfile)).distvname
 }
 
-/// An update's lookups: the requirements they raise to the releases it takes
 struct Update<'a> {
     app: &'a App,
     snapshot: Option<&'a Snapshot>,
     /// the cpanfile's, with a floor for each module that moves
     requirements: Requirements,
-    /// what the walk over the builds ended up asking of each module: the cpanfile's
-    /// requirement merged with the dependencies' (and their tests', with lock-test-deps)
+    /// the cpanfile's requirements merged with the dependencies'
     walked: Requirements,
 }
 
 impl Update<'_> {
-    /// `caravan update MODULE` or `MODULE@VERSION`
     fn check_named(&mut self, arg: &str) -> Result<()> {
         let (module, version) = match arg.split_once('@') {
             Some((m, v)) => (m, Some(format!("== {v}"))),
@@ -105,25 +93,17 @@ impl Update<'_> {
         self.check(module, true, version)
     }
 
-    /// Every dist the tree reaches through the artifact repository's builds, and the
-    /// requirements nothing built provides yet
     fn check_all(&mut self) -> Result<()> {
         let (mut checks, mut missing) = self.walk()?;
-        // an artifact repository without the snapshot's builds (a fresh machine, another perl) stops the walk
-        // at the cpanfile's own requirements, and the update would leave every other dist where the
-        // snapshot has it: build the snapshot first, then walk the whole tree
+        // without the snapshot's builds (a fresh machine, another perl) the walk stops at the
+        // cpanfile's own requirements, so build the snapshot first
         if let Some(s) = self.snapshot
             && missing.map.keys().any(|m| s.find_module(m).is_some())
         {
             self.app.install(self.requirements.clone(), self.snapshot)?;
             (checks, missing) = self.walk()?;
         }
-        // caravan and carton: on the first install, a requirement core satisfies stays with core,
-        // as it does on an install with a snapshot (Carton #125), rather than going to CPAN's
-        // latest when that's newer than this perl's core; Carmel takes the latest. caravan's
-        // update keeps on core what was on core before it: a requirement the
-        // snapshot doesn't pin. One pinned from CPAN keeps updating, and naming it
-        // (`caravan update Time::Local`) takes CPAN's release.
+        // a requirement core satisfies stays with core, unless the snapshot pins it (Carton #125)
         let core = self.app.core();
         missing.map.retain(|m, want| {
             if self.snapshot.is_some_and(|s| s.find_module(m).is_some()) {
@@ -133,7 +113,6 @@ impl Update<'_> {
             !Requirement::parse(want).is_ok_and(|r| r.accepts_str(crate::version::or_zero(v)))
         });
         checks.extend(missing.map.keys().cloned());
-        // under a cooldown, when each release was released, asked all at once
         if self.app.ctx.settings.cooldown().active() {
             self.prefetch_dates(&checks);
         }
@@ -143,15 +122,12 @@ impl Update<'_> {
         Ok(())
     }
 
-    /// The modules to look up, one for each dist the walk reaches, and the requirements it
-    /// found no build for
     fn walk(&mut self) -> Result<(Vec<String>, Requirements)> {
         let missing = std::cell::RefCell::new(self.requirements.clone());
         let mut checks: Vec<String> = vec![];
         let repo = self.app.repo();
         let mut root = self.requirements.clone();
         let mut resolver = self.app.resolver(&repo, self.snapshot);
-        // the test-only pins are updated like the others
         if self.app.test_edges() {
             self.app.walk_test_edges(&mut resolver)?;
         }
@@ -161,15 +137,12 @@ impl Update<'_> {
                 for pkg in a.provides().keys() {
                     missing.borrow_mut().map.remove(pkg);
                 }
-                // a package the dist provides that's pinned to an index: that index has
-                // its releases, whichever package names them
                 let pinned = self.app.index_set().and_then(|set| a.provides().keys().find(|p| set.pin(p).is_some()).cloned());
                 checks.push(pinned.unwrap_or_else(|| a.package().to_string()));
             },
             &mut |m, v, _| missing.borrow_mut().add(m, v),
         )?;
-        // a pin left to core on this perl is updated like any other: checked, and
-        // re-picked against the floor when there's another release (`repick`)
+        // a pin left to core on this perl is updated like any other
         if let Some(s) = self.snapshot {
             for d in s.dists.iter().filter(|d| resolver.on_core.borrow().contains(&d.name)) {
                 for pkg in d.provides.keys() {
@@ -189,9 +162,7 @@ impl Update<'_> {
         let lookups = self.app.lookups();
         let wanted = |m: &str, f: &crate::index::Found| self.app.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)));
         let paths: std::collections::BTreeSet<String> = match self.app.index_set() {
-            // the main CLI's indexes: each module's latest, from the index that has it
             Some(_) => checks.iter().filter_map(|m| lookups.latest(m).map(|(f, _)| f).filter(|f| wanted(m, f))).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect(),
-            // the mirrors: the first index that loads, for them all
             None => {
                 let index = lookups.mirrors.iter().find_map(|m| lookups.mirror_index(m).ok());
                 checks.iter().filter_map(|m| index.as_ref()?.lookup(m).filter(|f| wanted(m, f))).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect()
@@ -201,7 +172,6 @@ impl Update<'_> {
         crate::cooldown::prefetch_dates(&self.app.http, &cache_dir(), &paths);
     }
 
-    /// A module whose lookup asks for another release than its pin
     fn repick(&self, module: &str, exact: bool) {
         let picks = &self.app.state.update;
         picks.repick.borrow_mut().push(module.to_string());
@@ -210,10 +180,8 @@ impl Update<'_> {
         }
     }
 
-    /// What's asked of `module`, when it's anything. An update stays within the cpanfile's
-    /// range rather than conflicting with it and within what the dependencies ask of the
-    /// module: the newest release isn't a minimum where one of them rules it out (A needs
-    /// Foo < 2, and CPAN has Foo 2)
+    /// The newest release isn't a minimum where a dependency rules it out (A needs Foo < 2, and CPAN
+    /// has Foo 2)
     fn range(&self, module: &str) -> Option<String> {
         let mut both = Requirements::default();
         both.add(module, self.requirements.get(module).unwrap_or("0"));
@@ -223,9 +191,7 @@ impl Update<'_> {
         both.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from)
     }
 
-    /// Where `module` was looked for, for "Can't find" messages
     fn place(&self, module: &str) -> String {
-        // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN"
         let sources = self.app.sources();
         match (self.app.index_set().is_some(), self.app.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal)) {
             (true, _) => match self.app.owning_index(module) {
@@ -237,13 +203,12 @@ impl Update<'_> {
         }
     }
 
-    /// Look `module` up, and require the release found; `in_args`: the command named it
+    /// `in_args`: the command named `module`
     fn check(&mut self, module: &str, in_args: bool, version: Option<String>) -> Result<()> {
         if module == "perl" {
             return Ok(());
         }
-        // the cpanfile's `dist`, `url` or `git` decides the release: CPAN's latest isn't a
-        // floor on it (one the pinned build doesn't meet would fail the resolve)
+        // CPAN's latest isn't a floor on a release the cpanfile's `dist`, `url` or `git` decides
         if version.is_none() {
             let repo = self.app.repo();
             if self.app.resolver(&repo, None).pin_for(module).is_some() {
@@ -251,8 +216,6 @@ impl Update<'_> {
             }
         }
         let range = if version.is_none() { self.range(module) } else { None };
-        // the newest release on CPAN (or the project's mirror) that fits, and that the
-        // cooldown allows: which perl it needs is its META's to say, once it's fetched
         let found = self.app.lookups().newest(module, version.as_deref().or(range.as_deref()), &mut |line| crate::event::say(line));
         let Ok(found) = found else {
             if let Err(crate::resolve::picker::Unfit::Unreachable(e)) = &found {
@@ -268,12 +231,9 @@ impl Update<'_> {
             return Ok(());
         }
         let pinned = self.snapshot.and_then(|s| s.find_module(module));
-        // the index the module is pinned to: it owns the module's release, so a
-        // package of that release is looked up there too, in a full update as well
         let pin = self.app.index_set().and_then(|set| set.pin(module)).cloned();
         if version.is_none() && (in_args || pin.is_some()) {
-            // a named module the snapshot has at the newest release it can take: say so,
-            // rather than finishing with no change listed (Carton #218)
+            // say so, rather than finishing with no change listed (Carton #218)
             if pinned.is_some_and(|d| d.name == found_dist) {
                 if in_args {
                     let within = range.as_deref().map(|r| format!(" the cpanfile's {r} allows")).unwrap_or_default();
@@ -281,19 +241,16 @@ impl Update<'_> {
                 }
                 return Ok(());
             }
-            // a module with no version of its own (Data::Printer::Common): no requirement
-            // on it rules the snapshot's release out, so require a package of the newer
-            // release that has one, the dist's main package first (Carton #218)
+            // no requirement on a module with no version of its own (Data::Printer::Common) rules the
+            // snapshot's release out, so require another package of the newer one (Carton #218)
             if found.version.as_deref().is_none_or(|v| v == "undef")
                 && let Some(d) = pinned
             {
                 return self.check_versionless(module, d, &found_dist, pin);
             }
         }
-        // another package of the newest release that a requirement rules out (URI ==
-        // 1.76, with URI::Escape reached through Plack: URI-5.40 is URI::Escape's newest):
-        // no floor, which would ask for that release; the walk and the engine take the
-        // release of the dist that fits
+        // a requirement rules this release out by another package (URI == 1.76, with URI::Escape
+        // reached through Plack): a floor would ask for that release
         if version.is_none()
             && self.requirements.map.iter().any(|(p, want)| {
                 p != module
@@ -317,23 +274,19 @@ impl Update<'_> {
                 Ok(()) => {}
             },
         }
-        // another release than the pin: re-picked against the floor, though core
-        // satisfies it; the pinned one stays with core and isn't fetched
+        // the pinned release stays with core and isn't fetched
         if pinned.is_none_or(|d| d.name != found_dist) {
             self.repick(module, exact);
         }
         Ok(())
     }
 
-    /// `module`, of the pinned dist `d`, has no version: move `d` on to `found_dist` by
-    /// requiring another of its packages. `pin`: the index the module is pinned to.
     fn check_versionless(&mut self, module: &str, d: &SnapshotDist, found_dist: &str, pin: Option<crate::indexes::Index>) -> Result<()> {
         let main = d.name.rsplit_once('-').map(|(n, _)| crate::module_name::from_dist(n)).unwrap_or_default();
         let mut packages: Vec<&String> = d.provides.keys().filter(|p| **p != module).collect();
         packages.sort_by_key(|p| **p != main);
         let newer = packages.into_iter().find_map(|p| {
             let f = match &pin {
-                // the release the pinned index lists, on that index
                 Some(i) => self.app.lookups().index(&i.url).ok()?.lookup(p)?,
                 None => self.app.lookups().newest(p, None, &mut |_| {}).ok()?,
             };
@@ -344,7 +297,6 @@ impl Update<'_> {
             Some((p, v)) => {
                 self.requirements.try_add(&p, &v).map_err(|e| anyhow!("The update for {module} ({found_dist}) conflicts with version required in cpanfile for {p}: {}\n", strip_illegal(&e)))?;
                 self.repick(module, false);
-                // the pinned index owns the release: the package comes from it too
                 if let Some(i) = pin {
                     self.app.state.update.index_pins.borrow_mut().entry(p).or_insert(i);
                 }

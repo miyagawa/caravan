@@ -9,7 +9,6 @@ pub(super) struct NamedSources {
     waiting: HashMap<String, Vec<String>>,
 }
 
-/// A source named for a module, as `Engine::named_check` found it
 pub(super) struct NamedSource {
     name: String,
     provides: Vec<String>,
@@ -17,7 +16,6 @@ pub(super) struct NamedSource {
 }
 
 impl NamedSource {
-    /// A warning unless it has `module`: in `provides`, or as a .pm under one of the roots
     fn warn_unless(&self, module: &str) {
         if self.provides.iter().any(|p| p == module) || self.roots.iter().any(|r| has_module_file(r, module)) {
             return;
@@ -31,13 +29,10 @@ impl NamedSource {
     }
 }
 
-/// `module`'s file under `root` (`root/Foo/Bar.pm`), there whether or not META indexes it
 pub(super) fn has_module_file(root: &Path, module: &str) -> bool {
     crate::module_name::is_package(module) && root.join(crate::module_name::to_file(module)).is_file()
 }
 
-/// A dist that may make modules in its build: no lib/, or a `.pm.PL` (outside blib/ and
-/// dot directories)
 pub(super) fn may_generate_modules(dir: &Path) -> bool {
     fn walk(d: &Path, depth: usize) -> bool {
         let Ok(rd) = std::fs::read_dir(d) else { return false };
@@ -55,9 +50,6 @@ pub(super) fn may_generate_modules(dir: &Path) -> bool {
 }
 
 impl Engine {
-    /// A source is named for `module`: by the main CLI's project cpanfile (dist, url or
-    /// git), or by `caravan lib install Foo@SOURCE`
-    /// Whether any source is named for a module in this run (`pinned`)
     pub(super) fn any_named(&self) -> bool {
         !self.picker.typed.lock().unwrap().is_empty()
             || (self.opts.project && self.picker.cpanfile.get().is_some_and(|cf| cf.options.values().any(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some())))
@@ -68,10 +60,8 @@ impl Engine {
             || (self.opts.project && self.picker.cpanfile.get().and_then(|cf| cf.options.get(module)).is_some_and(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some()))
     }
 
-    /// What a source named for `module` has: `provides` (META's, else the packages found,
-    /// or a build's), and the directories its .pm files are under, indexed or not. A warning
-    /// when the module isn't there, for it and for each other name for the same source that
-    /// was waiting on this one (`named_wait`); the install carries on.
+    /// Warns when the module isn't there, for it and for each other name waiting on the same source
+    /// (`named_wait`); the install carries on
     pub(super) fn named_check(&self, module: &str, dist: &Dist, provides: Vec<String>, roots: Vec<PathBuf>) {
         let name = match (&dist.dir, dist.uris.first()) {
             (Some(d), _) => d.display().to_string(),
@@ -92,16 +82,14 @@ impl Engine {
         }
     }
 
-    /// A source to check after its build, for a task ending without one: checked by what it
-    /// had before, so the other names waiting on it hear
+    /// For a task ending without a build: its source is checked by what it had before, so the other names
+    /// waiting on it hear
     pub(super) fn named_unbuilt(&self, w: &Work) {
         if let (Some(after), Some(dir)) = (&w.provides_after, &w.dir) {
             self.named_check(&w.module, &after.1, after.0.clone(), vec![dir.join("lib"), dir.clone()]);
         }
     }
 
-    /// Another name for a source a task is already building (`key`): checked now when that
-    /// one's contents are known, else when they are (`named_check`)
     pub(super) fn named_wait(&self, module: &str, key: &str) {
         let mut n = self.named.lock().unwrap();
         match n.known.get(key) {

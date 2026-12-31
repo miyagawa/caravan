@@ -1,5 +1,5 @@
-//! cpanfile.snapshot, in the Carton format (version 1.0) that Carton and Carmel read and
-//! write. The emitter reproduces Carton::Snapshot::Emitter byte for byte.
+//! cpanfile.snapshot, in the Carton format (version 1.0). The emitter reproduces
+//! Carton::Snapshot::Emitter byte for byte.
 
 use anyhow::{bail, Result};
 use std::collections::BTreeMap;
@@ -9,22 +9,16 @@ use std::path::Path;
 pub struct SnapshotDist {
     pub name: String,
     pub pathname: String,
-    /// package => version (None is written as `undef`)
     pub provides: BTreeMap<String, Option<String>>,
-    /// module => requirement string
     pub requirements: BTreeMap<String, String>,
-    /// a dist built from a git repository: where from, and the commit (its `pathname` is
-    /// empty; the snapshot's pathname line says this, `GitSource::pathname`)
+    /// `pathname` is empty then; the snapshot's pathname line says this
     pub git: Option<GitSource>,
 }
 
-/// The git source of a snapshot dist: the repository (credentials masked), the ref the
-/// cpanfile asked for (None: the default branch), and the commit that resolved to.
+/// `url` has its credentials masked, `git_ref` is None for the default branch.
 ///
-/// It's written in the dist's `pathname:` line, as Cargo.lock writes a git source:
-/// `git+URL?ref=REF#COMMIT`, or `git+URL#COMMIT` without a ref. Carton's parser takes any
-/// text after `pathname: ` and dies on any other line it doesn't know, so a line of its
-/// own would make the snapshot unreadable to Carton.
+/// It's written in the dist's `pathname:` line, as Cargo.lock writes a git source. Carton's
+/// parser dies on any line it doesn't know, so a line of its own would break Carton.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitSource {
     pub url: String,
@@ -55,14 +49,11 @@ impl GitSource {
     }
 }
 
-/// A full commit ID: 40 hex digits (SHA-1), or 64 (a SHA-256 repository)
 pub fn is_commit_id(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl SnapshotDist {
-    /// Its dist name and version, as CPAN::DistnameInfo reads them: from its pathname, or
-    /// for a dist from a url or git (no pathname), from its name
     pub fn info(&self) -> crate::dist::DistnameInfo {
         if self.pathname.is_empty() {
             crate::dist::DistnameInfo::new(&format!("{}.tar.gz", self.name))
@@ -76,7 +67,7 @@ impl SnapshotDist {
 pub struct Snapshot {
     pub version: String,
     pub dists: Vec<SnapshotDist>,
-    /// package -> index into dists (the first dist that provides it), built by parse and add
+    /// package -> index into dists (the first dist that provides it)
     index: std::collections::HashMap<String, usize>,
 }
 
@@ -89,7 +80,6 @@ impl Snapshot {
         parse(&std::fs::read_to_string(path)?)
     }
 
-    /// The distribution that provides `module`.
     pub fn find_module(&self, module: &str) -> Option<&SnapshotDist> {
         self.index.get(module).map(|&i| &self.dists[i])
     }
@@ -98,13 +88,11 @@ impl Snapshot {
         let before = self.dists.len();
         self.dists.retain(|d| d.name != dist.name);
         if self.dists.len() != before {
-            // a replaced dist shifts the indexes after it
             self.dists.push(dist);
             self.reindex();
             return;
         }
-        // a new dist goes last: only its own packages need indexing (a full reindex per add
-        // is quadratic over a snapshot); earlier dists keep the packages they provide
+        // only a new dist's own packages need indexing: a full reindex per add is quadratic
         let i = self.dists.len();
         for p in dist.provides.keys() {
             self.index.entry(p.clone()).or_insert(i);
@@ -146,8 +134,8 @@ impl Snapshot {
     }
 }
 
-/// Carton's `([v0-9\._,=\!<>\s]+|undef)`, which has no end anchor: the value is the longest
-/// prefix in that class (`1.0-TRIAL` reads as 1.0), else `undef` (`undefined` reads as undef)
+/// Carton's `([v0-9\._,=\!<>\s]+|undef)`, which has no end anchor: `1.0-TRIAL` reads as 1.0,
+/// `undefined` as undef
 fn req_value(s: &str) -> Option<&str> {
     let n = s.find(|c: char| !(c.is_ascii_digit() || "v._,=!<>".contains(c) || c.is_whitespace())).unwrap_or(s.len());
     if n > 0 {
@@ -157,7 +145,6 @@ fn req_value(s: &str) -> Option<&str> {
     }
 }
 
-/// Parse a snapshot the way Carton::Snapshot::Parser does (a line-based state machine).
 pub fn parse(data: &str) -> Result<Snapshot> {
     let mut snap = parse_dists(data)?;
     snap.reindex();
@@ -178,7 +165,7 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
     let mut cur: Option<SnapshotDist> = None;
     let mut prop = "";
     let lines: Vec<&str> = data.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
-    // split /\r?\n/ drops every trailing empty line: a snapshot may end in blank lines
+    // split /\r?\n/ drops every trailing empty line
     let mut end = lines.len();
     while end > 0 && lines[end - 1].is_empty() {
         end -= 1;
@@ -219,11 +206,8 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                     }
                 }
                 St::DistMeta => {
-                    // Carton writes `pathname: ` with its trailing space when there's no
-                    // pathname; an editor that strips trailing whitespace leaves `pathname:`
+                    // Carton writes a trailing space when there's no pathname; an editor may strip it
                     if let Some(p) = line.strip_prefix("    pathname: ").or_else(|| (line == "    pathname:").then_some("")) {
-                        // it names the archive in the download cache and on the mirror;
-                        // a dist from git or a URL has none
                         let d = cur.as_mut().unwrap();
                         if p.starts_with("git+") {
                             match GitSource::parse(p) {
@@ -267,11 +251,8 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                         if prop == "provides" {
                             d.provides.insert(m.to_string(), if v == "undef" { None } else { Some(v.to_string()) });
                         } else {
-                            // Carton reads it through CMR: `>= 0, != 1` is `!= 1`, and a
-                            // requirement nothing can meet (one line's, or two lines for
-                            // one module together) dies
-                            // (a module's first line starts from no requirement, not
-                            // from `0`: `< 0.0` alone reads, as it does there)
+                            // Carton reads it through CMR: a requirement nothing can meet dies. A module's first
+                            // line starts from no requirement, not from `0`, so `< 0.0` alone reads.
                             let mut req = d.requirements.get(m).and_then(|r| crate::requirements::Requirement::parse(r).ok()).unwrap_or_default();
                             if let Err(e) = req.add_string(v) {
                                 bail!("Could not parse snapshot file: {}'s requirement on {m} ({v}): {e}", d.name);
@@ -296,9 +277,7 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
 mod tests {
     use super::*;
 
-    /// Two lines for one module merged to `< 0.0`, which was written and then refused when
-    /// read back: a first line was merged into `>= 0`, which CPAN::Meta::Requirements
-    /// doesn't start from
+    /// A first line was merged into `>= 0`, so a written `< 0.0` was refused when read back
     #[test]
     fn written_requirement_reads_back() {
         let head = "# carton snapshot format: version 1.0\nDISTRIBUTIONS\n  A-1\n    pathname: A/AA/AAA/A-1.tar.gz\n    provides:\n    requirements:\n";
@@ -307,7 +286,6 @@ mod tests {
         let out = snap.emit();
         assert_eq!(parse(&out).unwrap().emit(), out);
         assert_eq!(parse(&format!("{head}      X < 0.0\n")).unwrap().dists[0].requirements["X"], "< 0.0");
-        // as before: `0` and a range, in either order
         assert_eq!(parse(&format!("{head}      X 0\n      X < 2\n")).unwrap().dists[0].requirements["X"], "< 2");
         assert_eq!(parse(&format!("{head}      X < 2\n")).unwrap().dists[0].requirements["X"], "< 2");
         assert!(parse(&format!("{head}      X 0\n      X < 0.0\n")).is_err());
@@ -332,7 +310,6 @@ DISTRIBUTIONS
       ExtUtils::MakeMaker 0
 ";
 
-    /// A pathname that isn't a PAUSE path is an error naming the dist; none is fine
     #[test]
     fn bad_pathname_refused() {
         let e = parse(&SAMPLE.replace("E/ET/ETHER/Try-Tiny-0.30.tar.gz", "E/ET/ETHER/../../../../evil.tar.gz")).unwrap_err().to_string();
@@ -358,7 +335,6 @@ DISTRIBUTIONS
         s.add(d("B-1", &["B", "Shared"]));
         assert_eq!(s.find_module("Shared").unwrap().name, "A-1");
         assert_eq!(s.find_module("B").unwrap().name, "B-1");
-        // replacing A moves it last: Shared is B's now, as a fresh index would say
         s.add(d("A-1", &["A", "Shared"]));
         assert_eq!(s.find_module("Shared").unwrap().name, "B-1");
         assert_eq!(s.find_module("A").unwrap().name, "A-1");
@@ -366,9 +342,7 @@ DISTRIBUTIONS
 
     #[test]
     fn reads_as_carton_does() {
-        // trailing blank lines (a hand edit, a merge): split /\r?\n/ drops them all
         assert_eq!(parse(&format!("{SAMPLE}\n\n")).unwrap().emit(), SAMPLE);
-        // a value with junk after it: Carton's unanchored regex keeps the prefix
         let s = SAMPLE.replace("Hash::MultiValue 0.16", "Hash::MultiValue 0.16-TRIAL").replace("Carp 0", "Carp 1.2.3a").replace("Try::Tiny::ScopeGuard undef", "Try::Tiny::ScopeGuard undefined");
         let out = parse(&s).unwrap().emit();
         assert!(out.contains("      Hash::MultiValue 0.16\n"), "{out}");
@@ -382,7 +356,6 @@ DISTRIBUTIONS
         let mut s = Snapshot::new();
         s.add(d);
         let out = s.emit();
-        // as Carton's emitter: `pathname: ` keeps its trailing space
         assert!(out.contains("\n    pathname: \n"), "{out:?}");
         assert_eq!(parse(&out).unwrap().emit(), out);
         let stripped = out.replace("    pathname: \n", "    pathname:\n");
@@ -391,7 +364,6 @@ DISTRIBUTIONS
         assert_eq!(p.emit(), out);
     }
 
-    /// A git dist's commit is in its pathname line, which Carton reads as any text
     #[test]
     fn git_source_round_trip() {
         let rev = "3f2a9c1e0b5d4a6f7e8c9d0a1b2c3d4e5f6a7b8c";

@@ -1,28 +1,22 @@
 //! `caravan run --auto`: a best guess at the modules a script needs, from its `use` lines.
-//! Only a `use` at the start of a line counts: an indented one is usually inside a block or an
-//! eval, so optional (a Windows-only module, a module for one option). `require`, POD and
-//! anything after `__END__` or `__DATA__` don't count. A script whose guess is wrong lists its
-//! modules in a `=for cpanfile` block, or takes `--with`.
+//! An indented `use` is usually inside a block or an eval, so optional, and doesn't count.
 
 use std::path::{Path, PathBuf};
 
-/// A module a `use` line names, with the version it asks for (`use Foo 1.2`)
 #[derive(Debug, PartialEq)]
 pub struct Used {
     pub module: String,
     pub version: Option<String>,
 }
 
-/// The `use` lines' modules and the `use lib` paths, as written. A line counts when what follows
-/// the name reads as perl (`;`, a version, an import list), so a line of text in a string ("use
-/// the ssh command") doesn't. Core pragmas (`strict`) come out later, with the other core
-/// modules. A module used twice asks for the higher of its versions.
+/// A line counts when what follows the name reads as perl, so a line of text in a string ("use the
+/// ssh command") doesn't.
 pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut used: Vec<Used> = vec![];
     let mut libs = vec![];
     let mut pod = false;
-    // the heredocs a line opens, whose bodies follow it: (terminator, `<<~` indented)
+    // (terminator, `<<~` indented)
     let mut heredocs: std::collections::VecDeque<(String, bool)> = Default::default();
     for line in text.lines() {
         if let Some((tag, indented)) = heredocs.front() {
@@ -56,7 +50,6 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
         if !named || perl_version || name.ends_with(':') {
             continue;
         }
-        // `use Foo 1.2;`, `use Foo v1.2.3 qw(x);`: a number right after the name
         let after = rest[name.len()..].trim_start();
         let v: String = after.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '_' || *c == 'v').collect();
         let ends = |r: &str| r.is_empty() || r.starts_with([' ', '\t', ';', '(', '\r']);
@@ -70,16 +63,12 @@ pub fn scan_text(text: &str) -> (Vec<Used>, Vec<String>) {
     (used, libs)
 }
 
-/// Whether the text after `use NAME [VERSION]` reads as perl: nothing (the list goes on the next
-/// line), `;`, a comment, an import list (`qw(...)`, `q{...}`, quotes, `(`, a variable), or a
-/// bareword or `-flag` before `=>`, `,` or `;` (`use constant DEBUG => 0`, `use Mojo::Base -strict;`).
-/// Two words in a row, as in text, don't.
+/// Two words in a row, as in text, don't read as perl
 fn perl_args(r: &str) -> bool {
     let r = r.trim_end();
     if r.is_empty() || r.starts_with([';', '#', '(', '\'', '"', '$', '@', '%', '\\', '{', '[', '+']) {
         return true;
     }
-    // `use Mojo::Base -strict;`: a flag is a bareword too
     let r = r.strip_prefix('-').unwrap_or(r);
     let word: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect();
     if word.is_empty() {
@@ -96,9 +85,7 @@ fn perl_args(r: &str) -> bool {
     !word.ends_with(':') && (next.starts_with("=>") || next.starts_with("->") || next.starts_with([',', ';', '(']))
 }
 
-/// The modules `-e` code's `use` statements name (`-E 'use Path::Tiny; say path(".")'`), and its
-/// `use lib` paths: each statement, split at `;` and new lines outside quotes and comments, as
-/// a script's line
+/// Each statement counts as a script's line, indented or not
 pub fn code_modules(code: &str) -> (Vec<Used>, Vec<String>) {
     let (mut used, mut libs) = (vec![], vec![]);
     for stmt in statements(code) {
@@ -111,8 +98,6 @@ pub fn code_modules(code: &str) -> (Vec<Used>, Vec<String>) {
     (used, libs)
 }
 
-/// `code` split into statements at `;` and new lines, but not in a quoted string; a comment
-/// runs to the end of its line
 fn statements(code: &str) -> Vec<String> {
     let (mut out, mut cur) = (vec![], String::new());
     let (mut quote, mut escaped, mut comment) = (None, false, false);
@@ -150,8 +135,7 @@ fn statements(code: &str) -> Vec<String> {
     out
 }
 
-/// The heredocs a line opens (`<<EOF`, `<<"EOF"`, `<<'EOF'`, `<<~EOF`), in order. A `<<` before
-/// a space or a number is a shift. A `<<` in a string or a comment counts too: that's rare.
+/// A `<<` before a space or a number is a shift. One in a string or a comment counts too: that's rare.
 fn heredoc_tags(line: &str) -> Vec<(String, bool)> {
     let mut tags = vec![];
     let mut rest = line;
@@ -181,7 +165,6 @@ fn heredoc_tags(line: &str) -> Vec<(String, bool)> {
     tags
 }
 
-/// `u` added to `used`: a module already there keeps the higher of the two versions
 fn merge(used: &mut Vec<Used>, u: Used) {
     match used.iter_mut().find(|x| x.module == u.module) {
         Some(x) => {
@@ -195,7 +178,6 @@ fn merge(used: &mut Vec<Used>, u: Used) {
     }
 }
 
-/// Whether version `a` is higher than `b`
 fn higher(a: &str, b: &str) -> bool {
     match (crate::version::Version::parse(a), crate::version::Version::parse(b)) {
         (Some(x), Some(y)) => x > y,
@@ -203,8 +185,7 @@ fn higher(a: &str, b: &str) -> bool {
     }
 }
 
-/// The paths a `use lib` line gives: its qw() words, or its items, each quoted strings and
-/// variables joined by `.` (`"$FindBin::Bin/lib"`, `$FindBin::Bin . '/lib'`, `$Bin`)
+/// Each item is quoted strings and variables joined by `.` (`$FindBin::Bin . '/lib'`)
 fn lib_paths(args: &str) -> Vec<String> {
     let args = args.split(';').next().unwrap_or("").trim();
     let args = args.strip_prefix('(').map(|a| a.trim_end().trim_end_matches(')').trim()).unwrap_or(args);
@@ -252,20 +233,16 @@ fn lib_paths(args: &str) -> Vec<String> {
     v
 }
 
-/// What `caravan run`'s perl arguments say: the script (None with `-e`, `-E` or no file), the
-/// modules `-M` and `-m` load, and the `-I` directories
+/// `script` is None with `-e`, `-E` or no file
 #[derive(Debug, Default, PartialEq)]
 pub struct CommandLine {
     pub script: Option<String>,
     pub modules: Vec<Used>,
     pub inc: Vec<String>,
-    /// the code `-e` and `-E` give
     pub code: Vec<String>,
 }
 
-/// Read perl's switches as perl does: bundled (`-wMFoo`), `-e CODE`, `-I DIR` or `-IDIR`, `-MFoo`,
-/// `-MFoo=a,b`, `-M'Foo 1.2'`; `-M-Foo` (no Foo) loads nothing. The script is the first
-/// argument after them. A target that isn't a switch (a script, a command) is the script.
+/// Reads switches as perl does: bundled (`-wMFoo`), `-M'Foo 1.2'`; `-M-Foo` (no Foo) loads nothing
 pub fn command_line(rest: &[String]) -> CommandLine {
     let mut c = CommandLine::default();
     let mut code = false;
@@ -367,9 +344,8 @@ pub fn command_line(rest: &[String]) -> CommandLine {
     c
 }
 
-/// The script's lib directories: `lib` next to it, and its `use lib` paths. FindBin's `$Bin`
-/// is the script's directory; any other variable leaves the path out. A relative path is from
-/// the current directory, as perl reads it.
+/// A variable other than FindBin's `$Bin` leaves the path out. A relative path is from the current
+/// directory, as perl reads it.
 fn lib_dirs(dir: &Path, libs: &[String]) -> Vec<PathBuf> {
     let mut v = vec![dir.join("lib")];
     for l in libs {
@@ -393,8 +369,7 @@ fn lib_dirs(dir: &Path, libs: &[String]) -> Vec<PathBuf> {
     v
 }
 
-/// The perl the script runs with, as its environment's install picks it: `CARAVAN_PERL` (a
-/// path, or a version Caravan, plenv or perlbrew has), else the PATH perl. No cpanfile is read.
+/// As the script's environment's install picks it
 pub fn perl() -> Option<PathBuf> {
     let path_perl = || crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p));
     match std::env::var("CARAVAN_PERL").ok().filter(|v| !v.is_empty()) {
@@ -405,10 +380,7 @@ pub fn perl() -> Option<PathBuf> {
     }
 }
 
-/// The modules `script` uses, and the command line's `-M` modules (`extra`), that `perl`'s
-/// core, the script's lib directories and the `-I` directories (`inc`) don't have, as compact
-/// specs (`Foo`, `Foo>=1.2`). A module that asks for a newer version than core's stays: the
-/// install takes it from CPAN.
+/// A module that asks for a newer version than core's stays: the install takes it from CPAN
 pub fn scan(script: Option<&Path>, extra: Vec<Used>, inc: &[String], perl: &Path) -> Result<Vec<String>, String> {
     let mut used = vec![];
     for u in extra {
@@ -446,9 +418,7 @@ pub fn scan(script: Option<&Path>, extra: Vec<Used>, inc: &[String], perl: &Path
         .collect())
 }
 
-/// The modules a block (as cpanfile text) requires (several on a line, `requires('Foo')`), so
-/// the scan adds only the others. `recommends`, `suggests` and `conflicts` don't install a
-/// module, and a comment (`# requires 'Foo';`) isn't a declaration, so they leave it to the scan.
+/// `recommends`, `suggests` and `conflicts` don't install a module, so they leave it to the scan
 pub fn block_modules(block: &str) -> Vec<String> {
     let re = regex::Regex::new(r#"\b(?:requires|test_requires|build_requires|configure_requires)\s*\(?\s*['"]([^'"]+)['"]"#).unwrap();
     // comments out, lines kept: a declaration can span lines (`requires(\n 'Foo',\n)`)
@@ -456,7 +426,6 @@ pub fn block_modules(block: &str) -> Vec<String> {
     re.captures_iter(&code).map(|c| c[1].to_string()).collect()
 }
 
-/// A cpanfile line up to its comment: a `#` outside quotes
 fn code_part(line: &str) -> &str {
     let mut quote = None;
     let mut escaped = false;
@@ -475,14 +444,12 @@ fn code_part(line: &str) -> &str {
     line
 }
 
-/// The scan's specs for the modules that neither a block nor `--with` (`with`: their names) names
 pub fn added(found: Vec<String>, block: Option<&str>, with: &[String]) -> Vec<String> {
     let mut listed = block.map(block_modules).unwrap_or_default();
     listed.extend(with.iter().cloned());
     found.into_iter().filter(|s| !listed.iter().any(|m| s == m || s.starts_with(&format!("{m}>=")))).collect()
 }
 
-/// `specs` as cpanfile lines, for the environment's cpanfile
 pub fn cpanfile_lines(specs: &[String]) -> Result<String, String> {
     let mut s = String::from("# caravan run --auto\n");
     for spec in specs {
@@ -493,10 +460,8 @@ pub fn cpanfile_lines(specs: &[String]) -> Result<String, String> {
     Ok(s)
 }
 
-/// `text` with `specs` in its cpanfile block, the one `inline_block` reads (the first): added to
-/// the end of a `=for cpanfile` paragraph, or before the blank line ahead of `=end cpanfile`. With
-/// no block, a new one goes after its `#!` line and the comments that follow it. The script's own
-/// line endings (LF or CRLF) and a UTF-8 BOM at its start are kept.
+/// Adds to the first block, as `inline_block` reads it, else writes a new one after the `#!` line and
+/// its comments. Keeps the script's line endings and BOM.
 pub fn write_block(text: &str, specs: &[String]) -> String {
     if let Some(rest) = text.strip_prefix('\u{feff}') {
         return format!("\u{feff}{}", write_block(rest, specs));
@@ -518,7 +483,6 @@ pub fn write_block(text: &str, specs: &[String]) -> String {
                 return [lines[..k].concat(), add, lines[k..].concat()].concat();
             }
         } else {
-            // the paragraph ends at a blank line or the next POD command
             let mut j = i + 1;
             while j < lines.len() && !line(lines[j]).trim().is_empty() && !lines[j].starts_with('=') {
                 j += 1;

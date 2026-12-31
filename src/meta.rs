@@ -1,5 +1,4 @@
-//! META.json / META.yml / MYMETA.* parsing (CPAN::Meta::Spec v1.x and v2), normalized
-//! to v2-style prereqs: phase -> relationship -> module -> requirement.
+//! META.json / META.yml / MYMETA.* parsing (CPAN::Meta::Spec v1.x and v2), normalized to v2 prereqs.
 
 use anyhow::{anyhow, Result};
 use serde_json::Value;
@@ -10,7 +9,6 @@ pub type ReqMap = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, Default)]
 pub struct Prereqs {
-    /// (phase, relationship) -> module -> version requirement
     pub map: BTreeMap<(String, String), ReqMap>,
 }
 
@@ -19,11 +17,8 @@ impl Prereqs {
         self.map.get(&(phase.to_string(), rel.to_string()))
     }
 
-    /// Record a requirement as a META or cpm.yml names it, for one (phase, relationship):
-    /// a module named twice merges. One that doesn't parse (left after Converter's cleaning)
-    /// is kept as written, so merging it into a dist's requirements is the error
-    /// ([`Self::merged_requirements`]). It can't conflict: a META's module map has a module
-    /// once, and `Foo: Bar` (old META.yml) adds both at 0.
+    /// One that doesn't parse is kept as written, so merging it later is the error
+    /// ([`Self::merged_requirements`]).
     pub fn add(&mut self, phase: &str, rel: &str, module: &str, req: &str) {
         let m = self.map.entry((phase.to_string(), rel.to_string())).or_default();
         if crate::requirements::try_add_to(m, module, req).is_err() {
@@ -31,17 +26,12 @@ impl Prereqs {
         }
     }
 
-    /// Add a requirement, Err on a conflict or an unparsable one (CPAN::Meta::Requirements'
-    /// croak), as for the user's cpanfile.
     pub fn try_add(&mut self, phase: &str, rel: &str, module: &str, req: &str) -> std::result::Result<(), String> {
         crate::requirements::try_add_to(self.map.entry((phase.to_string(), rel.to_string())).or_default(), module, req)
     }
 
-    /// CPAN::Meta::Prereqs' merged_requirements: these phases' `rel` requirements in one
-    /// set. Err on a conflict between phases, or a requirement that doesn't parse, naming the
-    /// module, both requirements and their phases. `source` (`the cpanfile`) says where they
-    /// come from; a dist's own (None) says only the phases, the caller names the dist:
-    /// `conflicting requirements for Bar: runtime requires == 1.0, and test requires >= 2`.
+    /// CPAN::Meta::Prereqs' merged_requirements. Err on a conflict or an unparsable requirement.
+    /// `source` (`the cpanfile`) says where they come from; None: a dist's own, the caller names it.
     pub fn merged_requirements(&self, phases: &[&str], rel: &str, source: Option<&str>) -> std::result::Result<crate::requirements::Requirements, String> {
         let mut reqs = crate::requirements::Requirements::default();
         let mut on: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -68,21 +58,18 @@ impl Prereqs {
         Ok(reqs)
     }
 
-    /// These prereqs with the chosen features' merged in, as CPAN::Meta's effective_prereqs
-    /// and Module::CPANfile's prereqs_with: Err on a requirement a feature can't merge with,
-    /// naming the module, both requirements and where each comes from (`base`: `the cpanfile`,
-    /// `the META`, or with it the features merged before).
+    /// As CPAN::Meta's effective_prereqs and Module::CPANfile's prereqs_with. `base` is what an error
+    /// calls these prereqs: `the cpanfile`, `the META`.
     pub fn with_features(&self, features: &[Feature], chosen: &[String], base: &str) -> std::result::Result<Prereqs, String> {
         let mut p = self.clone();
-        // (phase, rel, module) -> the features its requirement so far comes from
         let mut from: BTreeMap<(&str, &str, &str), Vec<String>> = BTreeMap::new();
         for f in features.iter().filter(|f| chosen.contains(&f.name)) {
             for ((phase, rel), mods) in &f.prereqs.map {
                 for (m, r) in mods {
                     let before = p.get(phase, rel).and_then(|x| x.get(m)).cloned();
                     let here = format!("feature '{}'", f.name);
-                    // only what caravan installs from is merged strictly: a feature's `conflicts`
-                    // (or an x_ relationship) is kept as the feature has it, and fails nothing
+                    // only what caravan installs from is merged strictly: a feature's `conflicts` (or an x_
+                    // relationship) fails nothing
                     if !["requires", "recommends", "suggests"].contains(&rel.as_str()) {
                         let m_ = p.map.entry((phase.clone(), rel.clone())).or_default();
                         if crate::requirements::try_add_to(m_, m, r).is_err() {
@@ -119,8 +106,7 @@ impl Prereqs {
         Ok(p)
     }
 
-    /// A v2 prereqs hash, cleaned up as CPAN::Meta::Converter does: phases and relationships
-    /// it doesn't know get an x_ prefix, and each module map goes through [`version_map`].
+    /// Cleaned up as CPAN::Meta::Converter does: unknown phases and relationships get an x_ prefix.
     fn from_v2(v: &Value) -> Prereqs {
         let mut p = Prereqs::default();
         if let Some(phases) = v.as_object() {
@@ -132,7 +118,6 @@ impl Prereqs {
                     if known_phase && ["requires", "recommends", "suggests", "conflicts"].contains(&rel.as_str()) {
                         p.add_version_map(&phase, rel, mods);
                     } else if let Some(mods) = mods.as_object() {
-                        // custom: Converter keeps it as is
                         let rel = if known_phase { prefix_custom(rel) } else { rel.clone() };
                         for (m, r) in mods {
                             p.add(&phase, &rel, m, &value_str(r));
@@ -144,9 +129,7 @@ impl Prereqs {
         p
     }
 
-    /// A v1 prereqs set (the top level of a v1 META, or one of its optional_features), as
-    /// Converter's _prereqs_from_1: build_requires, configure_requires, and runtime's requires,
-    /// recommends, conflicts. test_requires isn't a v1 prereq (it becomes x_test_requires).
+    /// Converter's _prereqs_from_1. test_requires isn't a v1 prereq (it becomes x_test_requires).
     fn from_v1(v: &Value) -> Prereqs {
         let mut p = Prereqs::default();
         for (key, phase, rel) in [
@@ -163,10 +146,9 @@ impl Prereqs {
         p
     }
 
-    /// Converter's _version_map: a module map has keys that aren't module names dropped,
-    /// undef/''/undef/<undef> as 0, a module name given as the version (old bad META.yml:
-    /// `Foo: Bar`) adds both at 0, and a version that doesn't parse is cleaned by its
-    /// bad_version_hook. A list is each module at 0; a single string is that module at 0.
+    /// Converter's _version_map: keys that aren't module names are dropped, a module name given as the
+    /// version (old bad META.yml: `Foo: Bar`) adds both at 0, and a bad version is cleaned by its
+    /// bad_version_hook.
     pub fn add_version_map(&mut self, phase: &str, rel: &str, v: &Value) {
         let add = |p: &mut Prereqs, m: &str, r: &str| p.add(phase, rel, m, r);
         match v {
@@ -217,7 +199,6 @@ fn prefix_custom(k: &str) -> String {
     format!("x_{rest}")
 }
 
-/// Perl truth for a META value
 fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -228,9 +209,8 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-/// A requirement string as CPAN::Meta::Requirements reads it with Converter's
-/// bad_version_hook: each comma-separated part's version, if version->new rejects it, is
-/// trimmed and loses its trailing [a-z]+, and is 0 if that still doesn't parse.
+/// Converter's bad_version_hook: a version that version->new rejects loses its trailing [a-z]+,
+/// and is 0 if that still doesn't parse.
 fn clean_requirement(r: &str) -> String {
     use crate::version::is_lax;
     fn hook(v: &str) -> String {
@@ -247,7 +227,6 @@ fn clean_requirement(r: &str) -> String {
                 .find_map(|op| part.strip_prefix(op).map(|v| (*op, v.trim())))
                 .unwrap_or(("", part));
             let ver = if is_lax(ver) { ver.to_string() } else { hook(ver) };
-            // Requirements: no leading '.'
             let ver = if ver.starts_with('.') { format!("0{ver}") } else { ver };
             if op.is_empty() { ver } else { format!("{op} {ver}") }
         })
@@ -276,16 +255,14 @@ pub struct Meta {
     pub no_index_files: Vec<String>,
     pub no_index_packages: Vec<String>,
     pub no_index_namespaces: Vec<String>,
-    /// CPAN::Meta's struct has a prereqs key: always for a v1 file (Converter adds it), for
-    /// v2 only if the file has one. cpanm's --installdeps on a static META counts that as
-    /// configured.
+    /// As CPAN::Meta's struct has a prereqs key: always for v1, for v2 only if the file has one.
+    /// cpanm's --installdeps on a static META counts that as configured.
     pub has_prereqs: bool,
 }
 
 fn value_str(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
-        // as perl prints the number JSON::PP read: 1.0 is 1
         Value::Number(n) => match (n.is_f64(), n.as_f64()) {
             (true, Some(f)) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
             _ => n.to_string(),
@@ -306,15 +283,13 @@ impl Meta {
         Ok(Meta::from_value(&value))
     }
 
-    /// The first of `names` (META.json, META.yml, or the MYMETA pair) that exists in a dir,
-    /// loaded. As cpanm: if that one doesn't parse, there's no META (no falling back to the
-    /// next file).
+    /// The first of `names` that exists. As cpanm: if it doesn't parse, there's no META (no falling
+    /// back to the next file).
     pub fn load_first(dir: &Path, names: &[&str]) -> Option<(String, Meta)> {
         let n = names.iter().find(|n| dir.join(n).is_file())?;
         Meta::load(&dir.join(n)).ok().map(|m| (n.to_string(), m))
     }
 
-    /// The META a release came with
     pub fn shipped(dir: &Path) -> Option<Meta> {
         Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m)
     }
@@ -331,8 +306,7 @@ impl Meta {
             Value::String(s) => s != "0" && !s.is_empty(),
             _ => true,
         });
-        // Menlo and cpm test `$x && $x == 1`: JSON true, 1.0 and "1.0" opt in too, and 1.5
-        // doesn't
+        // Menlo and cpm test `$x && $x == 1`: JSON true, 1.0 and "1.0" opt in too, and 1.5 doesn't
         let int = |f: f64| if f == 1.0 { 1 } else if f.fract() == 0.0 { f as i64 } else { 0 };
         m.x_static_install = v.get("x_static_install").and_then(|x| match x {
             Value::Number(n) => n.as_f64().map(int),
@@ -341,9 +315,8 @@ impl Meta {
             _ => None,
         });
         m.x_use_unsafe_inc = v.get("x_use_unsafe_inc").map(value_str);
-        // as CPAN::Meta::Converter cleans it up (_no_index_directory, _no_index_1_2): a bare
-        // string or list means both directories and files, `dir` replaces `directory`, `files`
-        // is `file`, and an old META's `private` stands in for a missing no_index
+        // as Converter cleans it up: a bare string or list means both directories and files, `dir`
+        // replaces `directory`, and an old META's `private` stands in for a missing no_index
         if let Some(ni) = v.get("no_index").or_else(|| v.get("private")) {
             let list = |x: Option<&Value>| -> Vec<String> {
                 match x {
@@ -366,8 +339,8 @@ impl Meta {
             }
         }
 
-        // Converter's _extract_spec_version: a known meta-spec version wins; with no meta-spec
-        // hash the file is 1.0; else a prereqs key means 2
+        // Converter's _extract_spec_version: a known version wins; no meta-spec hash is 1.0; else a
+        // prereqs key means 2
         let spec_v2 = match v.get("meta-spec") {
             Some(Value::Object(spec)) => {
                 let known = spec.get("version").map(value_str).filter(|x| {
@@ -423,25 +396,18 @@ impl Meta {
         m
     }
 
-    /// effective_prereqs with the given optional features enabled: Err on a feature's
-    /// requirement that can't merge with the rest (CPAN::Meta croaks). With no features,
-    /// it's `prereqs`.
     pub fn effective_prereqs(&self, features: &[String]) -> std::result::Result<Prereqs, String> {
         self.prereqs.with_features(&self.features, features, "the META")
     }
 }
 
-/// Convert YAML (META.yml) to a JSON value, read as CPAN::Meta::YAML reads it: scalars are
-/// their text (`010`, `true`, `null` and `1.10` stay as written), `~` and an empty value are
-/// undef, a key given twice keeps its last value (IPC-ShareLite's META.yml has two
-/// no_index), and of several documents the last counts (Parse::CPAN::Meta in scalar
-/// context). Built on yaml-rust2's event parser, whose loader rejects duplicate keys and
-/// types plain scalars.
+/// As CPAN::Meta::YAML reads it: scalars are their text (`010`, `true`, `1.10`), `~` and an empty
+/// value are undef, a repeated key keeps its last value, and the last document counts. Built on
+/// yaml-rust2's event parser, whose loader rejects duplicate keys and types plain scalars.
 pub fn yaml_to_json(text: &str) -> Result<Value> {
     Ok(yaml_documents(text)?.pop().unwrap_or(Value::Null))
 }
 
-/// Each document of a YAML stream, converted as [`yaml_to_json`] converts it.
 pub fn yaml_documents(text: &str) -> Result<Vec<Value>> {
     use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
     use yaml_rust2::scanner::{Marker, TScalarStyle};
@@ -530,19 +496,15 @@ mod tests {
             p.merged_requirements(&["runtime", "build"], "requires", None).unwrap_err(),
             "conflicting requirements for Bar: runtime requires == 1.0, and build requires >= 2 (minimum 2 exceeds exact specification 1.0)"
         );
-        // != and > narrow another phase's >=, as on CPAN (Net-Twitter, Protocol-HTTP2)
         let r = p.merged_requirements(&["runtime", "test"], "requires", None).unwrap();
         assert_eq!(r.get("Net::HTTP"), Some(">= 6, != 6.04, != 6.05"));
         assert_eq!(r.get("Net::SSLeay"), Some("1.5"));
-        // conflicts aren't requirements: merged, these two would fail (`== 1.0`, `< 0.5`), but
-        // the engine merges only what it installs (engine's deps_from_prereqs test), and a
-        // feature's conflicts replace the rest's
+        // the engine merges only what it installs, so conflicts never go through this
         assert!(p.merged_requirements(&["runtime", "build"], "conflicts", None).is_err());
         let mut m = Meta { prereqs: p.clone(), ..Default::default() };
         m.features.push(Feature { name: "f".into(), description: String::new(), prereqs: prereqs(serde_json::json!({"runtime": {"conflicts": {"Gone": "== 2"}}})) });
         let e = m.effective_prereqs(&["f".into()]).unwrap();
         assert_eq!(e.get("runtime", "conflicts").unwrap()["Gone"], "== 2");
-        // a feature that can't merge is an error naming both sides
         m.features.push(Feature { name: "pg".into(), description: String::new(), prereqs: prereqs(serde_json::json!({"runtime": {"requires": {"Bar": "2"}}})) });
         assert_eq!(
             m.effective_prereqs(&["pg".into()]).unwrap_err(),
@@ -553,8 +515,6 @@ mod tests {
 
     #[test]
     fn an_unparsable_meta_requirement_fails_when_merged() {
-        // Converter's cleaning makes `1.2abc` 1.2 (as cpanm reads it); only what's left
-        // unparsable fails, when a dist's requirements are merged
         let p = prereqs(serde_json::json!({"runtime": {"requires": {"A": "1.2abc"}}}));
         assert_eq!(p.get("runtime", "requires").unwrap()["A"], "1.2");
         let mut p = Prereqs::default();
@@ -565,12 +525,9 @@ mod tests {
 
     #[test]
     fn yaml_as_cpan_meta_yaml_reads_it() {
-        // scalars stay as written, ~ and empty are undef, a repeated key keeps the last,
-        // and of several documents the last counts
         let v = yaml_to_json("---\na: ~\nb:\nc: null\nd: 010\ne: true\nh: 1.10\nk: 1\nk: 2\n").unwrap();
         assert_eq!(v, serde_json::json!({"a": null, "b": null, "c": "null", "d": "010", "e": "true", "h": "1.10", "k": "2"}));
         assert_eq!(yaml_to_json("---\nname: First\n---\nname: Second\n").unwrap(), serde_json::json!({"name": "Second"}));
-        // IPC-ShareLite-0.17: no_index twice
         let m = Meta::from_value(&yaml_to_json("---\nname: IPC-ShareLite\nversion: 0.17\nno_index:\n  directory: [t]\nno_index:\n  directory: [inc]\nconfigure_requires:\n  ExtUtils::MakeMaker: 0\n").unwrap());
         assert_eq!(m.no_index_dirs, ["inc"]);
         assert!(m.prereqs.map.contains_key(&("configure".to_string(), "requires".to_string())));
@@ -584,7 +541,6 @@ mod tests {
         assert_eq!(m.provides["B"], ("lib/B.pm".to_string(), None));
         assert_eq!(m.provides["C"].1.as_deref(), Some("1.2"));
         assert_eq!(m.provides["D"].1.as_deref(), Some("0"));
-        // a YAML `~` is null too
         let m = Meta::from_value(&yaml_to_json("---\nname: X\nprovides:\n  X:\n    file: lib/X.pm\n    version: ~\n").unwrap());
         assert_eq!(m.provides["X"].1, None);
     }
@@ -603,8 +559,6 @@ mod tests {
 
     #[test]
     fn v1_as_converter_does() {
-        // test_requires isn't a v1 prereq; features take recommends/conflicts, drop configure,
-        // and may be a list of maps; with no meta-spec a file is v1 even with a prereqs key
         let m = Meta::from_value(&yaml_to_json("---\nmeta-spec:\n  version: 1.4\nrequires:\n  A: 1\ntest_requires:\n  T: 1\nbuild_requires: C::D\noptional_features:\n  - foo:\n      requires:\n        FA: 1\n      recommends:\n        FR: 1\n      configure_requires:\n        FC: 1\n").unwrap());
         assert!(m.prereqs.get("test", "requires").is_none());
         assert_eq!(m.prereqs.get("build", "requires").unwrap().get("C::D").map(String::as_str), Some("0"));

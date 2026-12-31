@@ -1,16 +1,7 @@
-//! An archive from public CPAN against its author directory's CHECKSUMS on www.cpan.org, before
-//! its hash is first recorded in cpanfile.snapshot.sha256.
-//!
-//! By default, as CPAN.pm does: another sha256 there than the archive's is an error, and
-//! anything else (not listed, no CHECKSUMS to be had) installs. That finds a damaged download or
-//! a bad mirror, not a server that forges both files.
-//!
-//! With `verify-pause-signatures = true` (CPAN.pm's `check_sigs`), the archive must be listed in
-//! a CHECKSUMS that PAUSE signed (an OpenPGP clear-signature) with a key built into caravan (`pause_keys`).
-//! Anything else is an error, a key PAUSE changed to since included.
-//!
-//! The files are kept in the cache directory. A kept file that lists the archive with its hash
-//! answers with no request; else it's asked for again, once a run, with a conditional request.
+//! An archive from public CPAN against its author directory's CHECKSUMS on www.cpan.org.
+//! By default, as CPAN.pm does, only another sha256 there is an error: that finds a damaged download
+//! or a bad mirror, not a server that forges both files. With `verify-pause-signatures = true`
+//! (CPAN.pm's `check_sigs`), PAUSE's signature must cover the archive.
 
 use crate::cooldown::{web, Listed};
 use crate::http::Http;
@@ -22,14 +13,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const HOST: &str = "https://www.cpan.org";
 
-/// Whether PAUSE's signature is required: CARAVAN_VERIFY_PAUSE_SIGNATURES, else the project's caravan.toml
-/// (`install.verify-pause-signatures`), else not
 pub fn required(toml: Option<&crate::caravan_toml::Config>) -> bool {
     let env = crate::caravan_toml::env_bool("CARAVAN_VERIFY_PAUSE_SIGNATURES").map(|b| (b, "CARAVAN_VERIFY_PAUSE_SIGNATURES".to_string()));
     crate::caravan_toml::pick("install.verify-pause-signatures", true, [env, toml.and_then(|c| c.layer(&c.verify_pause_signatures))], false, bool::to_string)
 }
 
-/// Why an archive isn't recorded
 #[derive(Clone, Debug)]
 pub struct Refused {
     pub why: String,
@@ -40,19 +28,15 @@ pub struct Refused {
 pub enum Kind {
     /// its bytes are others than CHECKSUMS says: a bad copy in the download cache could be why
     Mismatch,
-    /// PAUSE's signature, which is required, doesn't say it's right
     Unsigned,
-    /// required, and CHECKSUMS couldn't be had
     Unavailable,
 }
 
-/// Whether `uri` is an archive on public CPAN, whose CHECKSUMS PAUSE writes
 pub fn covers(uri: &str) -> bool {
     crate::indexes::public_cpan(uri)
 }
 
-/// Check the archive of `pathname` (A/AU/AUTHOR/Foo-1.0.tar.gz) from public CPAN, whose hash is
-/// `sha256`; `required`: PAUSE's signature must say it's right. `offline` asks for nothing.
+/// `required`: PAUSE's signature must say it's right. `offline` asks for nothing.
 pub fn check(http: &Http, cache_dir: &Path, pathname: &str, sha256: &str, required: bool, offline: bool) -> Result<(), Refused> {
     let path = crate::dist::expand_pause_path(pathname);
     let file = path.rsplit('/').next().unwrap_or(&path);
@@ -80,9 +64,8 @@ pub fn check(http: &Http, cache_dir: &Path, pathname: &str, sha256: &str, requir
     }
 }
 
-/// With the signature required: `check` for a build made before, of an archive whose hash is
-/// `sha256` (None: not known, so nothing says it's right). A build an older caravan made doesn't say where its archive is from, nor does one
-/// from a mirror: in a project with no other source (`only_public`) it's to be CPAN's.
+/// `sha256` None: not known, so nothing says it's right. A build an older caravan made, or one from a
+/// mirror, doesn't say where its archive is from: with `only_public` it's to be CPAN's.
 pub fn check_build(http: &Http, cache_dir: &Path, a: &crate::store::Artifact, sha256: Option<&str>, only_public: bool) -> Result<(), Refused> {
     let sources = crate::sources::current();
     let offline = sources.mode == crate::sources::Mode::Offline;
@@ -96,7 +79,6 @@ pub fn check_build(http: &Http, cache_dir: &Path, a: &crate::store::Artifact, sh
     }
 }
 
-/// A CHECKSUMS file's entries, by file name
 type Sums = HashMap<String, Listed>;
 type Cell<T> = Arc<OnceLock<T>>;
 type Cells<T> = Mutex<Option<HashMap<(String, bool), Cell<T>>>>;
@@ -109,13 +91,12 @@ fn kept_file(cache_dir: &Path, dir: &str) -> PathBuf {
     cache_dir.join("checksums").join(dir.replace('/', "%"))
 }
 
-/// The copy of `dir`'s CHECKSUMS an earlier run kept, read once a run
 fn kept(cache_dir: &Path, dir: &str, required: bool) -> Option<Arc<Sums>> {
     static KEPT: Cells<Option<Arc<Sums>>> = Mutex::new(None);
     cell(&KEPT, dir, required).get_or_init(|| load(&kept_file(cache_dir, dir), dir, required).ok().map(Arc::new)).clone()
 }
 
-/// `dir`'s CHECKSUMS as www.cpan.org has it now, asked for once a run
+/// Asked for once a run
 fn current(http: &Http, cache_dir: &Path, dir: &str, required: bool) -> Result<Arc<Sums>, (Kind, String)> {
     static CURRENT: Cells<Result<Arc<Sums>, (Kind, String)>> = Mutex::new(None);
     cell(&CURRENT, dir, required).get_or_init(|| fetch(http, cache_dir, dir, required).map(Arc::new)).clone()
@@ -156,8 +137,8 @@ fn load(file: &Path, dir: &str, required: bool) -> Result<Sums, String> {
     read(&text, dir, required)
 }
 
-/// Read a CHECKSUMS file for `dir`. With the signature required, only what it covers counts, and
-/// each entry must say it's for `dir` (`cpan_path`): an author could serve their own signed one.
+/// With the signature required, each entry must say it's for `dir` (`cpan_path`): an author could
+/// serve their own signed one.
 fn read(text: &[u8], dir: &str, required: bool) -> Result<Sums, String> {
     let body = if required { verify(text).map_err(|e| format!("its CHECKSUMS {e}"))? } else { text.to_vec() };
     let files = crate::cooldown::parse_checksums(&String::from_utf8_lossy(&body)).ok_or("its CHECKSUMS can't be read")?;
@@ -183,9 +164,8 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02X}")).collect()
 }
 
-/// Verify a clear-signed message (RFC 4880 section 7) by one of PAUSE's keys: the text it signs
-/// (dash-escapes undone). Else what's wrong with it, as "the CHECKSUMS
-/// ..." goes on. Reads only what PAUSE writes: one v4 RSA signature of a text document.
+/// RFC 4880 section 7. Err is what's wrong with it, as "the CHECKSUMS ..." goes on. Reads only what
+/// PAUSE writes: one v4 RSA signature of a text document.
 pub(crate) fn verify(message: &[u8]) -> Result<Vec<u8>, String> {
     let (body, armor) = split(message).ok_or("has no PGP signature")?;
     let packet = dearmor(&armor).ok_or("has a PGP signature that can't be read")?;
@@ -224,8 +204,7 @@ fn unknown_key(id: &str) -> String {
 
 const UNKNOWN_KEY: &str = "a signing key this Caravan doesn't know";
 
-/// What to do about an unknown key, once for all the archives an error names: a new key and a
-/// forger's look the same from here
+/// A new key and a forger's look the same from here
 pub fn key_note(error: &str) -> &'static str {
     if !error.contains(UNKNOWN_KEY) {
         return "";
@@ -236,7 +215,6 @@ Update Caravan and try again. If that doesn't help, check the signature with gpg
 "
 }
 
-/// `key_note` for an install, with the way out
 pub fn install_note(error: &str) -> String {
     match key_note(error) {
         "" => String::new(),
@@ -244,8 +222,7 @@ pub fn install_note(error: &str) -> String {
     }
 }
 
-/// A clear-signed message's text (dash-escapes undone, `\n` line ends) and its signature's
-/// armor lines. What comes before or after the message isn't signed, and is left out.
+/// What comes before or after the message isn't signed, and is left out
 fn split(message: &[u8]) -> Option<(Vec<u8>, Vec<&[u8]>)> {
     let mut lines = message.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l));
     lines.find(|l| *l == b"-----BEGIN PGP SIGNED MESSAGE-----")?;
@@ -274,8 +251,7 @@ fn split(message: &[u8]) -> Option<(Vec<u8>, Vec<&[u8]>)> {
     Some((body, armor))
 }
 
-/// What a text signature covers: the lines without trailing spaces and tabs, ended by CRLF, but
-/// the last one
+/// The lines without trailing spaces and tabs, ended by CRLF, but the last one
 fn canonical(body: &[u8]) -> Vec<u8> {
     let body = body.strip_suffix(b"\n").unwrap_or(body);
     let mut out = Vec::with_capacity(body.len() + body.len() / 30);
@@ -289,8 +265,7 @@ fn canonical(body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The bytes of an ASCII-armored block: its headers skipped, its checksum line left out (the
-/// signature itself says whether the bytes are right)
+/// The checksum line is left out: the signature itself says whether the bytes are right
 fn dearmor(lines: &[&[u8]]) -> Option<Vec<u8>> {
     let start = lines.iter().position(|l| l.iter().all(u8::is_ascii_whitespace))? + 1;
     let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
@@ -321,7 +296,6 @@ struct Signature<'a> {
     created: u64,
     /// the end of the key's fingerprint, in hex: all of it, or the key ID
     issuer: Option<String>,
-    /// the part of the packet the signature covers
     hashed_part: &'a [u8],
     value: &'a [u8],
 }
@@ -370,7 +344,6 @@ fn be16(p: &[u8], at: usize) -> Option<usize> {
     Some(usize::from(u16::from_be_bytes(p.get(at..at + 2)?.try_into().ok()?)))
 }
 
-/// The body of the one packet in `p`, a signature
 fn sole_signature_packet(p: &[u8]) -> Option<&[u8]> {
     let tag = *p.first()?;
     let (kind, at, len) = if tag & 0xc0 == 0xc0 {
@@ -403,7 +376,7 @@ fn length(p: &[u8]) -> Option<(usize, usize)> {
     }
 }
 
-/// A signature's subpackets: type (its high bit: critical) and body
+/// Type (its high bit: critical) and body
 fn subpackets(mut p: &[u8]) -> Option<Vec<(u8, &[u8])>> {
     let mut out = vec![];
     while !p.is_empty() {
@@ -457,7 +430,6 @@ mod tests {
         for t in [NEW, OLD] {
             let s = read(t, &dir_of(t), true).unwrap();
             assert!(!s.is_empty() && s.values().all(|l| l.sha256.as_ref().is_some_and(|h| h.len() == 64)));
-            // CRLF line ends sign the same
             let crlf = String::from_utf8(t.to_vec()).unwrap().replace('\n', "\r\n");
             assert!(read(crlf.as_bytes(), &dir_of(t), true).is_ok());
         }
@@ -471,9 +443,7 @@ mod tests {
         assert!(e(b"$cksum = {};\n").contains("no PGP signature"));
         let unsigned = std::str::from_utf8(NEW).unwrap().split("-----BEGIN PGP SIGNATURE-----").next().unwrap().to_string();
         assert!(e(unsigned.as_bytes()).contains("no PGP signature"));
-        // an unsigned header line can't carry text
         assert!(e(&replaced(NEW, "Hash: SHA512\n", "Hash: SHA512\n$cksum = {};\n")).contains("no PGP signature"));
-        // one file's signature on another's text
         let (n, o) = (std::str::from_utf8(NEW).unwrap(), std::str::from_utf8(OLD).unwrap());
         let mixed = format!("{}-----BEGIN PGP SIGNATURE-----{}", n.split("-----BEGIN PGP SIGNATURE-----").next().unwrap(), o.split("-----BEGIN PGP SIGNATURE-----").nth(1).unwrap());
         assert!(e(mixed.as_bytes()).contains("bad PGP signature"));
@@ -507,7 +477,6 @@ mod tests {
 
     #[test]
     fn unknown_keys() {
-        // the issuer fingerprint and key ID of another key
         let t = std::str::from_utf8(NEW).unwrap();
         let (head, armor) = t.split_once("-----BEGIN PGP SIGNATURE-----\n").unwrap();
         let lines: Vec<&[u8]> = armor.lines().take_while(|l| !l.starts_with("-----")).map(str::as_bytes).collect();
@@ -523,7 +492,6 @@ mod tests {
         assert!(signed_by(&good).is_ok());
         let e = signed_by(&p).err().unwrap();
         assert!(e.contains("a signing key this Caravan doesn't know"), "{e}");
-        // another kind of key (22: EdDSA)
         let mut p = good.clone();
         let alg = p.windows(3).position(|w| w == [4, 1, 1]).unwrap() + 2;
         p[alg] = 22;

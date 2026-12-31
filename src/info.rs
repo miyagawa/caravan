@@ -1,14 +1,10 @@
 //! `caravan info` and `caravan lib info`: what they say about a module, as text and as JSON.
-//!
-//! The project's command (`project::info`) and the lib's (`lib_info`) each fill an [`Info`]
-//! from what they read, and this prints it: one schema for both, with the fields that
-//! apply to only one of them `null` in the other.
+//! One schema for both: the fields that apply to only one of them are `null` in the other.
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Which command an [`Info`] is for: they word some lines differently
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Kind {
     #[default]
@@ -16,32 +12,27 @@ pub(crate) enum Kind {
     Lib,
 }
 
-/// The distribution that provides the module
 #[derive(Default)]
 pub(crate) struct Dist {
-    /// Plack
     pub name: String,
     pub version: String,
     pub main_module: Option<String>,
-    /// M/MI/MIYAGAWA/Plack-1.0057.tar.gz; None for one that's no PAUSE release
+    /// None for one that's no PAUSE release
     pub pathname: Option<String>,
 }
 
 impl Dist {
-    /// Plack-1.0057
     pub fn distvname(&self) -> String {
         if self.version.is_empty() { self.name.clone() } else { format!("{}-{}", self.name, self.version) }
     }
 }
 
-/// Where the release comes from
 #[derive(Default)]
 pub(crate) struct Source {
     /// index, dist, url, path, git or core
     pub kind: &'static str,
-    /// the index's URL (credentials masked), for `index`
+    /// credentials masked
     pub index: Option<String>,
-    /// how the index is named in the text: `CPAN`, or the index as caravan names it
     pub index_shown: Option<String>,
     pub public: Option<bool>,
     pub pathname: Option<String>,
@@ -51,10 +42,8 @@ pub(crate) struct Source {
     pub git: Option<(String, Option<String>, Option<String>)>,
 }
 
-/// What the project pins, or the destination has, for a requirement
 pub(crate) struct Have {
     pub version: Option<String>,
-    /// Dist-1.0, when a dist provides it
     pub dist: Option<String>,
     pub core: bool,
 }
@@ -66,11 +55,10 @@ pub(crate) struct Req {
     pub relationship: String,
     pub requirement: String,
     pub have: Option<Have>,
-    /// the optional feature that asks for it; None: the release itself
+    /// None: the release itself
     pub feature: Option<String>,
 }
 
-/// Who requires the module in the project
 pub(crate) struct By {
     /// None: the cpanfile
     pub dist: Option<(String, String)>,
@@ -78,7 +66,7 @@ pub(crate) struct By {
     pub phase: Option<String>,
     pub relationship: String,
     pub requirement: String,
-    /// a cpanfile feature's requirement: its name, and whether the project installs it
+    /// a cpanfile feature's name, and whether the project installs it
     pub feature: Option<(String, bool)>,
 }
 
@@ -91,12 +79,10 @@ pub(crate) struct Provided {
 pub(crate) struct Core {
     pub perl: String,
     pub version: Option<String>,
-    /// the perl's copy is what's used
     pub used: bool,
     pub file: Option<String>,
 }
 
-/// What a perl's site library or a local::lib has of the module (`caravan lib info`)
 pub(crate) struct Installed {
     /// site or local_lib
     pub place: &'static str,
@@ -105,7 +91,6 @@ pub(crate) struct Installed {
     pub file: String,
     /// install.json or packlist
     pub record: Option<&'static str>,
-    /// Dist-1.0, from the install record
     pub dist: Option<String>,
 }
 
@@ -115,12 +100,10 @@ pub(crate) struct Latest {
     pub held_back_by: Option<String>,
 }
 
-/// `caravan info --outdated`: a newer release, and whether `caravan update` takes it
 pub(crate) struct Outdated {
     pub version: String,
     pub update_takes_it: bool,
     pub held_back_by: Option<String>,
-    /// `caravan list --outdated`'s words for it
     pub hint: String,
 }
 
@@ -128,11 +111,10 @@ pub(crate) struct Outdated {
 pub(crate) struct Info {
     pub kind: Kind,
     pub module: String,
-    /// the module's own version; None: it has none
+    /// None: it has none
     pub version: Option<String>,
     pub dist: Option<Dist>,
     pub source: Source,
-    /// the cpanfile's requirement on the module
     pub requirement: Option<String>,
     pub abstract_: Option<String>,
     pub license: Vec<String>,
@@ -143,10 +125,9 @@ pub(crate) struct Info {
     /// MYMETA.json, MYMETA.yml, cpanfile.snapshot; None: nothing to read them from
     pub metadata_from: Option<String>,
     pub dynamic_config: Option<bool>,
-    /// the release's runtime requirement on perl
     pub perl: Option<String>,
     pub requires: Vec<Req>,
-    /// the project's requirers; None outside a project
+    /// None outside a project
     pub required_by: Option<Vec<By>>,
     pub provides: Vec<Provided>,
     pub core: Option<Core>,
@@ -158,27 +139,18 @@ pub(crate) struct Info {
     pub release_date: Option<String>,
     pub latest: Option<Latest>,
     pub outdated: Option<Outdated>,
-    /// `--outdated --dev`: a newer developer release, and the line that says how to take it
+    /// a newer developer release, and the line that says how to take it
     pub developer_release: Option<(String, String)>,
 
-    // what only the text says
-    /// `--outdated` was given: the answer is fresh, and a note needn't point to it
     pub checked: bool,
-    /// with `--outdated`: why no index could say whether there's a newer release
     pub not_checked: Option<String>,
-    /// the pinned version, which `latest` is newer than or not
     pub pinned_version: Option<String>,
-    /// where the lib's "has" column looks: `perl 5.34.1`, or the local::lib
     pub have_where: String,
-    /// `installed: no (in ...)`
     pub installed_where: String,
-    /// why there's no metadata, when there's none
     pub no_metadata: Option<String>,
     pub notes: Vec<String>,
 }
 
-/// What a build says: its metadata, its requirements with what `have` says is in use for each,
-/// and the files of the modules it `provides`
 pub(crate) fn from_build(a: &crate::store::Artifact, provides: &BTreeMap<String, Option<String>>, info: &mut Info, have: &mut dyn FnMut(&str) -> Option<Have>) {
     describe(&a.path, info);
     let meta = a.meta();
@@ -194,8 +166,6 @@ pub(crate) fn from_build(a: &crate::store::Artifact, provides: &BTreeMap<String,
     info.build = Some(a.path.clone());
 }
 
-/// The descriptive fields of a build's configured metadata: the first of
-/// `store::META_FILES` in `dir`, read as JSON or YAML
 fn describe(dir: &Path, info: &mut Info) {
     let Some(name) = crate::store::META_FILES.iter().find(|n| dir.join(n).is_file()) else { return };
     let path = dir.join(name);
@@ -228,8 +198,6 @@ fn describe(dir: &Path, info: &mut Info) {
     };
 }
 
-/// A build's requirements, every phase and relationship, with what `have` says is in use for
-/// each; the runtime requirement on perl goes to `info.perl`
 fn requirements(meta: &crate::meta::Meta, info: &mut Info, have: &mut dyn FnMut(&str) -> Option<Have>) {
     for ((phase, rel), map) in &meta.prereqs.map {
         for (module, req) in map {
@@ -242,7 +210,6 @@ fn requirements(meta: &crate::meta::Meta, info: &mut Info, have: &mut dyn FnMut(
             info.requires.push(Req { module: module.clone(), phase: Some(phase.clone()), relationship: rel.clone(), requirement: req.clone(), have: have(module), feature: None });
         }
     }
-    // the optional features' own, which an install takes only when asked
     for f in &meta.features {
         for ((phase, rel), map) in &f.prereqs.map {
             for (module, req) in map.iter().filter(|(m, _)| *m != "perl") {
@@ -261,7 +228,6 @@ fn rel_order(r: &str) -> usize {
     ["requires", "recommends", "suggests", "conflicts"].iter().position(|x| *x == r).unwrap_or(4)
 }
 
-/// A requirement as the text shows it: nothing for any version
 fn req_shown(r: &str) -> String {
     if matches!(r.trim(), "" | "0") { String::new() } else { format!(" {}", crate::resolve::show_req(r)) }
 }
@@ -271,7 +237,6 @@ impl Info {
         self.kind == Kind::Lib
     }
 
-    /// What's in use for a requirement, as the text's second column has it
     fn have_shown(&self, h: Option<&Have>) -> String {
         match (h, self.lib()) {
             (None, true) => "missing".into(),
@@ -284,7 +249,6 @@ impl Info {
 
     pub(crate) fn text(&self, all: bool) -> String {
         let mut out = Text::default();
-        // the module and its version, and its dist when it isn't the dist's main module
         let version = self.version.clone().unwrap_or_else(|| "(no version)".into());
         let within = self.dist.as_ref().filter(|d| d.main_module.as_deref() != Some(self.module.as_str())).map(|d| format!(" in {}", d.distvname())).unwrap_or_default();
         out.line(format!("{} {version}{within}", self.module));
@@ -332,7 +296,6 @@ impl Info {
         out.0
     }
 
-    /// Where the release comes from
     fn from(&self) -> String {
         let s = &self.source;
         match s.kind {
@@ -358,7 +321,6 @@ impl Info {
         self.requirement.as_deref().map(|r| format!("   cpanfile: {}", if matches!(r.trim(), "" | "0") { "any version".to_string() } else { crate::resolve::show_req(r) })).unwrap_or_default()
     }
 
-    /// caravan lib info: the release, and what the destination has
     fn write_release(&self, out: &mut Text) {
         let mut l = self.from();
         if let Some(d) = &self.release_date {
@@ -387,7 +349,6 @@ impl Info {
         }
     }
 
-    /// A module left to the perl
     fn write_core(&self, out: &mut Text) {
         let cpanfile = self.cpanfile_asks();
         let c = self.core.as_ref();
@@ -397,7 +358,6 @@ impl Info {
         }
     }
 
-    /// The project's pin, and what's newer
     fn write_pin(&self, out: &mut Text) {
         let (from, cpanfile) = (self.from(), self.cpanfile_asks());
         out.line(format!("{}{cpanfile}", format_field("pinned", &from)));
@@ -417,8 +377,6 @@ impl Info {
         }
     }
 
-    /// The requirements: runtime's, each with what's in use; the rest as counts, or under
-    /// their own headings with `all`
     fn write_requires(&self, all: bool, out: &mut Text) {
         let group = |phase: Option<&str>, rel: &str| -> Vec<&Req> { self.requires.iter().filter(|r| r.feature.is_none() && r.phase.as_deref() == phase && r.relationship == rel).collect() };
         let rows = |reqs: &[&Req], indent: usize, w: usize| -> Vec<String> { reqs.iter().map(|r| format!("{:indent$}{:<w$}  {}", "", format!("{}{}", r.module, req_shown(&r.requirement)), self.have_shown(r.have.as_ref()))).collect() };
@@ -453,7 +411,6 @@ impl Info {
             if runtime.is_empty() && others.is_empty() {
                 out.field("requires", "nothing");
             } else {
-                // one column for what's in use, past the widest row at its own indent
                 let nested: Vec<&Req> = if all { others.iter().flat_map(|(_, v)| v.iter().copied()).collect() } else { vec![] };
                 let w = width(&runtime).max(if nested.is_empty() { 0 } else { width(&nested) + 2 });
                 let head = if self.lib() && !runtime.is_empty() { format!("{:<w$}  {} has", "requires:", self.have_where, w = w + 2) } else { "requires:".to_string() };
@@ -475,7 +432,6 @@ impl Info {
         }
     }
 
-    /// `named`: the text's first line names the dist, as the module isn't its main one
     fn write_provides(&self, all: bool, named: bool, out: &mut Text) {
         if !self.provides.is_empty() {
             let n = self.provides.len();
@@ -493,7 +449,6 @@ impl Info {
         }
     }
 
-    /// `v` is newer than the pin
     fn newer(&self, v: &str) -> bool {
         let p = |s: &str| crate::version::Version::parse(s).unwrap_or_else(crate::version::Version::zero);
         self.pinned_version.as_deref().is_some_and(|pin| p(v) > p(pin))
@@ -548,7 +503,6 @@ impl Info {
         })
     }
 
-    /// Print it: `--json`, or the text (`all`: every phase and every package)
     pub(crate) fn print(&self, json: bool, all: bool) {
         if json {
             println!("{}", serde_json::to_string_pretty(&self.json()).unwrap_or_default());
@@ -558,7 +512,6 @@ impl Info {
     }
 }
 
-/// M/MI/MIYAGAWA/Plack-1.0057.tar.gz as MIYAGAWA/Plack-1.0057.tar.gz
 pub(crate) fn short_path(p: &str) -> String {
     let parts: Vec<&str> = p.split('/').collect();
     match parts.as_slice() {
@@ -567,8 +520,6 @@ pub(crate) fn short_path(p: &str) -> String {
     }
 }
 
-/// A `caravan info` or `caravan lib info` argument that's more than a module name: the usage
-/// error (exit 2) that says what each command takes
 pub(crate) fn usage_error(path: &[&str], msg: &str) -> crate::errors::UsageError {
     crate::errors::UsageError(format!("error: {msg}\n\n{}\n\nFor more information, try '--help'.\n", crate::help::usage(path)))
 }
@@ -578,7 +529,6 @@ fn write_required_by(by: &[By], out: &mut Text) {
         out.field("required by", "nothing in this project");
     } else {
         out.line("required by:".into());
-        // one line a requirer, with each of its requirements
         let mut who: Vec<(String, Vec<String>)> = vec![];
         for b in by {
             let name = match &b.dist {

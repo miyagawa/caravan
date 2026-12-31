@@ -28,27 +28,22 @@ pub(crate) enum ProjectCommand {
 }
 
 impl ProjectCommand {
-    /// Whether it installs, so what it reads of the settings is traced up front
     pub(super) fn installs(&self) -> bool {
         matches!(self, Self::Install { .. } | Self::Add(_) | Self::Remove { .. } | Self::Update { .. } | Self::Prune | Self::AuditFix { .. })
     }
 
-    /// Whether it reads the installed project, with the builds it was installed with
     pub(super) fn reads_install(&self) -> bool {
         matches!(self, Self::List | Self::ListOutdated { .. } | Self::Tree { .. } | Self::Info(_) | Self::Look { .. } | Self::Package | Self::TestDeps(_))
     }
 
-    /// Whether it holds the project's lock: what writes the snapshot or caravan.toml, and
-    /// test-deps, which must not read a half-written snapshot
+    /// test-deps too: it must not read a half-written snapshot
     pub(super) fn locks(&self) -> bool {
         self.installs() || matches!(self, Self::TestDeps(_) | Self::AuditAck { .. })
     }
 }
 
-/// Reads the arguments of a command that parses its own
 pub(crate) type ParseArgs = fn(&Ctx, &[String]) -> Result<ProjectCommand>;
 
-/// -q, -v and -vv, taken out of the arguments of a command that parses its own
 pub(crate) fn take_level(args: Vec<String>) -> (Vec<String>, Verbosity) {
     let (mut quiet, mut verbose) = (false, 0u8);
     let rest = args
@@ -67,13 +62,10 @@ pub(crate) fn take_level(args: Vec<String>) -> (Vec<String>, Verbosity) {
     (rest, Verbosity::from_flags(quiet, verbose))
 }
 
-/// `caravan add`, `remove` or `update`'s error for an option it doesn't take, with the option
-/// it most likely meant
 fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
     anyhow::Error::new(crate::help::unexpected(opt, &[cmd]))
 }
 
-/// `args` as module names, for a command with no options of its own left
 fn modules(cmd: &str, args: &[String]) -> Result<Vec<String>> {
     match args.iter().find(|a| a.starts_with('-')) {
         Some(o) => Err(unknown_option(cmd, o)),
@@ -95,7 +87,6 @@ pub(crate) fn parse_update(_: &Ctx, args: &[String]) -> Result<ProjectCommand> {
 
 pub(crate) fn parse_prune(_: &Ctx, args: &[String]) -> Result<ProjectCommand> {
     if !modules("prune", args)?.is_empty() {
-        // a usage error, exit 2, as `caravan install Foo` is
         let usage = crate::help::usage(&["prune"]);
         return Err(UsageError(format!("error: caravan prune takes no modules: it rewrites the whole cpanfile.snapshot. Run `caravan prune` alone\n\n{}\n\nFor more information, try '--help'.\n", usage.lines().next().unwrap_or(&usage))).into());
     }
@@ -107,16 +98,13 @@ pub(super) fn cpanfile_to_edit(ctx: &Ctx) -> PathBuf {
     Some(ctx.project().cpanfile).filter(|p| p.exists()).unwrap_or_else(|| cwd().join("cpanfile"))
 }
 
-/// `caravan add`'s arguments, read: the phase, and the requirements to write
 pub(crate) struct AddArgs {
     pub(super) phase: String,
     pub(super) specs: Vec<crate::cpanfile_edit::Spec>,
 }
 
-/// Read `caravan add`'s arguments.
 /// Everything that can be wrong with them is found here, before anything is written.
 pub(crate) fn parse_add(ctx: &Ctx, args: &[String]) -> Result<ProjectCommand> {
-    // the section, and the option that named it: two that disagree are an error
     let mut phase: Option<(String, String)> = None;
     let mut raw = vec![];
     let mut it = args.iter();
@@ -148,7 +136,6 @@ pub(crate) fn parse_add(ctx: &Ctx, args: &[String]) -> Result<ProjectCommand> {
     }
     let mut specs = vec![];
     for a in &raw {
-        // what a local source given without a name most likely provides, for the error
         let hint = |s: &crate::target::Source| match s {
             crate::target::Source::File(p) | crate::target::Source::Dir(p) => local_main_module(p),
             _ => None,
@@ -169,8 +156,7 @@ pub(crate) fn parse_add(ctx: &Ctx, args: &[String]) -> Result<ProjectCommand> {
     Ok(ProjectCommand::Add(AddArgs { phase, specs }))
 }
 
-/// A local dist's main module, from its META (a directory, or an archive unpacked into a
-/// temporary directory): the package named after the dist, if META's name is a dist name.
+/// The package named after the dist, from its META.
 pub(crate) fn local_main_module(path: &Path) -> Option<String> {
     let meta = if path.is_dir() {
         crate::meta::Meta::load_first(path, &["META.json", "META.yml", "MYMETA.json"]).map(|(_, m)| m)
@@ -186,8 +172,6 @@ pub(crate) fn local_main_module(path: &Path) -> Option<String> {
     (crate::module_name::is_package(&m) && (meta.provides.is_empty() || meta.provides.contains_key(&m))).then_some(m)
 }
 
-/// The cpanfile line for `caravan add MODULE@SOURCE`. A local archive or directory is written as a
-/// `file:` URL relative to the cpanfile, so the project can move.
 fn source_spec(cpanfile: &Path, module: String, source: crate::target::Source) -> Result<crate::cpanfile_edit::Spec> {
     use crate::target::Source;
     let opts: Vec<(String, String)> = match source {
@@ -199,17 +183,15 @@ fn source_spec(cpanfile: &Path, module: String, source: crate::target::Source) -
             opts
         }
         Source::File(abs) | Source::Dir(abs) => {
-            // relative to the directory of the cpanfile's real path, which is where
-            // `file:rel` is read from. The source's own directory is resolved too, so the
-            // two compare (a symlinked file stays the link)
+            // `file:rel` is read from the directory of the cpanfile's real path. The source's own
+            // directory is resolved too, so the two compare (a symlinked file stays the link)
             let real = std::fs::canonicalize(cpanfile).or_else(|_| std::path::absolute(cpanfile))?;
             let base = real.parent().map(Path::to_path_buf).unwrap_or_else(cwd);
             let abs = match (abs.parent().and_then(|d| std::fs::canonicalize(d).ok()), abs.file_name()) {
                 (Some(d), Some(f)) => d.join(f),
                 _ => abs,
             };
-            // `file:patches/x.tar.gz`, relative, as URI::file reads it (`file://patches/x`
-            // would name a host); outside the project, `file:///abs/path`; %-encoded
+            // `file:patches/x.tar.gz`, as URI::file reads it (`file://patches/x` would name a host)
             let rel = match abs.strip_prefix(&base) {
                 Ok(r) => format!("file:{}", crate::http::encode_path(r)),
                 Err(_) => crate::http::file_url(&abs),
@@ -220,17 +202,14 @@ fn source_spec(cpanfile: &Path, module: String, source: crate::target::Source) -
     Ok(crate::cpanfile_edit::Spec { module, version: None, opts, keep_source: false })
 }
 
-/// `caravan diff`'s arguments
 pub(crate) struct DiffArgs {
     pub(super) no_changes: bool,
-    /// --code: the code diff of these modules' dists, or with none of all of them
+    /// --code: these modules' dists, or all of them when empty
     pub(super) code: Option<Vec<String>>,
     pub(super) what: DiffOf,
 }
 
-/// The two snapshots `caravan diff` compares
 pub(crate) enum DiffOf {
-    /// the project's, against a commit's
     Rev(String),
     Files(PathBuf, PathBuf),
 }
@@ -259,24 +238,19 @@ pub(crate) fn parse_diff(args: &[String]) -> Result<ProjectCommand> {
     Ok(ProjectCommand::Diff(DiffArgs { no_changes, code, what }))
 }
 
-/// `caravan test-deps`' arguments
 pub(crate) struct TestDepsArgs {
     pub(super) jobs: usize,
-    /// the modules or dists to test; empty: all
     pub(super) only: Vec<String>,
     pub(super) frozen: bool,
     /// a suite's time without output; None: no limit
     pub(super) timeout: Option<std::time::Duration>,
 }
 
-/// Err: a usage error. Read before anything is installed, so a mistyped option
-/// changes nothing.
 pub(crate) fn parse_test_deps(ctx: &Ctx, args: &[String]) -> Result<ProjectCommand> {
     let mut jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let mut only: Vec<String> = vec![];
     let mut frozen = false;
-    // a suite's time without output: caravan.toml's test-timeout (CARAVAN_TEST_TIMEOUT), 30
-    // minutes without one; 0 is no limit
+    // 0 is no limit
     let mut timeout = Some(ctx.settings.timeouts().test).filter(|s| *s > 0).map(std::time::Duration::from_secs);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -303,7 +277,6 @@ pub(crate) fn parse_test_deps(ctx: &Ctx, args: &[String]) -> Result<ProjectComma
     Ok(ProjectCommand::TestDeps(TestDepsArgs { jobs, only, frozen, timeout }))
 }
 
-/// `caravan info`'s arguments
 pub(crate) struct InfoArgs {
     pub(crate) module: String,
     pub(crate) all: bool,

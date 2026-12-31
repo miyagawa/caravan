@@ -3,13 +3,11 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// The last component's name, "" when there's none
 pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The files under `dir`, sorted by name in each directory, as File::Find finds them: through
-/// symbolic links. A directory whose name `skip` takes is left out.
+/// Sorted by name in each directory, through symbolic links, as File::Find finds them
 pub(crate) fn find_files(dir: &Path, skip: &dyn Fn(&OsStr) -> bool) -> Vec<PathBuf> {
     fn walk(dir: &Path, skip: &dyn Fn(&OsStr) -> bool, out: &mut Vec<PathBuf>) {
         for e in sorted_entries(dir) {
@@ -28,8 +26,6 @@ pub(crate) fn find_files(dir: &Path, skip: &dyn Fn(&OsStr) -> bool) -> Vec<PathB
     out
 }
 
-/// The files and symbolic links under `dir`, sorted by name in each directory; no link is
-/// followed
 pub(crate) fn files_and_links(dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in sorted_entries(dir) {
@@ -52,7 +48,6 @@ fn sorted_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
     entries
 }
 
-/// A JSON file's value; None when it can't be read or isn't JSON
 pub fn read_json(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }

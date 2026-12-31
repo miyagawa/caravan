@@ -345,15 +345,12 @@ pub(crate) struct CpanfileArg {
     pub(super) cpanfile: Option<String>,
 }
 
-/// The main CLI's clap command, as it parses the arguments (`help::command` has the help of
-/// the commands that parse their own)
 pub(crate) fn cli_command() -> clap::Command {
     fix_usage(<Cli as clap::CommandFactory>::command())
 }
 
-/// `cmd` with each subcommand's usage line fixed to its full form: clap's errors otherwise
-/// build it from the arguments given (`Usage: caravan install --frozen` for a mistyped
-/// `--frozne`), which reads as if those were required
+/// Clap's errors otherwise build the usage line from the arguments given (`Usage: caravan
+/// install --frozen` for a mistyped `--frozne`), which reads as if those were required.
 pub(crate) fn fix_usage(mut cmd: clap::Command) -> clap::Command {
     fn fix(mut cmd: clap::Command) -> clap::Command {
         let names: Vec<String> = cmd.get_subcommands().map(|s| s.get_name().to_string()).collect();

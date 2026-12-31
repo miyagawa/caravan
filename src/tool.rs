@@ -1,11 +1,5 @@
-//! `caravan tool`: a CPAN distribution's commands on PATH, each tool in an environment
-//! of its own, as `uv tool install` does. A tool is a hidden project in
-//! `$CARAVAN_HOME/tools/<Dist>/` (cpanfile, cpanfile.snapshot, .caravan/env.json and Caravan/Setup.pm,
-//! and tool.json: what was asked for, the perl it's bound to, the launchers it owns), built
-//! from the artifact repository like a script's environment (script.rs). Each executable of
-//! the root distribution (not its dependencies') gets a POSIX sh launcher in the bin
-//! directory that runs the recorded perl with `-I<tool>/.caravan -MCaravan::Setup`: no PERL5LIB
-//! from the shell, and an inherited Caravan::Isolate (`caravan exec`) taken off.
+//! `caravan tool`: a distribution's commands on PATH. Each tool is a hidden project in
+//! `$CARAVAN_HOME/tools/<Dist>/`, with sh launchers that run its recorded perl.
 
 use crate::perl::Perl;
 use serde_json::{json, Value};
@@ -13,8 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// The first comment line of every launcher: a file without it is never replaced or removed
-/// (unless --force)
+/// In every launcher: a file without it is never replaced or removed (unless --force)
 const MARKER: &str = "# caravan-tool: ";
 
 #[derive(clap::Subcommand)]
@@ -94,8 +87,7 @@ pub(crate) fn tools_dir() -> PathBuf {
     crate::dirs::caravan_home().join("tools")
 }
 
-/// Where launchers go: $CARAVAN_TOOL_BIN_DIR, $CARAVAN_HOME/bin when CARAVAN_HOME is set (tests and
-/// custom homes stay self-contained), $XDG_BIN_HOME, else ~/.local/bin
+/// $CARAVAN_HOME/bin when CARAVAN_HOME is set, so tests and custom homes stay self-contained
 pub(crate) fn bin_dir() -> PathBuf {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(d) = var("CARAVAN_TOOL_BIN_DIR") {
@@ -110,7 +102,6 @@ pub(crate) fn bin_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".local/bin")
 }
 
-/// An installed tool: its directory and tool.json
 struct Tool {
     dir: PathBuf,
     j: Value,
@@ -135,7 +126,6 @@ impl Tool {
     fn with(&self) -> Vec<String> {
         strs(&self.j["with"])
     }
-    /// installed with pure-Perl builds
     fn pure_perl(&self) -> bool {
         self.j["pure_perl"].as_bool().unwrap_or(false)
     }
@@ -148,7 +138,6 @@ impl Tool {
     fn bin_dir(&self) -> PathBuf {
         self.j["bin_dir"].as_str().map(PathBuf::from).unwrap_or_else(bin_dir)
     }
-    /// `name` is this tool's module, distribution (App-Ack or App::Ack) or one of its commands
     fn named(&self, name: &str) -> bool {
         let dist = crate::module_name::to_dist(name);
         name == self.module() || dist.eq_ignore_ascii_case(self.dist()) || self.executables().iter().any(|e| e == name)
@@ -181,8 +170,6 @@ fn find(name: &str) -> Option<Tool> {
     installed().into_iter().find(|t| t.named(name))
 }
 
-/// The tools bound to a perl under `prefix` (a perl's installation directory), for `caravan perl
-/// uninstall` to warn about
 pub(crate) fn using_perl(prefix: &Path) -> Vec<String> {
     using_perl_in(&tools_dir(), prefix)
 }
@@ -191,7 +178,6 @@ fn using_perl_in(dir: &Path, prefix: &Path) -> Vec<String> {
     installed_in(dir).into_iter().filter(|t| t.perl_path().starts_with(prefix)).map(|t| t.dist().to_string()).collect()
 }
 
-/// `App-Ack` (a distribution name) as a module name; anything else as it is
 fn normalize(spec: &str) -> String {
     let cut = spec.find(['<', '>', '=', '!', '~', '@', ' ', ',']).unwrap_or(spec.len());
     let name = &spec[..cut];
@@ -201,10 +187,7 @@ fn normalize(spec: &str) -> String {
     spec.to_string()
 }
 
-/// After an install of a bare lowercase name (`ack`) fails: the `App::` module to install
-/// for that command (`caravan tool install App::Ack`), when an index the install read lists
-/// it and not the name itself. Only the indexes' cached 02packages are read: the name isn't
-/// sent anywhere.
+/// Only the indexes' cached 02packages are read: the name isn't sent anywhere
 fn app_hint(name: &str) -> Option<String> {
     let bare = name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     if !bare {
@@ -228,8 +211,7 @@ fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Who wrote the file at `path`: Some(Some(dist)) a caravan tool launcher, Some(None) someone
-/// else, None no file
+/// Some(Some(dist)) for a caravan tool launcher, Some(None) for someone else's file, None for no file
 fn owner(path: &Path) -> Option<Option<String>> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() {
@@ -241,7 +223,6 @@ fn owner(path: &Path) -> Option<Option<String>> {
     Some(text.lines().take(3).find_map(|l| l.strip_prefix(MARKER)).map(|d| d.trim().to_string()))
 }
 
-/// The launcher for `exe` (`script`, in the artifact repository) of `dist`
 fn launcher(dist: &str, version: &str, exe: &str, perl: &Path, setup_dir: &Path, script: &Path) -> String {
     let perl_s = perl.to_string_lossy();
     let first = std::fs::read(script).ok().map(|b| String::from_utf8_lossy(&b[..b.len().min(256)]).lines().next().unwrap_or("").to_string()).unwrap_or_default();
@@ -280,10 +261,8 @@ case ${{PERL5OPT-}} in *-MCaravan::Isolate*) PERL5OPT=${{PERL5OPT##*-MCaravan::I
     text
 }
 
-/// A tool's environment, built in a staging directory
 struct Built {
     staging: PathBuf,
-    /// its builds are pure-Perl ones (as its env.json says)
     pure_perl: bool,
     dist: String,
     version: String,
@@ -291,17 +270,14 @@ struct Built {
     executables: BTreeMap<String, PathBuf>,
 }
 
-/// Remove a staging directory (only ever `.new-<pid>` under the tools directory)
 fn discard(staging: &Path) {
     if staging.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".new-")) {
         let _ = std::fs::remove_dir_all(staging);
     }
 }
 
-/// Build `spec` with `with` for `perl` in `$CARAVAN_HOME/tools/.new-<pid>`. Err: the exit code,
-/// with what went wrong printed.
-/// `upgrading`: no header and no install summary, as `commit` says what came of it.
-/// `pure_perl`: --pure-perl, or the tool's record (None: the shell's PUREPERL_ONLY=1 decides).
+/// Err: the exit code, with what went wrong printed.
+/// `pure_perl` None: the shell's PUREPERL_ONLY=1 decides.
 fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: Option<bool>) -> Result<Built, ExitCode> {
     let fail = |msg: String, code: u8| {
         crate::errors::print_error(msg);
@@ -316,7 +292,6 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
     std::fs::create_dir_all(&staging).map_err(|e| fail(format!("! {}: {e}", staging.display()), 1))?;
     let res = (|| {
         crate::script::write_cpanfile(&staging, &cpanfile).map_err(|e| fail(format!("! {e}"), 1))?;
-        // the tool's perl, for this install and as a record: the environment's own pin
         let perl_path = perl.path.to_string_lossy().into_owned();
         std::fs::write(staging.join(".perl-version"), format!("{perl_path}\n")).map_err(|e| fail(format!("! {}: {e}", staging.display()), 1))?;
         // SAFETY: no other caravan thread runs between installs; the pin outranks .perl-version
@@ -326,7 +301,6 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
             crate::event::hide_summary();
         } else {
             eprintln!("Installing {spec} as a tool, for perl {} ({perl_path})", perl.cfg("version"));
-            // said once it's a tool: commit releases it
             crate::event::hold_summary();
         }
         let mut ctx = crate::context::Ctx::env_at(&staging);
@@ -372,12 +346,10 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
     res
 }
 
-/// Put a built tool in place of `old` (if any) and write its launchers into `bin`.
 #[allow(clippy::too_many_arguments)]
 fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>, bin: &Path, force: bool, upgrading: bool) -> ExitCode {
     let tools = tools_dir();
     let final_dir = tools.join(&b.dist);
-    // what's already in the bin directory under the tool's command names
     let mut conflicts = vec![];
     let mut taken_from: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for exe in b.executables.keys() {
@@ -419,7 +391,6 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
             crate::platform::rename(&final_dir, &old_dir)?;
         }
         if let Err(e) = crate::platform::rename(&b.staging, &final_dir) {
-            // put the old tool back
             if had {
                 let _ = crate::platform::rename(&old_dir, &final_dir);
             }
@@ -454,14 +425,12 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
         }
         Ok(())
     })();
-    // what the build installed, said once the tool is in place; nothing when it isn't
     crate::event::release_summary(res.is_ok());
     if let Err(e) = res {
         crate::errors::print_error(format!("installing {} into {}: {e}", b.dist, final_dir.display()));
         discard(&b.staging);
         return ExitCode::from(1);
     }
-    // commands the old release had and this one doesn't
     if let Some(o) = old {
         let old_bin = o.bin_dir();
         for exe in o.executables() {
@@ -500,7 +469,6 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
     ExitCode::SUCCESS
 }
 
-/// One `caravan tool` change at a time
 fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
     let dir = tools_dir();
     std::fs::create_dir_all(&dir).and_then(|_| crate::atomic::FileLock::take(&dir.join(".lock"))).map_err(|e| {
@@ -514,7 +482,6 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_pe
         return crate::errors::exit_with(2, e.replace("--with ", ""));
     }
     let module = module_of(&spec).to_string();
-    // --pure-perl, else the shell's PUREPERL_ONLY=1 / --pureperl-only
     let pp = pure_perl || crate::context::shell_pure_perl().is_some();
     let perl = match Perl::find_unpinned(perl) {
         Ok(p) => p,
@@ -541,7 +508,6 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_pe
         Ok(b) => b,
         Err(c) => return c,
     };
-    // reinstalling with another spec, --with or perl replaces the tool
     let old = find(&b.dist);
     let bin = bin_dir();
     commit(b, &spec, with, &perl, old.as_ref(), &bin, force, false)
@@ -609,7 +575,6 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
             if force {
                 c.arg("--force");
             }
-            // the command line's indexes hold for each
             c.args(crate::indexes::cli_args());
             c.arg(t.dist());
             match c.status() {
@@ -638,7 +603,6 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
         Err(c) => return c,
     };
     let (spec, with) = (t.spec().to_string(), t.with());
-    // as it was installed: pure-Perl or not
     let b = match build(&spec, &with, &p, true, Some(t.pure_perl())) {
         Ok(b) => b,
         Err(c) => {
@@ -743,7 +707,6 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\necho hi\n").unwrap();
         let text = launcher("X-Y", "1.0", "x", Path::new("/p/bin/perl"), Path::new("/t/X-Y/.caravan"), &script);
         assert!(text.contains("PATH='/p/bin':$PATH exec '"), "{text}");
-        // tools bound to a perl
         let tools = dir.join("tools");
         std::fs::create_dir_all(tools.join("A")).unwrap();
         std::fs::write(tools.join("A/tool.json"), json!({"dist": "A", "perl": {"path": "/h/perls/5.44.0/bin/perl"}}).to_string()).unwrap();

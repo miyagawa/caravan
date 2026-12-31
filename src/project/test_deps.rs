@@ -1,21 +1,17 @@
-//! `caravan test-deps` (the main CLI's; Carmel has none): the test suites of the project's dependencies, run with the project's versions.
+//! `caravan test-deps`: the dependencies' test suites, run with the project's versions.
 
 use super::*;
 use anyhow::Context as _;
 
 impl App {
-    /// Run the test suites of the selected features' dependencies with the project's
-    /// versions, and the test requirements they need on top, resolved for the run.
     pub(super) fn cmd_test_deps(&self, args: TestDepsArgs) -> Result<()> {
         let TestDepsArgs { jobs, only, frozen, timeout } = args;
         let locks = self.ctx.lock_test_deps();
-        // the suites: the selected features' requirements and what they need to configure,
-        // build or run. The other features' dists stay pinned, and aren't tested.
+        // the other features' dists stay pinned, and aren't tested
         let reqs = self.requirements_without(&[], &self.unselected_features()?)?;
         let selected = |a: &Artifact| (only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o)) && a.path.join("t").is_dir();
         // `main`: the dists whose suites can run; `test_arts`: what goes on @INC with them
         let (main, test_arts) = if locks {
-            // the locked set: the snapshot pins what the tests need
             let graph = self.locked_test_graph(frozen)?;
             (graph.dependency_closure(|m| reqs.map.contains_key(m)), graph.full_closure(|m| reqs.map.contains_key(m)))
         } else {
@@ -51,7 +47,6 @@ impl App {
                 bail!("No test suite for {} in the project's dependencies\n", missing.join(", "));
             }
         }
-        // -q: only the failures
         let quiet = crate::event::errors_only();
         if targets.is_empty() {
             if !quiet {
@@ -62,9 +57,7 @@ impl App {
         let jobs = jobs.min(targets.len()).max(1);
 
         let now = crate::clock::now_secs();
-        // directories of this run's own, as an engine run's are
         let workdir = crate::engine::new_run_dir(&caravan_home().join("work"), "test-deps-", now)?;
-        // CARAVAN_LOG_DIR: the logs there, the suites' workspaces in the work directory
         let logdir = match crate::dirs::log_dir() {
             Some(d) => crate::engine::new_run_dir(&d, "test-deps-", now).with_context(|| format!("CARAVAN_LOG_DIR: can't make a directory in {}", d.display()))?,
             None => workdir.clone(),
@@ -75,15 +68,12 @@ impl App {
 
         let perl = self.perl().path.clone();
         let env_path = format!("{}{}", path.iter().map(|p| format!("{p}{}", crate::platform::PATH_SEP)).collect::<String>(), std::env::var("PATH").unwrap_or_default());
-        // caravan's own: site_perl off @INC, as `caravan exec` has it, so a suite only loads what
-        // the project resolved (and perl's core library)
         let isolate = {
             let rt = exec_runtime("caravan", CARAVAN_RUNTIME)?;
             let rt = rt.display().to_string();
             let perl = self.perl();
             let hide = perl.hidden_inc(self.core_names());
-            // -I in PERL5OPT too, unless the path has whitespace (perl splits PERL5OPT on it),
-            // for a test that clears PERL5LIB
+            // for a test that clears PERL5LIB; perl splits PERL5OPT on whitespace
             let opt = if rt.contains(char::is_whitespace) { "-MCaravan::Isolate".to_string() } else { format!("-I{rt} -MCaravan::Isolate") };
             inc.insert(0, rt);
             vec![("PERL5OPT".to_string(), opt), ("CARAVAN_HIDE_INC".to_string(), hide.join(crate::platform::PATH_SEP))]
@@ -101,13 +91,10 @@ impl App {
         }
     }
 
-    /// Without lock-test-deps: the dists whose suites can run, and what goes on @INC with
-    /// them, their test requirements resolved for this run against the project's versions
     fn unlocked_test_set(&self, reqs: &Requirements, selected: &dyn Fn(&Artifact) -> bool) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         let graph = self.graph()?;
         let main = graph.dependency_closure(|m| reqs.map.contains_key(m));
         let snapshot = self.snapshot()?;
-        // the test requirements of the suites to run, and whose tests ask for each
         let mut test_reqs = Requirements::default();
         let mut why: HashMap<String, Vec<String>> = HashMap::new();
         let mut asked: Vec<(String, String, String)> = vec![];
@@ -128,8 +115,8 @@ impl App {
             }
         }
         let why: HashMap<String, String> = why.into_iter().map(|(m, dists)| (m, format!("the tests of {}", dists.join(", ")))).collect();
-        // resolved for this run, against the project's versions, which they can't change:
-        // one release of a module goes on @INC, and cpanfile.snapshot isn't written
+        // against the project's versions, which they can't change: one release of a module goes
+        // on @INC
         if let Some(s) = &snapshot {
             let name = self.snapshot_path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "cpanfile.snapshot".into());
             let mut lock = crate::context::Locked::new(s.clone(), format!("the project's {name}"), &name, vec![]);
@@ -137,7 +124,6 @@ impl App {
             let _ = self.state.test_lock.set(lock);
         }
         let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), Some(&why))?.paths();
-        // what the suites use that the project doesn't pin
         let pinned = graph.paths();
         if test_arts.iter().any(|p| !pinned.contains(p)) && !crate::event::errors_only() {
             println!("Test requirements resolved for this run only; lock-test-deps = true in caravan.toml pins them");
@@ -145,10 +131,7 @@ impl App {
         Ok((main, test_arts))
     }
 
-    /// lock-test-deps: the project's graph with what its dependencies' tests need, as
-    /// cpanfile.snapshot pins it. A pin that's missing (the snapshot was written on another
-    /// OS, or by Carton or Carmel) is added by an install, as `caravan install` adds it; with
-    /// `frozen` it's an error, and only builds of what's pinned are made.
+    /// A pin can be missing: the snapshot was written on another OS, or by Carton or Carmel
     fn locked_test_graph(&self, frozen: bool) -> Result<ResolvedGraph> {
         if frozen {
             let Some(snapshot) = self.snapshot()? else {
@@ -157,8 +140,7 @@ impl App {
             self.state.frozen.set(true);
             self.state.frozen_tests.set(true);
             let graph = self.install(self.requirements()?, Some(&snapshot))?;
-            // the lock is checked for the test-only builds too, as caravan install --frozen
-            // checks it for the project's
+            // the lock is checked for the test-only builds too
             {
                 let repo = self.repo();
                 let arts: Vec<&Artifact> = graph.paths().iter().filter_map(|p| repo.by_path(p)).collect();
@@ -177,8 +159,7 @@ impl App {
         }
     }
 
-    /// The walk over the snapshot and the builds there are, with the dependencies' test
-    /// requirements; None when a build is missing, or a dist it reaches isn't pinned
+    /// None when a build is missing, or a dist it reaches isn't pinned
     fn pinned_test_graph(&self) -> Result<Option<ResolvedGraph>> {
         let repo = self.repo();
         let Some(snapshot) = self.snapshot()? else { return Ok(None) };
@@ -199,7 +180,6 @@ impl App {
     }
 }
 
-/// How the suites run: the perl, what it finds, and where they work and log
 struct Suites {
     perl: PathBuf,
     perl5lib: String,
@@ -212,7 +192,7 @@ struct Suites {
 }
 
 impl Suites {
-    /// Run the suites of the builds named, `jobs` at a time; the names of those that failed
+    /// The names of those that failed
     fn run(&self, suites: Vec<(String, PathBuf)>, jobs: usize) -> Vec<String> {
         let quiet = crate::event::errors_only();
         let queue = std::sync::Mutex::new(suites);
@@ -257,7 +237,6 @@ impl Suites {
     }
 
     fn run_one(&self, dir: &Path, files: &[String], log: &Path) -> crate::runner::Outcome {
-        // file only: a test runner emits no typed events, so it has nothing for CARAVAN_EVENTS
         let Ok(logger) = crate::log::Logger::file_only(log, false) else { return crate::runner::Outcome::Failed };
         let env = [("PERL5LIB", self.perl5lib.as_str()), ("PATH", &self.path), ("PERL_DL_NONLAZY", "1"), ("PERL_USE_UNSAFE_INC", "1"), ("NONINTERACTIVE_TESTING", "1"), ("PERL_MM_USE_DEFAULT", "1")];
         let spec = crate::runner::Spec {

@@ -1,14 +1,9 @@
-//! `caravan info MODULE`: a module as the project has it. The dist that provides it and where
-//! its pin came from, the build's metadata and requirements with the versions the project
-//! uses for them, what in the project requires it, and where it's built and copied.
-//!
-//! It reads local files only: the cpanfile, the snapshot and its hashes, the builds, and
-//! the copy of the index caravan has for what's latest. `--outdated` asks the index.
+//! `caravan info MODULE`: a module as the project has it.
+//! It reads local files only; `--outdated` asks the index.
 
 use super::*;
 use crate::info::{By, Core, Dist, Have, Info, Latest, Provided, Req, Source};
 
-/// What the project has for the module
 enum Subject<'a> {
     /// a dist the snapshot pins (or, with no snapshot, the walk found), and its build
     Dist(Option<&'a SnapshotDist>, Option<&'a Artifact>),
@@ -25,7 +20,6 @@ impl App {
         let snapshot = self.snapshot()?;
         let cf = self.cpanfile()?;
         let repo = self.repo();
-        // the walk over the builds: Err when one of the project's dists isn't built
         let graph = self.graph().ok();
         let look = Look { app: self, module: &module, snapshot: snapshot.as_ref(), cf: &cf, repo: &repo, graph: graph.as_ref(), root: self.requirements().ok() };
         let subject = look.subject()?;
@@ -49,9 +43,7 @@ impl App {
         Ok(())
     }
 
-    /// What the index that owns `pkg` lists for it, by the copy of its 02packages caravan has:
-    /// no request is made. None when an index that could own it has no copy here (or none
-    /// lists it): its entry, the index's URL, and whether that's public CPAN.
+    /// No request is made. None when an index that could own it has no copy here, or none lists it.
     fn cached_latest(&self, pkg: &str) -> Option<(crate::index::Found, String, bool)> {
         let lookups = self.lookups();
         let urls: Vec<String> = match &lookups.plan {
@@ -72,7 +64,6 @@ impl App {
     }
 }
 
-/// Why `arg` isn't what caravan info takes
 fn not_a_name(arg: &str) -> String {
     if arg.contains(['@', '<', '>', '=', '~', '!']) {
         let name = arg.split(['@', '<', '>', '=', '~', '!']).next().unwrap_or(arg);
@@ -88,7 +79,6 @@ fn phase_name(bits: u8) -> String {
     [(phase::RUNTIME, "runtime"), (phase::CONFIGURE, "configure"), (phase::BUILD, "build"), (phase::TEST, "test"), (phase::DEVELOP, "develop")].into_iter().find(|(b, _)| bits & b != 0).map_or("runtime", |(_, n)| n).to_string()
 }
 
-/// A module looked at in the project
 struct Look<'a> {
     app: &'a App,
     module: &'a str,
@@ -97,7 +87,6 @@ struct Look<'a> {
     repo: &'a Repository,
     /// None when one of the project's dists isn't built
     graph: Option<&'a ResolvedGraph>,
-    /// the cpanfile's requirements
     root: Option<Requirements>,
 }
 
@@ -106,15 +95,13 @@ impl<'a> Look<'a> {
         let module = self.module;
         let snapshot = self.snapshot;
         let pinned = snapshot.and_then(|s| s.find_module(module));
-        // a snapshot says what the project has: a build the walk found for a module it
-        // doesn't pin (another project's, in the shared repository) isn't the project's
+        // a build the walk found for a module the snapshot doesn't pin is another project's, in the
+        // shared repository
         let node = self.graph.and_then(|g| g.find(module)).filter(|_| pinned.is_some() || snapshot.is_none());
         let in_cpanfile = self.root.as_ref().is_some_and(|r| r.get(module).is_some());
-        // every requirement on the module: the cpanfile's and the snapshot's dists'
         let asked: Vec<String> = self.root.iter().filter_map(|r| r.get(module).map(String::from)).chain(snapshot.iter().flat_map(|s| s.dists.iter().filter_map(|d| d.requirements.get(module).cloned()))).collect();
         Ok(match (node, pinned) {
             (Some(i), _) => Subject::Dist(pinned, self.graph.map(|g| g.artifact(i))),
-            // not in the walk: left to core, or not built
             (None, Some(d)) => Subject::Dist(Some(d), self.build_of(d)),
             (None, None) if !asked.is_empty() && asked.iter().all(|r| self.core_fits(module, r)) => Subject::Core,
             (None, None) if in_cpanfile => {
@@ -131,8 +118,6 @@ impl<'a> Look<'a> {
         })
     }
 
-    /// The pinned release's build, by the walk's rules: made from the pin's source (the
-    /// PAUSE path, the cpanfile's url, the snapshot's commit) with the project's options
     fn build_of(&self, d: &SnapshotDist) -> Option<&'a Artifact> {
         let resolver = self.app.resolver(self.repo, self.snapshot);
         let pin = std::iter::once(self.module).chain(d.provides.keys().map(String::as_str)).find_map(|p| resolver.pin_for(p));
@@ -150,12 +135,10 @@ impl<'a> Look<'a> {
         self.app.state.on_core.borrow().contains(name)
     }
 
-    /// The perl's own copy does for a requirement only when its version satisfies it
     fn core_fits(&self, module: &str, req: &str) -> bool {
         self.app.running_core().get(module).is_some_and(|v| crate::engine::satisfy_version(crate::version::or_zero(v), req))
     }
 
-    /// What the project uses for a requirement: its pin, else the perl's own copy
     fn have(&self, m: &str) -> Option<Have> {
         let core = || self.app.running_core().get(m).map(|v| Have { version: Some(v.clone()).filter(|v| !v.is_empty() && v != "0"), dist: None, core: true });
         if let Some(d) = self.snapshot.and_then(|s| s.find_module(m)) {
@@ -170,11 +153,8 @@ impl<'a> Look<'a> {
         core()
     }
 
-    /// Who requires one of the modules `provides` names: the cpanfile, then the project's
-    /// dists but `own`
     fn required_by(&self, own: &str, provides: &dyn Fn(&str) -> bool) -> Vec<By> {
-        // the cpanfile's own requirements, then each feature's: the snapshot pins every
-        // feature's, selected or not
+        // the snapshot pins every feature's requirements, selected or not
         let features = self.app.selected_features().unwrap_or_default();
         let mut by: Vec<By> = vec![];
         let sets = std::iter::once((None, &self.cf.prereqs)).chain(self.cf.features.iter().map(|f| (Some((f.name.clone(), features.contains(&f.name))), &f.prereqs)));
@@ -211,7 +191,6 @@ impl<'a> Look<'a> {
         by
     }
 
-    /// A module the project leaves to the perl
     fn core(&self, info: &mut Info) {
         let file = crate::perl::ModuleChecker::spawn(self.app.perl()).ok().and_then(|c| {
             let dirs = [self.app.perl().cfg("archlibexp").to_string(), self.app.perl().cfg("privlibexp").to_string()];
@@ -226,7 +205,6 @@ impl<'a> Look<'a> {
         info.notes.push(format!("the snapshot leaves {module} to the perl; caravan lib info {module} describes CPAN's release"));
     }
 
-    /// A dist the project has: its pin, its build, or both
     fn dist(&self, d: Option<&SnapshotDist>, a: Option<&Artifact>, args: &InfoArgs, info: &mut Info) -> Result<()> {
         let provides: BTreeMap<String, Option<String>> = match (d, a) {
             (Some(d), _) => d.provides.clone(),
@@ -251,14 +229,12 @@ impl<'a> Look<'a> {
         info.dist = Some(Dist { name: name.clone(), version, main_module: main.clone(), pathname: pathname.clone() });
         info.source = self.source(d, a, &provides, pathname.as_deref());
         self.latest(d, &name, args, info)?;
-        // core's copy: used in place of the pin, or passed over for it
         let left_to_core = d.is_some_and(|d| self.on_core(&d.name));
         if let Some(v) = self.app.running_core().get(self.module) {
             info.core = Some(Core { perl: self.app.perl().cfg("version").to_string(), version: Some(v.clone()).filter(|v| !v.is_empty() && v != "0"), used: left_to_core, file: None });
         }
         self.metadata(d, a, &provides, info);
         info.required_by = Some(self.required_by(&distvname, &|m| provides.contains_key(m)));
-        // local/, when `caravan install --local` copied this dist there
         let rel = crate::module_name::to_file(self.module);
         let local = self.app.ctx.in_root("local");
         info.local = [format!("lib/perl5/{rel}"), format!("lib/perl5/{}/{rel}", self.app.perl().archname)].into_iter().find(|f| local.join(f).is_file()).map(|f| format!("local/{f}"));
@@ -268,7 +244,6 @@ impl<'a> Look<'a> {
         Ok(())
     }
 
-    /// Where the pin came from: the cpanfile's source for one of its packages, else the index
     fn source(&self, d: Option<&SnapshotDist>, a: Option<&Artifact>, provides: &BTreeMap<String, Option<String>>, pathname: Option<&str>) -> Source {
         let opts = std::iter::once(self.module).chain(provides.keys().map(String::as_str)).find_map(|p| self.cf.options_for(p));
         let git = d.and_then(|d| d.git.as_ref()).map(|g| (g.url.clone(), g.git_ref.clone(), Some(g.rev.clone()))).or_else(|| a.and_then(|a| a.git().map(|(u, r)| (crate::log::redact_uri(u), r.map(String::from), a.git_rev().map(String::from)))));
@@ -286,8 +261,6 @@ impl<'a> Look<'a> {
         }
     }
 
-    /// What's latest, and which index says so: asked afresh with --outdated, else read from
-    /// the copy caravan has
     fn latest(&self, d: Option<&SnapshotDist>, name: &str, args: &InfoArgs, info: &mut Info) -> Result<()> {
         let owner = d.filter(|d| !d.pathname.is_empty()).and_then(|d| self.app.owner_package(d));
         let listed = match (&owner, args.outdated) {
@@ -310,7 +283,6 @@ impl<'a> Look<'a> {
             info.source.index = Some(crate::log::redact_uri(&url));
             info.source.public = Some(public);
         }
-        // whether an index can say there's nothing newer: only when it lists this dist
         if args.outdated {
             let pin = Version::parse(info.pinned_version.as_deref().unwrap_or("0")).unwrap_or_else(Version::zero);
             info.not_checked = match (&listed, info.source.kind) {
@@ -348,12 +320,10 @@ impl<'a> Look<'a> {
         Ok(())
     }
 
-    /// What the build's metadata says, or the snapshot when there's no build
     fn metadata(&self, d: Option<&SnapshotDist>, a: Option<&Artifact>, provides: &BTreeMap<String, Option<String>>, info: &mut Info) {
         match a {
             Some(a) => {
                 crate::info::from_build(a, provides, info, &mut |m| self.have(m));
-                // the perl's own copy counts only when it satisfies the requirement
                 for r in info.requires.iter_mut().filter(|r| r.relationship != "conflicts") {
                     if r.have.as_ref().is_some_and(|h| h.core) && !self.core_fits(&r.module, &r.requirement) {
                         r.have = None;
@@ -361,7 +331,6 @@ impl<'a> Look<'a> {
                 }
             }
             None => {
-                // the snapshot's own record of it
                 info.metadata_from = Some("cpanfile.snapshot".into());
                 info.requires = d.iter().flat_map(|d| d.requirements.iter()).filter(|(m, _)| *m != "perl").map(|(m, r)| Req { module: m.clone(), phase: None, relationship: "requires".into(), requirement: r.clone(), have: self.have(m).filter(|h| !h.core || self.core_fits(m, r)), feature: None }).collect();
                 info.perl = d.and_then(|d| d.requirements.get("perl")).map(|r| show_req(r));

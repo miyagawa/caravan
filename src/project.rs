@@ -1,13 +1,4 @@
-//! A project's operations: what `caravan install`, `add`, `update`, `list`, `tree`, `package`
-//! and the rest do. A port of Carmel (CPAN Artifact Repository Manager) at its core.
-//!
-//! Distributions are built into the artifact repository and never installed; a project's
-//! cpanfile + cpanfile.snapshot select artifacts, `.caravan/env.json` records them, and `exec`
-//! puts their blib directories into @INC at runtime.
-//!
-//! [`App`] holds a command's state, and each module below adds the operations of one job to
-//! it. [`command`] reads the commands' arguments; [`main_cli`] runs them, words their errors
-//! and maps their exit codes.
+//! A project's operations: what `caravan install`, `add`, `update`, `list` and the rest do.
 
 use crate::context::Ctx;
 use crate::cpanfile::CpanFile;
@@ -71,24 +62,19 @@ fn capitalize(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// `caravan install`'s build options, for a project install
 #[derive(Clone, Default)]
 pub struct ProjectOpts {
     pub jobs: Option<usize>,
-    /// Some(true/false): --show-logs / --no-show-logs
     pub show_logs: Option<bool>,
-    /// the cpanfile features installed. The snapshot pins every feature; these say which go
-    /// on @INC, as uv sync --extra does (`selected_features`)
+    /// the snapshot pins every feature; these say which go on @INC (`selected_features`)
     pub features: FeatureChoice,
-    /// caravan install --local --with-test / --with-develop: also copy the test or develop
-    /// requirements into local/, which otherwise gets the runtime ones only (`deploy_set`)
+    /// --with-test / --with-develop: also copy the test or develop requirements into local/ (`deploy_set`)
     pub with_test: bool,
     pub with_develop: bool,
-    /// --pure-perl / --no-pure-perl; None: what the last install chose on the command line
-    /// (unless `choose_pure_perl`), else the shell, CARAVAN_PURE_PERL or caravan.toml (`Ctx::pure_perl`)
+    /// None: what the last install chose on the command line (unless `choose_pure_perl`), else the
+    /// shell, CARAVAN_PURE_PERL or caravan.toml (`Ctx::pure_perl`)
     pub pure_perl: Option<bool>,
-    /// a plain `caravan install`: the pure-Perl choice follows the shell, CARAVAN_PURE_PERL and
-    /// caravan.toml again, not the last install's --pure-perl (as with its features)
+    /// a plain `caravan install`: the last install's --pure-perl doesn't count
     pub choose_pure_perl: bool,
 }
 
@@ -100,83 +86,60 @@ fn cwd() -> PathBuf {
 type RolledOutDist = (String, Vec<PathBuf>);
 
 struct App {
-    /// the project, and how it installs
     ctx: Ctx,
     http: Http,
-    /// when the command started, and how many dists it built: the summary's
     started: std::time::Instant,
     built: std::rc::Rc<Cell<usize>>,
     state: AppState,
 }
 
-/// What a command has set and worked out so far; all of it empty at the start
 #[derive(Default)]
 struct AppState {
-    /// install --frozen: everything must come from cpanfile.snapshot
     frozen: Cell<bool>,
-    /// `install`: a requirement new to the snapshot resolves to CPAN's latest (Carmel #65);
-    /// `update` pins and reuses builds
+    /// a requirement new to the snapshot resolves to CPAN's latest (Carmel #65)
     prefer_latest: Cell<bool>,
-    /// `caravan prune`: the snapshot keeps none of what other machines recorded, only what this
-    /// run resolved, the pins left to core and the cpanfile's other-OS requirements
+    /// the snapshot keeps none of what other machines recorded
     prune: Cell<bool>,
-    /// caravan test-deps --frozen: the test requirements are walked though the run is frozen,
-    /// and what the snapshot pins for them is built
+    /// test-deps --frozen: the test requirements are walked though the run is frozen
     frozen_tests: Cell<bool>,
-    /// `caravan test-deps`: the project's snapshot, whose versions the test requirements it
-    /// resolves for the run must keep (as `Ctx::locked` holds `caravan run --with`)
+    /// `caravan test-deps`: the project's snapshot, whose versions the test requirements must keep
     test_lock: OnceLock<crate::context::Locked>,
-    /// caravan add and caravan remove, with lock-test-deps: the modules the cpanfile required on
-    /// any OS before the command's edit, for what they reached in the old snapshot
-    /// (`keep_test_orphans`)
+    /// what the cpanfile required on any OS before add's or remove's edit (`keep_test_orphans`)
     cpanfile_before: RefCell<Vec<String>>,
     update: UpdatePicks,
 
     perl: OnceLock<Perl>,
     repo: RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
-    /// this perl's own core modules (`running_core`)
     running_core: OnceLock<HashMap<String, String>>,
-    /// the cpanfile, parsed once per run
     cpanfile: OnceLock<std::result::Result<CpanFile, String>>,
-    /// What the cpanfile requires on each OS (`requirements_by_os`), evaluated once for
-    /// the passes that keep another OS's pins
     by_os: std::cell::OnceCell<Vec<OsRequirements>>,
     git: GitState,
-    /// the Picker asked what's latest (`App::lookups`), and the mirrors' indexes it shares
-    /// with each resolve's Picker
     lookups: OnceLock<std::sync::Arc<crate::resolve::Picker>>,
     indexes: crate::resolve::picker::Indexes,
-    /// the main CLI's package indexes (`index_set`), worked out once
     index_set: OnceLock<std::result::Result<Option<crate::indexes::IndexSet>, String>>,
-    /// the working snapshot's archives whose dist has a package pinned to an index: that
-    /// index (`archive_mirrors_for`), read once
+    /// an archive whose dist has a package pinned to an index -> that index (`archive_mirrors_for`)
     archive_pins: OnceLock<HashMap<String, String>>,
 
     /// lock-test-deps: module -> the dists whose tests ask for it, in the last walk
     test_asked: RefCell<BTreeMap<String, Vec<String>>>,
     /// the snapshot's dists the last walk left to this perl's core (`Resolver::on_core`)
     on_core: RefCell<BTreeSet<String>>,
-    /// the builds the last walk took that need a newer perl than the cpanfile's, by name:
-    /// listed with the engine's (`Failures::perl_too_new`) when the run stops
+    /// the builds the last walk took that need a newer perl than the cpanfile's, by name
     walk_too_new: RefCell<BTreeMap<String, TooNew>>,
-    /// what the engine couldn't get or build, and the logs of the last build that failed
     failures: RefCell<crate::engine::Failures>,
     build_failure: RefCell<Option<BuildFailure>>,
     /// the builds the last install put on @INC (`runtime_set`), for `note_optional`
     on_inc: RefCell<Vec<PathBuf>>,
-    /// the main CLI's "Copied N dists into local/", said after the install's summary
     copied: RefCell<Option<(PathBuf, Vec<RolledOutDist>)>>,
 }
 
 impl App {
-    /// Another App for the same command: its project, its clock and its count of builds
     fn again(&self) -> App {
         App { started: self.started, built: self.built.clone(), ..App::new(self.ctx.clone()) }
     }
 
     fn new(ctx: Ctx) -> App {
-        // a project's downloads retry as its caravan.toml says
         let http = Http::with_retries(ctx.settings.retries());
         App { ctx, http, started: std::time::Instant::now(), built: Default::default(), state: AppState::default() }
     }
@@ -195,8 +158,8 @@ impl App {
         format!("{}-{}", self.perl().cfg("version"), self.perl().archname)
     }
 
-    /// <CARAVAN_HOME>/builds/<perl version>-<archname>, with `-pp` for pure-Perl builds: an XS
-    /// dist's pure-Perl build and its compiled one never stand in for each other
+    /// `-pp` for pure-Perl builds: an XS dist's pure-Perl build and its compiled one never stand in
+    /// for each other
     fn builds_dir(&self) -> PathBuf {
         let pp = if self.ctx.pure_perl().on { "-pp" } else { "" };
         caravan_home().join("builds").join(format!("{}{pp}", self.perl_arch()))
@@ -239,8 +202,7 @@ impl App {
             .map_err(|e| anyhow!(e))
     }
 
-    /// The project whose `vendor/prefs` its builds follow: the cpanfile's directory, found
-    /// as the cpanfile is (walking up from a subdirectory, as Carton and Carmel do)
+    /// Found as the cpanfile is: walking up from a subdirectory, as Carton and Carmel do
     fn prefs_root(&self) -> Option<PathBuf> {
         if let Some(r) = &self.ctx.prefs_root {
             return Some(r.clone());
@@ -271,14 +233,12 @@ impl App {
         }
     }
 
-    /// cpanfile requires for runtime, test and develop, merged, with every feature's: the
-    /// snapshot pins all of them.
+    /// Runtime, test and develop, with every feature's: the snapshot pins all of them.
     fn requirements(&self) -> Result<Requirements> {
         self.requirements_without(&[], &[])
     }
 
-    /// `requirements`, leaving out the given phases and features. Kept apart, so a cpanfile
-    /// `feature 'test'` is not the test phase.
+    /// Phases and features are kept apart, so a cpanfile `feature 'test'` is not the test phase.
     fn requirements_without(&self, phases: &[&str], features: &[String]) -> Result<Requirements> {
         let cf = self.cpanfile()?;
         let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !features.contains(n)).collect();
@@ -315,13 +275,10 @@ impl App {
         Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.state.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.locked().map(|l| &l.held), keep_pins: self.core_floor().is_none(), subst: snapshot.map(|s| self.repickable(self.core_substitutes(s), s)).unwrap_or_default().into(), on_core: Default::default(), repin: self.state.update.repin.borrow().clone(), test_edges: false, own_roots: None, test_asked: Default::default(), test_from: Default::default() }
     }
 
-    /// What to do about `package`'s artifact: the lock at `lock` is what to check
     fn reinstall_hint(&self, lock: &Path) -> String {
         format!("if {} changed by mistake, restore it from version control", lock.display())
     }
 
-    /// Resolve the cpanfile against the artifact repository. A missing artifact is an error (you need to
-    /// run install first).
     fn graph(&self) -> Result<ResolvedGraph> {
         let repo = self.repo();
         let snapshot = self.snapshot()?;
@@ -345,18 +302,14 @@ impl App {
         Ok(ResolvedGraph { repo: repo.clone(), rec })
     }
 
-    /// The runtime closure of the cpanfile's requirements in the resolved graph: what goes on
-    /// @INC and into local/ (`ResolvedGraph::runtime_closure`), in the resolver's order.
+    /// The runtime closure of the cpanfile's requirements: what goes on @INC.
     fn runtime_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
-        // the features caravan install didn't choose stay in the artifact repository and the snapshot
         let reqs = self.requirements_without(&[], &self.unselected_features()?)?;
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 
-    /// caravan install --local: what goes into local/. The runtime requirements of the selected
-    /// features and their runtime closure; the test and develop requirements only with
-    /// --with-test and --with-develop (`carmel rollout` copies all three: `runtime_set`). The install still builds every
-    /// phase, and @INC (`runtime_set`) still has them for caravan exec.
+    /// What goes into local/: the runtime requirements, and test and develop only with --with-test
+    /// and --with-develop.
     fn deploy_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
         let o = &self.ctx.opts;
         let phases: Vec<&str> = [("test", o.with_test), ("develop", o.with_develop)].into_iter().filter(|(_, with)| !with).map(|(p, _)| p).collect();
@@ -364,27 +317,21 @@ impl App {
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 
-    /// The snapshot whose versions the run keeps: the project's, for the environment `caravan
-    /// run --with` adds to it, and for the test requirements `caravan test-deps` resolves
+    /// The snapshot whose versions the run keeps, for `caravan run --with` and `caravan test-deps`
     fn locked(&self) -> Option<&crate::context::Locked> {
         self.ctx.locked.as_deref().or_else(|| self.state.test_lock.get())
     }
 
-    /// Whether this run resolves the dependencies' test requirements and pins them:
-    /// lock-test-deps, unless --frozen, which installs what the project needs to run
     fn test_edges(&self) -> bool {
         self.ctx.lock_test_deps() && (!self.state.frozen.get() || self.state.frozen_tests.get())
     }
 
-    /// lock-test-deps on `resolver`: the dependencies' test requirements are walked, from
-    /// the cpanfile's own requirements
     fn walk_test_edges(&self, resolver: &mut Resolver) -> Result<()> {
         resolver.test_edges = true;
         resolver.own_roots = Some(self.requirements()?.map.into_keys().collect());
         Ok(())
     }
 
-    /// A recipe file (distroprefs) that doesn't parse is an error
     fn check_prefs(&self) -> Result<()> {
         crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings).check().map_err(|e| anyhow!("{e}\n"))
     }
@@ -414,12 +361,9 @@ fn parse_snapshot_bytes(b: &[u8]) -> Result<Snapshot> {
     crate::snapshot::parse(&String::from_utf8_lossy(b))
 }
 
-/// Where a project keeps what `caravan exec` needs (`env.json`)
 pub(crate) const PROJECT_STATE_DIR: &str = ".caravan";
 
-/// `caravan debug find-build MODULE REQ`: the artifact repository path of the best matching artifact.
 pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
-    // no project, no caravan.toml
     let app = App::new(Ctx::default());
 
     let repo = app.repo();

@@ -1,13 +1,10 @@
-//! Git sources: a cpanfile's `git`/`ref` or a `git+https://...#ref` target, cloned once a run
-//! into the work directory and built as a released dist is.
+//! Git sources, cloned once a run into the work directory and built as a released dist is.
 
 use super::*;
 
-/// The GIT_SSH_COMMAND caravan's git commands get, if any (cpm #191): with no terminal on
-/// stdin (CI, a script), ssh in batch mode, so a key that isn't loaded or a host that isn't
-/// known fails the clone at once instead of waiting on a prompt nobody answers. Never when
-/// the user chose an ssh command (GIT_SSH_COMMAND, GIT_SSH or core.sshCommand), and not on a
-/// terminal, where ssh may still ask for a passphrase. Worked out once.
+/// With no terminal on stdin, ssh runs in batch mode, so a key that isn't loaded or a host that isn't
+/// known fails the clone instead of waiting on a prompt nobody answers (cpm #191). Never when the user
+/// chose an ssh command.
 pub(super) fn git_ssh_command() -> Option<&'static str> {
     static CMD: OnceLock<Option<&'static str>> = OnceLock::new();
     *CMD.get_or_init(|| {
@@ -20,14 +17,11 @@ pub(super) fn git_ssh_command() -> Option<&'static str> {
     })
 }
 
-/// `git_ssh_command`'s decision: `config` (whether core.sshCommand is set) is asked last,
-/// since it runs git
+/// `config` is asked last, since it runs git
 pub(super) fn ssh_batch_mode(tty: bool, var: impl Fn(&str) -> bool, config: impl FnOnce() -> bool) -> bool {
     !tty && !var("GIT_SSH_COMMAND") && !var("GIT_SSH") && !config()
 }
 
-/// A git command as caravan runs them: no prompt for credentials (GIT_TERMINAL_PROMPT=0), no
-/// stdin, and ssh in batch mode off a terminal (`git_ssh_command`)
 pub(super) fn git_command(args: &[&str]) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     cmd.args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null());
@@ -37,11 +31,8 @@ pub(super) fn git_command(args: &[&str]) -> std::process::Command {
     cmd
 }
 
-/// The commit a git repository's ref names now, asked with `git ls-remote` (no clone):
-/// a tag (the commit an annotated one points to) before a branch, as `git checkout` takes
-/// them; a full `refs/...` name as it is; with no ref, the default branch (HEAD).
-/// Ok(None): no ref of that name, as for an abbreviated commit ID, which only a clone can
-/// resolve. Err: git's error (credentials masked).
+/// A tag goes before a branch, as `git checkout` takes them. Ok(None): no ref of that name, as for an
+/// abbreviated commit ID, which only a clone can resolve.
 pub(crate) fn git_ls_remote(url: &str, git_ref: Option<&str>) -> Result<Option<String>, String> {
     let wanted: Vec<String> = match git_ref {
         None => vec!["HEAD".into()],
@@ -61,13 +52,11 @@ pub(crate) fn git_ls_remote(url: &str, git_ref: Option<&str>) -> Result<Option<S
     Ok(wanted.iter().find_map(|w| refs.get(w.as_str())).filter(|s| crate::snapshot::is_commit_id(s)).map(|s| s.to_ascii_lowercase()))
 }
 
-/// What names one checkout: the repository's URL as given and the commit or ref asked for
 pub(super) fn git_clone_key(url: &str, rev: Option<&str>, commit: Option<&str>) -> (String, Option<String>, Option<String>) {
     (url.to_string(), rev.map(str::to_string), commit.map(str::to_string))
 }
 
-/// The work directory's name for a checkout: the URL (as shown, `shown`) made a file name,
-/// for the reader, and a hash of the key itself, since two URLs can make the same name
+/// The hash is of the key itself, since two URLs can make the same name
 pub(super) fn git_clone_dir(url: &str, shown: &str, rev: Option<&str>, commit: Option<&str>) -> String {
     let key = format!("{url}\0{}\0{}", rev.unwrap_or_default(), commit.unwrap_or_default());
     let name = if shown == url { sanitize(url) } else { sanitize(shown).replace("_____", "") };
@@ -75,21 +64,13 @@ pub(super) fn git_clone_dir(url: &str, shown: &str, rev: Option<&str>, commit: O
 }
 
 impl Engine {
-    /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
-    /// directory, with its submodules, then built like a local directory. With `commit`
-    /// (the commit the project's snapshot records, or what the ref names now), that
-    /// commit alone is fetched, or the whole repository when the host won't serve one commit,
-    /// and checked out. The build is keyed by the commit it checked out (`source_key`).
-    ///
-    /// Each checkout of a repository has its own directory and is cloned once in a run: two
-    /// requirements on one (two packages of the dist) share the clone, and the build after it.
+    /// With `commit`, that commit alone is fetched, or the whole repository when the host won't serve one.
+    /// Two requirements on one checkout share the clone, and the build after it.
     pub(super) fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>, commit: Option<&str>) -> Option<Dist> {
-        // the URL may have credentials: they're masked wherever it's shown, and not in the
-        // directory's name, which the build's output shows
+        // the URL may have credentials: they're masked wherever it's shown
         let shown = mask_uri_passwords(url);
         let cell = self.git_clones.lock().unwrap().entry(git_clone_key(url, rev, commit)).or_default().clone();
         let dir = self.base.join(git_clone_dir(url, &shown, rev, commit));
-        // Err: why it failed, for each task that asks
         let cloned = cell.get_or_init(|| self.git_clone_into(job, url, &shown, rev, commit, &dir).ok_or_else(|| take_fetch_error().unwrap_or_default()));
         match cloned {
             Ok(d) => {
@@ -108,17 +89,14 @@ impl Engine {
         }
     }
 
-    /// The clone and checkout themselves, into `dir`
     pub(super) fn git_clone_into(&self, job: &mut Job, url: &str, shown: &str, rev: Option<&str>, commit: Option<&str>, dir: &Path) -> Option<Dist> {
         let (shown, dir) = (shown.to_string(), dir.to_path_buf());
         let _ = std::fs::remove_dir_all(&dir);
         job.start(Step::Clone(shown.clone()));
-        // Err: what git said went wrong, for the error
         let git = |args: &[&str], cwd: &Path| -> Result<String, String> {
             let out = git_command(args).current_dir(cwd).output();
             match out {
                 Ok(o) => {
-                    // git may say the URL
                     let err = String::from_utf8_lossy(&o.stderr);
                     let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
                     self.log.log(&mask_uri_passwords(&stdout));
@@ -139,8 +117,7 @@ impl Engine {
             }
         };
         let dirs = dir.to_string_lossy().into_owned();
-        // the one commit: a shallow fetch of it, as GitHub and git's own protocol v2 serve,
-        // into a repository whose origin is the URL (relative submodule URLs go by it)
+        // a repository whose origin is the URL: relative submodule URLs go by it
         let shallow = commit.is_some_and(|c| {
             let ok = std::fs::create_dir_all(&dir).is_ok()
                 && git(&["init", "--quiet"], &dir).is_ok()
@@ -159,7 +136,6 @@ impl Engine {
             }
             args.extend(["--", url, &dirs]);
             if let Err(e) = git(&args, &self.base) {
-                // the main CLI's error says why (`App::explain_missing`); -v shows this step
                 job.fail(&format!("Failed cloning git repository {shown}: {e}"), !self.opts.project);
                 fetch_failed(format!("cloning {shown} failed: {e}"));
                 return None;
@@ -180,9 +156,8 @@ impl Engine {
             job.ok("");
         }
         let head = git(&["rev-parse", "HEAD"], &dir).ok().map(|s| s.trim().to_ascii_lowercase()).filter(|s| crate::snapshot::is_commit_id(s));
-        // submodules at the commits the checked-out tree pins, theirs too (cpanminus PR
-        // #475): a dist that keeps code or its build tooling in one can't build without it.
-        // git's own settings still apply (protocol.file.allow keeps local-path submodules out).
+        // a dist that keeps code or its build tooling in a submodule can't build without it (cpanminus PR
+        // #475). git's own settings still apply (protocol.file.allow keeps local-path submodules out).
         if dir.join(".gitmodules").is_file() {
             job.start(Step::Checkout("submodules".into()));
             if let Err(e) = git(&["submodule", "update", "--init", "--recursive", "--quiet"], &dir) {
@@ -216,8 +191,6 @@ mod tests {
         assert!(!ssh_batch_mode(false, none, || true), "core.sshCommand is the user's");
     }
 
-    /// two repositories whose URLs make the same file name, and two refs of one, each have
-    /// their own checkout; a login in the URL isn't in the directory's name
     #[test]
     fn git_checkouts_dont_share_a_directory() {
         let dir = |url: &str, rev: Option<&str>, commit: Option<&str>| git_clone_dir(url, &mask_uri_passwords(url), rev, commit);

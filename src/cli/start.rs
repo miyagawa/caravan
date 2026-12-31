@@ -9,7 +9,6 @@ use crate::locate::{find_project, parent_project};
 use crate::{event, perls, project, project_state, runner};
 use std::process::ExitCode;
 
-/// The first line of a cpanfile caravan creates
 const NEW_CPANFILE: &str = "# Dependencies: `caravan add Module` adds them, `caravan install` installs them.\n";
 
 pub(super) fn init_main(perl: Option<&str>, force: bool) -> anyhow::Result<()> {
@@ -40,9 +39,8 @@ pub(super) fn init_main(perl: Option<&str>, force: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// At a Git root (a `.git` here), list local/ and .caravan/ (.caravan/env.json holds this machine's
-/// artifact paths) in .gitignore, adding only the lines it lacks. Returns what .gitignore held
-/// before if it changed: `Some(None)` when there was none.
+/// Only at a Git root. .caravan/env.json holds this machine's artifact paths.
+/// Returns what .gitignore held before if it changed: `Some(None)` when there was none.
 fn ignore_project_dirs() -> anyhow::Result<Option<Option<String>>> {
     if !std::path::Path::new(".git").exists() {
         return Ok(None);
@@ -73,9 +71,7 @@ fn ignore_project_dirs() -> anyhow::Result<Option<Option<String>>> {
     Ok(Some(old))
 }
 
-/// Whether `caravan add` may start a project in the current directory when there's none here or
-/// above: at a Git root (`.git` here), or in an empty directory, one with no entry but `.git`
-/// (dotfiles count). Never in $HOME.
+/// At a Git root, or in a directory with no entry but `.git` (dotfiles count). Never in $HOME.
 fn can_start_project() -> bool {
     let Ok(cwd) = std::env::current_dir() else { return false };
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
@@ -89,11 +85,9 @@ fn can_start_project() -> bool {
     std::fs::read_dir(&cwd).is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| e.file_name() == ".git")))
 }
 
-/// What `caravan add` created to start a project, so a failed add can take it back
 struct Started {
-    /// .gitignore's text before, if this run changed it (`None`: there was none)
+    /// the text before, if this run changed it (`None`: there was none)
     gitignore: Option<Option<String>>,
-    /// .caravan/ didn't exist before this run
     caravan_dir: bool,
     snapshot: bool,
 }
@@ -114,8 +108,6 @@ fn start_project() -> anyhow::Result<Started> {
 }
 
 impl Started {
-    /// The same as `undo`, for the signal handler: an interrupted add takes back what it
-    /// created too
     fn on_signal(&self) -> runner::UndoOnSignal {
         use runner::UndoStep;
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -136,7 +128,6 @@ impl Started {
         runner::undo_on_signal(steps)
     }
 
-    /// Remove what this run created, from the project root (the current directory)
     fn undo(self) {
         let mut gone = vec![];
         if std::fs::remove_file("cpanfile").is_ok() {
@@ -163,11 +154,8 @@ impl Started {
     }
 }
 
-/// `caravan add`: outside a project, start one here when the directory allows it, and take it
-/// back if the add fails
 pub(super) fn add_main(args: Vec<String>) -> Result<ExitCode, ExitCode> {
     refuse_test("add", &args, false)?;
-    // `caravan add --version` starts nothing, wherever the option is
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
         return Ok(project::run_at(Ctx::default(), Verbosity::Normal, project::parse_add(&Ctx::default(), &args)));
     }

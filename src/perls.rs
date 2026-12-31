@@ -1,7 +1,4 @@
-//! Perl management, uv-style: prebuilt relocatable perls (skaji/relocatable-perl)
-//! downloaded into $CARAVAN_HOME/perls/<release>, plus the perls plenv and perlbrew
-//! already have. A version pin (`.perl-version`, plenv-compatible) or `--perl 5.44`
-//! picks one directly: no shims.
+//! Perl management, uv-style: prebuilt relocatable perls, plus the perls plenv and perlbrew have. No shims.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -10,13 +7,11 @@ use crate::context::Ctx;
 
 const RELEASES: &str = "https://api.github.com/repos/skaji/relocatable-perl/releases?per_page=100";
 
-/// Whether the pin (or a cpanfile's `requires 'perl'`) chooses the perl, and a perl that
-/// isn't installed is downloaded: on for all but the cpanm front end and `caravan debug`,
-/// which use an installed perl (--perl's, else the one on PATH).
+/// Whether a pin or the cpanfile chooses the perl, and a missing one is downloaded: on for all but
+/// the cpanm front end and `caravan debug`.
 pub static AUTO_INSTALL: AtomicBool = AtomicBool::new(false);
 
-/// Set by a command that only reads (`caravan info`, `caravan lib info`): the perl is chosen as
-/// ever, and one that isn't installed is an error, never a download
+/// Set by a command that only reads: a perl that isn't installed is an error, never a download
 pub static READ_ONLY: AtomicBool = AtomicBool::new(false);
 
 pub fn perls_dir() -> PathBuf {
@@ -48,8 +43,7 @@ fn parse_version(s: &str) -> Option<Vec<u64>> {
     (out.len() >= 2 && out[0] == 5).then_some(out)
 }
 
-/// A release candidate, trial or blead build, by its name ("5.36.0-RC2", "perl-5.38.0-rc1",
-/// "blead"): picked only when its name is asked for
+/// Picked only when its name is asked for
 fn is_prerelease(name: &str) -> bool {
     let s = name.trim_start_matches("perl-").trim_start_matches('v');
     let suffix = s.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').to_ascii_lowercase();
@@ -58,7 +52,6 @@ fn is_prerelease(name: &str) -> bool {
     })
 }
 
-/// A development perl: an odd minor version (5.37.x)
 fn is_dev(v: &[u64]) -> bool {
     v.get(1).is_some_and(|m| m % 2 == 1)
 }
@@ -72,7 +65,6 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
-/// Every perl we know about: managed ones, then plenv's and perlbrew's.
 pub fn installed() -> Vec<Found> {
     let mut out = vec![];
     let mut scan = |dir: PathBuf, source: &'static str| {
@@ -96,14 +88,11 @@ pub fn installed() -> Vec<Found> {
     out
 }
 
-/// The best installed perl for a version request ("5.44", "5.42.2", "perl-5.36.0"): an
-/// exact name first, then the highest release matching the prefix, managed perls winning ties.
-/// A release candidate (5.36.0-RC2) is picked only by its name, never for 5.36 or 5.36.0.
+/// An exact name first, then the highest release matching the prefix
 pub fn find_installed(spec: &str) -> Option<Found> {
     find_among(installed(), spec)
 }
 
-/// `find_installed`, among `all`
 fn find_among(all: Vec<Found>, spec: &str) -> Option<Found> {
     if let Some(f) = all.iter().find(|f| f.name == spec || f.name == format!("perl-{spec}")) {
         return Some(f.clone());
@@ -112,7 +101,6 @@ fn find_among(all: Vec<Found>, spec: &str) -> Option<Found> {
     all.into_iter().filter(|f| matches(&f.version, &want) && !is_prerelease(&f.name)).max_by(prefer)
 }
 
-/// Order perls for picking the best one: the higher version, then caravan's own
 fn prefer(a: &Found, b: &Found) -> std::cmp::Ordering {
     a.version.cmp(&b.version).then((a.source == "caravan").cmp(&(b.source == "caravan")))
 }
@@ -121,16 +109,12 @@ fn plenv_root() -> PathBuf {
     std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join(".plenv"))
 }
 
-/// The perl a version pin names, without downloading: an installed perl (`find_installed`), a
-/// plenv perl by its own name, or the perl on PATH when its version is exactly the pin
 pub fn find_pinned(spec: &str) -> Option<PathBuf> {
     find_installed(spec).map(|f| f.perl).or_else(|| plenv_named(spec)).or_else(|| path_perl_exact(spec))
 }
 
-/// The perl on PATH (a plenv shim resolved) when its version is exactly `spec`, a full
-/// release version (5.42.3): the perl a CI setup or a Docker image provides for a project
-/// pinned to that version. Never for a short version (5.42) or a name with a suffix
-/// (5.36.0-RC2, a plenv build named 5.42.3-thr).
+/// The perl on PATH when its version is exactly `spec`: what a CI setup or a Docker image provides.
+/// Never for a short version (5.42) or a name with a suffix (5.36.0-RC2).
 fn path_perl_exact(spec: &str) -> Option<PathBuf> {
     let bare = spec.trim_start_matches("perl-").trim_start_matches('v');
     if !bare.chars().all(|c| c.is_ascii_digit() || c == '.') {
@@ -151,7 +135,7 @@ fn path_perl_exact(spec: &str) -> Option<PathBuf> {
     })
 }
 
-/// A plenv perl by a name that isn't a version (plenv names a build anything: "myperl")
+/// plenv names a build anything ("myperl")
 fn plenv_named(name: &str) -> Option<PathBuf> {
     if name.is_empty() || name.starts_with('.') || name.contains('/') {
         return None;
@@ -160,8 +144,7 @@ fn plenv_named(name: &str) -> Option<PathBuf> {
     perl.is_file().then_some(perl)
 }
 
-/// Why a missing perl isn't downloaded, None when it may be: CARAVAN_NO_PERL_DOWNLOAD, and for
-/// the main CLI's project `ctx` its caravan.toml's `perl.download` (`Settings`)
+/// None when it may be downloaded
 fn downloads_off(ctx: Option<&Ctx>) -> Option<String> {
     if READ_ONLY.load(Ordering::Relaxed) {
         return Some("this command installs no perl".into());
@@ -169,8 +152,6 @@ fn downloads_off(ctx: Option<&Ctx>) -> Option<String> {
     ctx.map_or_else(crate::settings::Settings::env, |c| c.settings.clone()).perl_download_off().map(String::from)
 }
 
-/// A perl given by its path (or a command name on PATH): it must exist and run as a perl,
-/// reporting its version (Perl::detect_cached, as every command reads its perl anyway)
 fn perl_at(spec: &str) -> Result<PathBuf> {
     let path = if spec.contains('/') { PathBuf::from(spec) } else { crate::perl::which(spec).ok_or_else(|| anyhow!("{spec:?} isn't a perl version, an installed perl or a path to one (e.g. 5.44, 5.42.2, /usr/bin/perl)"))? };
     if !path.is_file() {
@@ -178,17 +159,13 @@ fn perl_at(spec: &str) -> Result<PathBuf> {
     }
     match crate::perl::Perl::detect_cached(&path) {
         Ok(p) if !p.version.is_empty() => Ok(path),
-        // a perl that fails to start says why (Perl::detect keeps only a perl's message)
         Err(e) if let Some((_, why)) = e.to_string().split_once(":\n") => bail!("{spec} doesn't report a perl version:\n{why}"),
         _ => bail!("{spec} isn't a perl: it doesn't report a perl version"),
     }
 }
 
-/// What to write in .perl-version for a version request: the full version, as plenv names
-/// its versions (`plenv local` writes 5.44.0; plenv can't find "5.44"). A plenv/perlbrew perl
-/// keeps its own name (5.36.0-RC2; perlbrew's perl-5.36.0 as 5.36.0); a caravan perl
-/// (relocatable-perl 5.44.0.1, the last number its build) is pinned as the perl's version,
-/// 5.44.0, which caravan still resolves to it.
+/// The full version, as plenv names its versions: plenv can't find "5.44". A caravan perl
+/// (relocatable-perl 5.44.0.1, the last number its build) is pinned as 5.44.0.
 pub fn pin_name(spec: &str) -> String {
     if spec == "system" {
         return spec.to_string();
@@ -200,10 +177,8 @@ pub fn pin_name(spec: &str) -> String {
     }
 }
 
-/// The pin in effect: $CARAVAN_PERL, else the nearest .perl-version (plenv's format: the
-/// first word), else none. "system" means the perl in PATH. With a project (`ctx`),
-/// .perl-version is looked for from its root, not from cwd, so a subdirectory can't pick
-/// another perl than the one the project was installed with.
+/// $CARAVAN_PERL, else the nearest .perl-version. In a project it's looked for from the root, not
+/// from cwd, so a subdirectory can't pick another perl than the one the project was installed with.
 pub fn pinned(ctx: Option<&Ctx>) -> Option<(String, Option<PathBuf>)> {
     if let Ok(v) = std::env::var("CARAVAN_PERL")
         && !v.is_empty()
@@ -221,16 +196,12 @@ pub fn pinned(ctx: Option<&Ctx>) -> Option<(String, Option<PathBuf>)> {
     })
 }
 
-/// Turn a --perl value or a pin into a perl binary: "system" (None: the perl on PATH), a
-/// path to a perl, an installed perl's name, or a version, looked up among installed perls
-/// and, when allowed, downloaded (`ctx`: the project's settings say whether). Anything else
-/// (abc, /bin/sh, a missing file) is an error.
+/// None for "system": the perl on PATH
 pub fn resolve(spec: &str, ctx: Option<&Ctx>) -> Result<Option<PathBuf>> {
     resolve_with(spec, true, ctx)
 }
 
-/// `resolve`, downloading a missing version only when `download` (and AUTO_INSTALL) says so;
-/// "latest" without a download is the newest installed release
+/// Without a download, "latest" is the newest installed release
 fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<PathBuf>> {
     if spec == "latest" && !download {
         let newest = installed().into_iter().filter(|f| !is_prerelease(&f.name) && !is_dev(&f.version)).max_by(prefer);
@@ -263,7 +234,6 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
     if let Some(why) = downloads_off(ctx) {
         bail!("perl {spec} isn't installed and {why}: run `caravan perl install {spec}`");
     }
-    // --cached is offline
     if !crate::sources::allowed(crate::sources::Service::GitHub) {
         bail!("perl {spec} isn't installed, and {}: run `caravan perl install {spec}` first", crate::sources::current().why());
     }
@@ -277,8 +247,6 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
     }
 }
 
-/// What to do when relocatable-perl has no build of a pinned version: pin the nearest
-/// build, or use the perl on PATH
 fn other_perls_hint(none: &NoRelease) -> String {
     let mut hints = vec![];
     if let Some(n) = &none.nearest {
@@ -292,8 +260,7 @@ fn other_perls_hint(none: &NoRelease) -> String {
     if hints.is_empty() { String::new() } else { format!("\n  To fix: {}", hints.join(", or ")) }
 }
 
-/// relocatable-perl has no build of the version asked for; `nearest`: its newest build of
-/// the same minor version, else of the newest older minor version, else the oldest newer one
+/// relocatable-perl has no build of the version asked for
 #[derive(Debug)]
 pub struct NoRelease {
     spec: String,
@@ -313,7 +280,7 @@ impl std::fmt::Display for NoRelease {
 
 impl std::error::Error for NoRelease {}
 
-/// The release nearest `want` among `rels` (newest first), for NoRelease
+/// `rels` is newest first
 fn nearest_release<'a>(rels: &'a [Release], want: &[u64]) -> Option<&'a Release> {
     let minor = &want[..2];
     let stable = || rels.iter().filter(|r| !is_prerelease(&r.tag) && !is_dev(&r.version));
@@ -322,10 +289,8 @@ fn nearest_release<'a>(rels: &'a [Release], want: &[u64]) -> Option<&'a Release>
         .or_else(|| stable().rfind(|r| r.version[..2] > *minor))
 }
 
-/// Check the pin in effect ($CARAVAN_PERL or .perl-version) names a perl that's there, without
-/// installing one: "system", a path to a perl, or an installed perl. For exec and run, which
-/// would otherwise fall back to the perl on PATH (or plenv's shim, which fails on a version
-/// plenv lacks). A version that isn't installed is an error saying how to install it.
+/// For exec and run, which would otherwise fall back to the perl on PATH (or plenv's shim, which
+/// fails on a version plenv lacks).
 pub fn check_pin(ctx: Option<&Ctx>) -> Result<()> {
     let Some((v, file)) = pinned(ctx) else { return Ok(()) };
     if v == "system" || v == "latest" || !v.contains('/') && find_pinned(&v).is_some() {
@@ -345,14 +310,9 @@ pub fn check_pin(ctx: Option<&Ctx>) -> Result<()> {
     })
 }
 
-/// What chose a project's perl, for the error when it doesn't meet the cpanfile's
-/// `requires 'perl'`
 pub enum Chooser {
-    /// a .perl-version
     Pin(PathBuf),
-    /// $CARAVAN_PERL
     Env,
-    /// --perl on the command line
     Option,
     /// `caravan perl pin`, before it writes the pin
     PinCommand,
@@ -364,8 +324,7 @@ impl Chooser {
     }
 }
 
-/// The error for a perl (`version` like 5.040002; `path`, when it's installed) that
-/// doesn't meet the cpanfile's `requires 'perl', want`
+/// `version` is a `$]` like 5.040002
 fn unmet(want: &str, chooser: &Chooser, version: &str, path: Option<&Path>) -> anyhow::Error {
     let hint = decimal_hint(want).unwrap_or_default();
     let v = crate::perl::dotted(version);
@@ -379,8 +338,6 @@ fn unmet(want: &str, chooser: &Chooser, version: &str, path: Option<&Path>) -> a
     anyhow!("cpanfile requires perl {want}{hint}, and {who} doesn't satisfy it{fix}")
 }
 
-/// The cpanfile perl selection reads: the project's (the one the command was given,
-/// `--cpanfile FILE`), wherever in it caravan runs; ./cpanfile outside a project
 fn selection_cpanfile(ctx: Option<&Ctx>) -> PathBuf {
     // exec and run stay in the invocation directory: ./cpanfile in a subdirectory isn't there
     match ctx.filter(|c| c.root.is_some()) {
@@ -389,8 +346,8 @@ fn selection_cpanfile(ctx: Option<&Ctx>) -> PathBuf {
     }
 }
 
-/// A perl to evaluate a cpanfile with before the chosen perl is there: the one on PATH, unless
-/// that's a plenv shim that fails (plenv lacks the pinned version), then the newest installed
+/// To evaluate a cpanfile before the chosen perl is there. A plenv shim fails when plenv lacks the
+/// pinned version.
 fn evaluating_perl() -> Option<PathBuf> {
     let path = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p));
     match path {
@@ -399,14 +356,11 @@ fn evaluating_perl() -> Option<PathBuf> {
     }
 }
 
-/// The `requires 'perl'` of `file`, evaluated with `perl`; None when it has none or can't
-/// be read (the install says why)
+/// None when it has none or can't be read (the install says why)
 fn requires_perl_in(file: &Path, perl: &Path) -> Option<String> {
     crate::cpanfile::CpanFile::load(file, Some(perl)).ok()?.requires_perl()
 }
 
-/// A pinned (or --perl) perl must meet the cpanfile's `requires 'perl'`: `perl` is the perl
-/// chosen (its version `version`, a `$]`), which evaluates the cpanfile, as the install does
 pub fn check_chosen(ctx: Option<&Ctx>, perl: &Path, version: &str, chooser: &Chooser) -> Result<()> {
     let Some(want) = requires_perl_in(&selection_cpanfile(ctx), perl) else { return Ok(()) };
     if crate::engine::satisfy_version(version, &want) {
@@ -415,8 +369,7 @@ pub fn check_chosen(ctx: Option<&Ctx>, perl: &Path, version: &str, chooser: &Cho
     Err(unmet(&want, chooser, version, Some(perl)))
 }
 
-/// `check_chosen` before a download: a full version (5.40.2) that isn't installed and that
-/// the cpanfile's `requires 'perl'` rules out fails here, not after downloading it
+/// Before a download: a full version the cpanfile rules out fails here, not after downloading it
 pub fn check_chosen_spec(ctx: Option<&Ctx>, spec: &str, chooser: &Chooser) -> Result<()> {
     let Some(v) = parse_version(spec).filter(|v| v.len() >= 3) else { return Ok(()) };
     if spec.contains('/') || find_pinned(spec).is_some() {
@@ -431,9 +384,7 @@ pub fn check_chosen_spec(ctx: Option<&Ctx>, spec: &str, chooser: &Chooser) -> Re
     Err(unmet(&want, chooser, &version, None))
 }
 
-/// For exec and run: the pinned perl must meet the cpanfile's `requires 'perl'`, as the
-/// install checks it. `recorded`: the requirement env.json recorded when it's current for
-/// the cpanfile (Some(None): it has none); None: the cpanfile is evaluated
+/// `recorded`: the requirement env.json recorded (Some(None): it has none); None: evaluate the cpanfile
 pub fn check_pin_requirement(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) -> Result<()> {
     let Some((v, file)) = pinned(ctx) else { return Ok(()) };
     let perl = match v.as_str() {
@@ -458,15 +409,12 @@ pub fn check_pin_requirement(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) 
     }
 }
 
-/// The bin directory of the pinned perl, for `exec`/`run` to put first in PATH (so
-/// `perl` there is the pinned one, as with `uv run`). Installed perls only.
+/// For `exec`/`run` to put first in PATH. Installed perls only.
 pub fn pinned_bin(ctx: Option<&Ctx>) -> Option<PathBuf> {
     pinned_bin_given(ctx, None)
 }
 
-/// `pinned_bin`, with the cpanfile's `requires 'perl'` (Some(None): it has none) as env.json
-/// recorded it when env.json is current for the cpanfile, so exec and run don't evaluate the
-/// cpanfile; None: evaluated as the install does
+/// `recorded` as for `check_pin_requirement`, so exec and run don't evaluate the cpanfile
 pub fn pinned_bin_given(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) -> Option<PathBuf> {
     let perl = match pinned(ctx) {
         Some((v, _)) if v == "system" => return None,
@@ -474,7 +422,6 @@ pub fn pinned_bin_given(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) -> Op
         // a plenv perl by its own name runs through plenv's shim, which sets PLENV_VERSION; the
         // PATH perl a pin matches (path_perl_exact) is first on PATH already
         Some((v, _)) => find_installed(&v)?.perl,
-        // no pin: the perl a cpanfile `requires 'perl'` selects, if it isn't the PATH one
         None => {
             let current = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))?;
             let version = crate::perl::Perl::detect_cached(&current).ok()?.version;
@@ -498,22 +445,15 @@ fn decimal(v: &[u64]) -> String {
     format!("{}.{:03}{:03}", v.first().unwrap_or(&5), v.get(1).unwrap_or(&0), v.get(2).unwrap_or(&0))
 }
 
-/// With no pin: if the project's cpanfile (the one the command was given, `--cpanfile FILE`;
-/// ./cpanfile outside a project) has
-/// `requires 'perl', R` and `current` (a perl version like "5.034001") doesn't satisfy R,
-/// the highest installed perl that does, else (when allowed) the newest relocatable-perl
-/// release that does, installed. Release candidates and development perls (5.37.x) aren't
-/// picked. When no perl can satisfy R, an error naming R and the perls considered, before
-/// anything is resolved or written. `perl` is the current perl, which evaluates the cpanfile
-/// (its plenv shim resolved: a version-manager shim can be slow).
-/// R compares as CPAN::Meta does, as a decimal number: 5.36 is 5.360, so write 5.036 or v5.36.0.
+/// With no pin: the highest installed perl that meets the cpanfile's `requires 'perl'`, else the
+/// newest prebuilt release, installed. None when `current` meets it.
+/// The version compares as CPAN::Meta does, as a decimal number: 5.36 is 5.360, not 5.036.
 pub fn for_cpanfile(ctx: Option<&Ctx>, perl: &Path, current: &str) -> Result<Option<PathBuf>> {
     let Some(want) = requires_perl_in(&selection_cpanfile(ctx), perl) else { return Ok(None) };
     for_requirement(ctx, perl, current, &want)
 }
 
-/// For a `requires 'perl'` with a version like 5.36: what it means as a decimal number,
-/// and how to write perl 5.36 (none for 5.036, v5.36.0 or 5.36.0)
+/// None for 5.036, v5.36.0 or 5.36.0
 pub(crate) fn decimal_hint(want: &str) -> Option<String> {
     let v = want.split(',').map(|r| r.trim().trim_start_matches(['>', '<', '=', '!']).trim()).find(|v| {
         v.strip_prefix("5.").is_some_and(|m| (1..=2).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_digit()) && !m.starts_with('0'))
@@ -522,11 +462,8 @@ pub(crate) fn decimal_hint(want: &str) -> Option<String> {
     Some(format!(" ({v} is {v}{} as a decimal version; for perl 5.{minor} write 5.{minor:0>3} or v5.{minor}.0)", "0".repeat(3 - minor.len())))
 }
 
-/// How many installed perls the no-perl-satisfies error names, besides the current one
 const CONSIDERED_SHOWN: usize = 3;
 
-/// The perls the no-perl-satisfies error names: the current one, then the newest few
-/// installed (the nearest to a `>=` requirement), and how many older ones it leaves out
 fn considered(current: &str, candidates: &[Found]) -> String {
     let mut newest: Vec<&Found> = candidates.iter().collect();
     newest.sort_by(|a, b| prefer(b, a));
@@ -537,7 +474,6 @@ fn considered(current: &str, candidates: &[Found]) -> String {
     shown.join(", ")
 }
 
-/// `for_cpanfile` for a cpanfile whose `requires 'perl'` is `want`
 fn for_requirement(ctx: Option<&Ctx>, perl: &Path, current: &str, want: &str) -> Result<Option<PathBuf>> {
     let ok = |v: &str| crate::engine::satisfy_version(v, want);
     if ok(current) {
@@ -591,8 +527,7 @@ fn platform_asset() -> Result<String> {
     Ok(format!("perl-{os}-{arch}.tar.gz"))
 }
 
-/// relocatable-perl releases with an asset for this platform, newest first. The API
-/// answer is cached for an hour (unauthenticated GitHub API calls are rate limited).
+/// Newest first. Cached for an hour: unauthenticated GitHub API calls are rate limited.
 pub fn releases() -> Result<Vec<Release>> {
     let cache = crate::dirs::cache_dir().join("perls-releases.json");
     let fresh = std::fs::metadata(&cache).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 3600);
@@ -635,7 +570,6 @@ pub fn releases() -> Result<Vec<Release>> {
     Ok(out)
 }
 
-/// How long ago `file` was written: "3 days ago"
 fn age(file: &Path) -> String {
     let secs = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(0, |d| d.as_secs());
     let (n, unit) = match secs {
@@ -646,13 +580,10 @@ fn age(file: &Path) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
-/// Download, verify and unpack the newest release matching `spec` ("latest", "5.44", "5.42.2.0").
 pub fn install(spec: &str, reinstall: bool) -> Result<Found> {
     install_with(spec, reinstall, true)
 }
 
-/// A perl version caravan installs: 5.12 or newer (crate::perl::MIN_PERL), with a note below the
-/// supported 5.24
 fn check_version(spec: &str, want: &[u64]) -> Result<()> {
     use crate::perl::{dotted, older_than, MIN_PERL, SUPPORTED_PERL};
     let short = |v: &str| dotted(v).trim_end_matches(".0").to_string();
@@ -699,7 +630,6 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
         return Ok(found(&dest));
     }
-    // another caravan may be installing it too: one at a time, and the second uses the first's
     if !publish_locked(&dest, reinstall, |tmp| fetch_perl(rel, spec, verify, tmp))? {
         eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
         return Ok(found(&dest));
@@ -708,10 +638,8 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     Ok(found(&dest))
 }
 
-/// Put the perl `make` unpacks (into the temp directory it's given; it returns the tree) at
-/// `dest`, holding `perls/.lock` from the check to the rename, so two caravans installing one
-/// perl don't remove the tree under each other. False, without calling `make`, when a perl
-/// is at `dest` by the time the lock is held (another caravan installed it), unless `reinstall`.
+/// Holds `perls/.lock` from the check to the rename, so two caravans installing one perl don't
+/// remove the tree under each other. False when another caravan has installed it.
 fn publish_locked(dest: &Path, reinstall: bool, make: impl FnOnce(&Path) -> Result<PathBuf>) -> Result<bool> {
     let dir = dest.parent().ok_or_else(|| anyhow!("{} has no parent", dest.display()))?;
     std::fs::create_dir_all(dir)?;
@@ -743,7 +671,6 @@ fn publish_locked(dest: &Path, reinstall: bool, make: impl FnOnce(&Path) -> Resu
     Ok(true)
 }
 
-/// Download `rel` into `tmp`, check its sha256 and unpack it; the unpacked perl's directory
 fn fetch_perl(rel: &Release, spec: &str, verify: bool, tmp: &Path) -> Result<PathBuf> {
     eprintln!("Downloading perl {} ({})", rel.tag, rel.url);
     let tarball = tmp.join("perl.tar.gz");
@@ -798,8 +725,7 @@ fn fetch_perl(rel: &Release, spec: &str, verify: bool, tmp: &Path) -> Result<Pat
     Ok(unpacked)
 }
 
-/// sha256s of downloads without a published digest, recorded the first time they're
-/// installed (trust on first use): $CARAVAN_HOME/perls/known-sha256.json, { url: sha256 }.
+/// Trust on first use, for downloads without a published digest: { url: sha256 }
 struct KnownHashes {
     path: PathBuf,
     map: serde_json::Map<String, serde_json::Value>,
@@ -822,8 +748,6 @@ impl KnownHashes {
     }
 }
 
-/// What `caravan perl list` says after a perl it lists that a command wouldn't simply pick: one
-/// caravan refuses (older than MIN_PERL), or a release candidate, used only by its full name
 fn list_note(name: &str, version: &[u64]) -> Option<String> {
     use crate::perl::{dotted, older_than, MIN_PERL};
     if older_than(&decimal(version), MIN_PERL) {
@@ -832,11 +756,9 @@ fn list_note(name: &str, version: &[u64]) -> Option<String> {
     is_prerelease(name).then(|| "release candidate: used only by its full name".to_string())
 }
 
-/// `caravan perl ...`
 pub fn main(args: &[String]) -> Result<()> {
     let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("list", &[]));
-    // `caravan perl install --help` is a request for help: it never installs, pins or removes
-    // (for a command there is: `caravan perl bogus --help` is an unknown command)
+    // `--help` never installs, pins or removes
     let known = matches!(cmd, "list" | "ls" | "install" | "find" | "which" | "pin" | "uninstall" | "remove");
     if !known && !matches!(cmd, "help" | "-h" | "--help") {
         return Err(crate::errors::UsageError::unrecognized_subcommand(cmd, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], &crate::help::usage(&["perl"])).into());
@@ -857,7 +779,6 @@ pub fn main(args: &[String]) -> Result<()> {
     match cmd {
         "list" | "ls" => {
             let pin = pinned(None);
-            // the pinned perl: a version's, a path's, or the one on PATH for `system`
             let system = crate::perl::which("perl");
             let current = pin.as_ref().and_then(|(v, _)| match v.as_str() {
                 "system" => system.clone(),
@@ -870,7 +791,6 @@ pub fn main(args: &[String]) -> Result<()> {
                 println!("{mark} {:<14} {:<9} {}{note}", f.name, f.source, f.perl.display());
             }
             if let Some(p) = system {
-                // its version, as the others' names say theirs
                 let version = crate::perl::Perl::detect_cached(&p).ok().map(|perl| crate::perl::dotted(&perl.version));
                 let note = match version.as_deref().and_then(|v| Some((v, parse_version(v)?))) {
                     Some((v, parts)) => format!("  ({})", std::iter::once(v.to_string()).chain(list_note(v, &parts)).collect::<Vec<_>>().join(", ")),
@@ -920,7 +840,6 @@ pub fn main(args: &[String]) -> Result<()> {
             let mut path = None;
             if spec != "system" {
                 let cpanfile = crate::locate::find_project().map(|r| r.join("cpanfile")).filter(|f| f.is_file());
-                // a version the cpanfile's `requires 'perl'` rules out isn't downloaded
                 if let Some(cf) = &cpanfile
                     && let Some(v) = parse_version(spec).filter(|v| v.len() >= 3 && find_installed(spec).is_none())
                     && let Some(cur) = evaluating_perl()
@@ -942,10 +861,8 @@ pub fn main(args: &[String]) -> Result<()> {
                 path = Some(p);
             }
             let spec = &latest.unwrap_or_else(|| pin_name(spec));
-            // in a project, the pin goes at its root (where caravan looks for it)
             let file = crate::locate::find_project().unwrap_or_default().join(".perl-version");
             std::fs::write(&file, format!("{spec}\n"))?;
-            // as caravan init --perl says it: the perl's path, and the file from here
             let here = std::env::current_dir().ok().is_some_and(|d| file.parent() == Some(d.as_path()));
             let shown = if !file.is_absolute() || here { ".perl-version".to_string() } else { crate::event::tilde(&file.display().to_string()) };
             let path = path.map(|p| p.display().to_string()).filter(|p| p != spec).map(|p| format!(" ({p})")).unwrap_or_default();
@@ -1029,8 +946,6 @@ mod tests {
         assert_eq!(considered(cur, &many), "5.34.1 (/usr/bin/perl), 5.40.0 (caravan), 5.40.0 (plenv), 5.38.2 (plenv), and 3 older");
     }
 
-    /// two installs of one perl at once: the second waits for the first and uses its tree,
-    /// which is never removed while the first one's perl is in use
     #[test]
     fn concurrent_installs_dont_remove_each_others_perl() {
         let base = crate::testutil::TempDir::new("perls-lock");
@@ -1041,7 +956,6 @@ mod tests {
             let tree = tmp.join("perl");
             std::fs::create_dir_all(tree.join("bin"))?;
             std::fs::write(tree.join("bin/perl"), "perl")?;
-            // a download and unpack take a while
             std::thread::sleep(std::time::Duration::from_millis(300));
             Ok(tree)
         };
@@ -1056,7 +970,6 @@ mod tests {
         assert_eq!(made.load(Ordering::SeqCst), 1, "the second install used the first's perl");
         assert_eq!(results.iter().filter(|r| **r).count(), 1);
         assert!(dest.join("bin/perl").is_file());
-        // a reinstall replaces it; a failed one leaves it
         let inode = |p: &Path| crate::platform::file_id(p).unwrap().1;
         let before = inode(&dest.join("bin/perl"));
         assert!(publish_locked(&dest, true, make).unwrap());

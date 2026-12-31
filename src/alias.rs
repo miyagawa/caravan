@@ -1,24 +1,17 @@
-//! `caravan cpanm`, `caravan cpm`, `caravan carton` and `caravan carmel` (or caravan run as `cpanm`, `cpm`,
-//! `carton` or `carmel`): thin aliases for the old tools' common commands, so moving to caravan
-//! is easy. Each turns its arguments into a main-CLI command line ([`translate`]), which
-//! `main` then runs as if it had been typed: `cpanm -L extlib Plack` is
-//! `caravan lib install -t -L extlib Plack`. The output and the exit status are the main CLI's.
-//!
-//! What an alias keeps is listed in its help (`help::front_end_help`). Every other option or
-//! command fails with exit 2 and a message naming the main-CLI form, from [`REMOVED`].
+//! Thin aliases for the old tools' common commands: `caravan cpanm`, `cpm`, `carton` and
+//! `carmel`, or caravan run by those names.
+//! Each turns its arguments into a main-CLI command line ([`translate`]). It refuses every
+//! other option or command with exit 2, naming the main-CLI form ([`REMOVED`]).
 
 use crate::target::{legacy, Source, Target, DIST};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// Why an alias doesn't run a main-CLI command
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// print the alias's help
     Help,
-    /// the arguments can't be translated: the message, exit 2
     Refused(String),
-    /// nothing to do (`cpan-outdated -p | cpanm` with nothing outdated): exit 0
+    /// `cpan-outdated -p` piped in with nothing outdated
     Nothing,
 }
 
@@ -38,8 +31,8 @@ impl Stop {
     }
 }
 
-/// Options and commands the aliases don't take, and what to use instead. The message is
-/// `caravan TOOL: WHAT isn't supported` and this text; `{}` stands for the option as given.
+/// The end of the message `caravan TOOL: WHAT isn't supported`; `{}` stands for the option as
+/// given
 const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpanm", &["-U", "--uninstall"], ". Use `caravan lib uninstall [-l DIR] MODULE`."),
     ("cpanm", &["--reinstall"], ". Use `caravan lib install --reinstall`."),
@@ -92,7 +85,6 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("carmel", &["--path", "-p", "-L"], "; `carmel rollout` copies into the project's local/ (`caravan install --frozen --local`)."),
 ];
 
-/// The refusal of `what` (an option as given, or a command) by `tool`'s alias
 fn refused(tool: &str, what: &str) -> Stop {
     let name = what.split('=').next().unwrap_or(what);
     let (shown, tail) = match REMOVED.iter().find(|(t, names, _)| *t == tool && names.contains(&name)) {
@@ -103,13 +95,10 @@ fn refused(tool: &str, what: &str) -> Stop {
     Stop::Refused(crate::log::redact_uri(&format!("caravan {tool}: {shown} isn't supported{tail}")))
 }
 
-/// A message about the arguments; a URL in it has its login and query masked
 fn usage(tool: &str, msg: &str) -> Stop {
     Stop::Refused(crate::log::redact_uri(&format!("caravan {tool}: {msg}")))
 }
 
-/// The alias `prog` names, when caravan runs as one (a `cpanm` symlink) or is given one as its
-/// command (`caravan cpanm ...`): the tool and its arguments
 pub fn named<'a>(prog: &'a str, argv: &'a [String]) -> Option<(&'a str, &'a [String])> {
     let tool = |s: &str| crate::help::FRONT_ENDS.contains(&s);
     if tool(prog) {
@@ -118,7 +107,6 @@ pub fn named<'a>(prog: &'a str, argv: &'a [String]) -> Option<(&'a str, &'a [Str
     argv.get(1).filter(|c| tool(c)).map(|c| (c.as_str(), &argv[2..]))
 }
 
-/// `tool`'s arguments as main-CLI arguments (without the program's name)
 pub fn translate(tool: &str, args: &[String]) -> Result<Vec<String>, Stop> {
     match tool {
         "cpanm" => {
@@ -133,8 +121,6 @@ pub fn translate(tool: &str, args: &[String]) -> Result<Vec<String>, Stop> {
     }
 }
 
-/// `cpan-outdated -p | cpanm`: the targets on a stdin that isn't a terminal, split on
-/// whitespace, `#` starting a comment
 fn stdin_targets() -> Option<Vec<String>> {
     use std::io::{BufRead, IsTerminal};
     let stdin = std::io::stdin();
@@ -145,15 +131,13 @@ fn stdin_targets() -> Option<Vec<String>> {
     Some(lines.flat_map(|l| l.split('#').next().unwrap_or("").split_whitespace().map(String::from).collect::<Vec<_>>()).collect())
 }
 
-/// One option of a command line, Getopt::Long's way: `--name=V` / `--name V`, `-x V` /
-/// `-xV`, and short flags bundled (`-nq`, `-nL DIR`)
+/// Getopt::Long's way: `--name=V` / `--name V`, `-x V` / `-xV`, and short flags bundled (`-nq`,
+/// `-nL DIR`)
 enum Arg {
     Opt(String, Option<String>),
     Word(String),
 }
 
-/// `args` read as options and words. `with_value`: the options that take a value.
-/// Everything after `--` is a word.
 fn getopt(tool: &str, args: &[String], with_value: &[&str]) -> Result<Vec<Arg>, Stop> {
     let mut out = vec![];
     let mut it = args.iter();
@@ -192,9 +176,6 @@ fn getopt(tool: &str, args: &[String], with_value: &[&str]) -> Result<Vec<Arg>, 
     Ok(out)
 }
 
-/// A front end's target, spelled as the main CLI's: `./path` (an absolute path), `dist:`,
-/// `git+URL#REF`, `'Foo>=1.0'`, `Foo@1.2`. A `file:` URL is read as a path; one that
-/// can't be read as one fails, its login masked
 fn spell(tool: &str, arg: &str) -> Result<String, Stop> {
     let path = |p: &Path| p.to_string_lossy().into_owned();
     Ok(match legacy(arg) {
@@ -218,8 +199,7 @@ fn spell(tool: &str, arg: &str) -> Result<String, Stop> {
             Some(Err(e)) => return Err(usage(tool, &e.to_string())),
             None => u,
         },
-        // as given when the main CLI reads it as a path too (`./x`, `../x`, `/x`): its messages
-        // then name it as typed
+        // as given, so the main CLI's messages name it as typed
         Target::Source(Source::File(_) | Source::Dir(_)) if arg.starts_with("./") || arg.starts_with("../") || arg.starts_with('/') || matches!(arg, "." | "..") => arg.to_string(),
         Target::Source(Source::File(p) | Source::Dir(p)) => path(&p),
         Target::Named { name, source: _ } => name,
@@ -230,9 +210,8 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
-/// The mirrors as index options, searched in the order given: without `--mirror-only`
-/// ahead of public CPAN (`-i`); with it, the last replaces public CPAN (`--default-index`,
-/// which caravan asks last) and the ones before it go ahead of it
+/// Searched in the order given. With `--mirror-only` the last one replaces public CPAN
+/// (`--default-index`, which caravan asks last).
 fn indexes(mirrors: &[String], only: bool) -> Vec<String> {
     let mut out = vec![];
     for (i, m) in mirrors.iter().enumerate() {
@@ -245,14 +224,12 @@ fn indexes(mirrors: &[String], only: bool) -> Vec<String> {
     out
 }
 
-/// A lib DIR that's the project's local/
 fn is_local(dir: &str) -> bool {
     let d = dir.trim_end_matches('/');
     d == "local" || d == "./local" || std::env::current_dir().is_ok_and(|c| Path::new(d) == c.join("local"))
 }
 
-/// Options an alias passes on: to both caravan lib install and caravan install, or to one of
-/// them (with the other, refused naming why)
+/// `lib` and `project` are for one command only, and refused with the other
 #[derive(Default)]
 struct Extra {
     both: Vec<String>,
@@ -269,7 +246,6 @@ impl Extra {
         self.project.push((name.to_string(), args.iter().map(|a| a.to_string()).collect()));
     }
 
-    /// `out` with the options caravan install (`project`) or caravan lib install takes
     fn finish(self, tool: &str, project: bool, out: &mut Vec<String>) -> Result<(), Stop> {
         let (kept, other) = if project { (self.project, self.lib) } else { (self.lib, self.project) };
         if let Some((name, _)) = other.first() {
@@ -290,8 +266,7 @@ impl Extra {
     }
 }
 
-/// cpanm: `caravan lib install -t [-l|-L DIR] [-i URL | --default-index URL] [-vv|-q]
-/// [--reinstall] TARGET...`; `--installdeps .` is `caravan install [--local]`, which runs no tests (-n and -f do nothing)
+/// `--installdeps .` is `caravan install`, which runs no tests, so -n and -f do nothing with it
 fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result<Vec<String>, Stop> {
     let t = "cpanm";
     let (mut lib, mut mirrors, mut targets, mut extra) = (None::<(String, String)>, vec![], vec![], Extra::default());
@@ -304,7 +279,7 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
                 ("-l" | "--local-lib", Some(d)) => lib = Some(("-l".into(), d.to_string())),
                 ("-L" | "--local-lib-contained", Some(d)) => lib = Some(("-L".into(), d.to_string())),
                 ("--mirror", Some(m)) => mirrors.push(m.to_string()),
-                // the only mirror: any given before it (PERL_CPANM_OPT's too) is dropped
+                // any mirror given before it (PERL_CPANM_OPT's too) is dropped
                 ("-M" | "--from", Some(m)) => {
                     mirrors = vec![m.to_string()];
                     only = true;
@@ -332,7 +307,6 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
     }
     if targets.is_empty() && !installdeps {
         targets = stdin().ok_or_else(|| usage(t, "no modules to install. Usage: caravan cpanm [options] Module [...]"))?;
-        // nothing outdated: nothing to do
         if targets.is_empty() {
             return Err(Stop::Nothing);
         }
@@ -378,8 +352,6 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
     Ok(out)
 }
 
-/// cpm install: modules are `caravan lib install -L DIR` (default local/, or the site library
-/// with -g); none are `caravan install --local [--cpanfile FILE]`
 fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
     let t = "cpm";
     match args.first().map(String::as_str) {
@@ -432,8 +404,7 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
         if let Some(f) = cpanfile {
             out.extend(["--cpanfile".into(), f]);
         }
-        // caravan install runs no dependency tests: --no-test asks for nothing, --test for
-        // what it doesn't do
+        // caravan install runs no dependency tests, so --no-test asks for nothing
         if test == Some(true) {
             return Err(usage(t, "--test with a cpanfile isn't supported. Run caravan test-deps after caravan install"));
         }
@@ -457,25 +428,20 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
     Ok(out)
 }
 
-/// A carton or carmel environment setting caravan doesn't take: set, not empty and not "0" (as
-/// Carton reads them)
 fn env_set(v: &str) -> bool {
     std::env::var_os(v).is_some_and(|x| !x.is_empty() && x != "0")
 }
 
-/// `exec [--] CMD...`: `caravan exec -- CMD...`
 fn exec(args: &[String]) -> Vec<String> {
     let rest = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
     s(&["exec", "--"]).into_iter().chain(rest.iter().cloned()).collect()
 }
 
-/// PERL_CARTON_CPANFILE (PERL_CARMEL_CPANFILE for carmel), the alias's --cpanfile: Carton and
-/// Carmel test it for truth, so "" and "0" are unset
+/// Carton and Carmel test it for truth, so "" and "0" are unset
 fn env_cpanfile(var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|f| !f.is_empty() && f != "0")
 }
 
-/// `out` (a main-CLI command) with `--cpanfile FILE` after its name, ahead of a `--`
 fn with_cpanfile(mut out: Vec<String>, cpanfile: Option<&str>) -> Vec<String> {
     if let Some(f) = cpanfile {
         out.splice(1..1, ["--cpanfile".to_string(), f.to_string()]);
@@ -483,9 +449,6 @@ fn with_cpanfile(mut out: Vec<String>, cpanfile: Option<&str>) -> Vec<String> {
     out
 }
 
-/// carton: install (`caravan install --local`; --deployment is `--frozen`), exec, list, tree,
-/// show and bundle (`caravan package`), each with its cpanfile
-/// (`--cpanfile`, else `cpanfile`: PERL_CARTON_CPANFILE's)
 fn carton(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> {
     let t = "carton";
     let cmd = args.first().map(String::as_str).unwrap_or("install");
@@ -501,7 +464,6 @@ fn carton(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
             return Err(refused(t, v));
         }
     }
-    // `max` arguments that aren't options
     let words = |out: Vec<String>, max: usize| match rest.iter().find(|a| a.starts_with('-')) {
         Some(o) => Err(refused(t, o)),
         None if rest.len() > max => Err(usage(t, &format!("carton {cmd} takes {} here ({}). Run `caravan {} --help` for the main CLI's", if max == 0 { "no arguments" } else { "one module" }, rest.join(" "), out[0]))),
@@ -532,9 +494,7 @@ fn carton(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
     }
 }
 
-/// carmel: install (`caravan install`), exec (`caravan exec --`), rollout (`caravan install --frozen
-/// --local --with-test --with-develop`: Carmel copies the test and develop requirements too)
-/// `cpanfile`: PERL_CARMEL_CPANFILE's, passed on as --cpanfile
+/// rollout: Carmel copies the test and develop requirements too
 fn carmel(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> {
     let t = "carmel";
     let cmd = args.first().map(String::as_str).unwrap_or("install");
@@ -552,8 +512,6 @@ fn carmel(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
         }
         Ok(out)
     };
-    // the caravan command of the same name, with up to `max` arguments that aren't options
-    // (`caravan info` for carmel's show and info)
     let words = |caravan: &str, max: usize| match rest.iter().find(|a| a.starts_with('-')) {
         Some(o) => Err(refused(t, o)),
         None if rest.len() > max => Err(usage(t, &format!("carmel {cmd} takes {} here ({}). Run `caravan {caravan} --help` for the main CLI's", if max == 0 { "no arguments" } else { "one module" }, rest.join(" ")))),
@@ -610,11 +568,9 @@ mod tests {
         assert_eq!(ok(cpanm_("-n MIYAGAWA/Plack-1.0.tar.gz Foo/Bar.pm")), "lib install dist:MIYAGAWA/Plack-1.0.tar.gz Foo::Bar");
         assert_eq!(ok(cpanm_("-n https://github.com/me/Foo.git@v1 git://h/r.git")), "lib install git+https://github.com/me/Foo.git#v1 git+git://h/r.git");
         assert_eq!(ok(cpanm_("-n https://x.org/Foo-1.tar.gz file:///srv/Foo-1.tar.gz")), "lib install https://x.org/Foo-1.tar.gz /srv/Foo-1.tar.gz");
-        // a file: URL is read as one: localhost, a login, percent-encoding, relative
         assert_eq!(cpanm(&v("-n file://localhost/srv/My%20Dist-1.tar.gz file://me:pw@localhost/x.tar.gz file:rel/y.tar.gz"), || None).unwrap(), s(&["lib", "install", "/srv/My Dist-1.tar.gz", "/x.tar.gz", "./rel/y.tar.gz"]));
         let bad = msg(cpanm_("-n file://me:s3cret@localhost/a%2Fb.tar.gz"));
         assert!(bad.starts_with("caravan cpanm: file://me:*****@localhost/a%2Fb.tar.gz: ") && !bad.contains("s3cret"), "{bad}");
-        // a path the main CLI reads as one is passed on as typed
         assert_eq!(ok(cpanm_("-n . /")), "lib install . /");
         assert_eq!(ok(cpanm_("-V")), "--version");
         assert_eq!(cpanm_("-n --help Plack"), Err(Stop::Help));
@@ -623,10 +579,9 @@ mod tests {
     #[test]
     fn cpanm_mirrors() {
         assert_eq!(ok(cpanm_("-n --mirror http://m Foo")), "lib install -i http://m Foo");
-        // searched in the order given: the last replaces public CPAN, which caravan asks last
+        // the last replaces public CPAN, which caravan asks last
         assert_eq!(ok(cpanm_("-n --mirror http://a --mirror-only --mirror=file:///b --mirror http://c Foo")), "lib install -i http://a -i file:///b --default-index http://c Foo");
         assert_eq!(ok(cpanm_("-n --from http://m Foo")), "lib install --default-index http://m Foo");
-        // -M is the only mirror: one given before it (PERL_CPANM_OPT's) goes
         assert_eq!(ok(cpanm_("--mirror https://public -n -M https://private Foo")), "lib install --default-index https://private Foo");
         assert_eq!(ok(cpanm_("-n --mirror-only Foo")), "lib install --default-index https://www.cpan.org/ Foo");
     }
@@ -658,7 +613,6 @@ mod tests {
         assert_eq!(ok(c("install -g Foo")), "lib install Foo");
         assert_eq!(msg(c("install --resolver 02packages,http://m Foo")), "caravan cpm: --resolver isn't supported. Use `caravan lib install -i URL` or `--default-index URL` (a snapshot: `caravan install`).");
         assert!(msg(c("install Foo@dev")).contains("caravan lib install --dev Foo"));
-        // a git URL's @dev is its branch; a refusal masks a URL's login
         assert_eq!(ok(c("install https://alice:pw@h/Foo.git@dev")), "lib install -L local git+https://alice:pw@h/Foo.git#dev");
         assert!(!msg(c("install --bogus=https://alice:pw@h/x Foo")).contains(":pw@"));
         assert_eq!(ok(c("install --perl 5.40 --cooldown 3d --feature pg --pp --show-build-log-on-failure Foo")), "lib install -L local --cooldown 3d --feature pg --pure-perl --show-logs --perl 5.40 Foo");
@@ -686,7 +640,6 @@ mod tests {
         assert_eq!(msg(c("update Plack")), "caravan carton: `carton update` isn't supported; it would rewrite cpanfile.snapshot by caravan's rules. Run `caravan update [MODULE]`.");
         assert!(msg(c("install --path x")).contains("caravan install --local"));
         assert!(msg(c("exec -Ilib perl")).contains("caravan exec -- perl -Ilib"));
-        // PERL_CARTON_CPANFILE's cpanfile; --cpanfile wins
         let f = |a: &str| carton(&v(a), Some("cpanfile.dev"));
         assert_eq!(ok(f("install")), "install --cpanfile cpanfile.dev --local");
         assert_eq!(ok(f("install --cpanfile other")), "install --cpanfile other --local");
@@ -715,7 +668,6 @@ mod tests {
         assert_eq!(ok(c("run perl -v")), "exec -- perl -v");
         assert!(msg(c("list -v")).contains("-v isn't supported"));
         assert_eq!(msg(c("update")), "caravan carmel: `carmel update` isn't supported; it would rewrite cpanfile.snapshot by caravan's rules. Run `caravan update [MODULE]`.");
-        // PERL_CARMEL_CPANFILE's cpanfile
         let f = |a: &str| carmel(&v(a), Some("cpanfile.dev"));
         assert_eq!(ok(f("install --frozen")), "install --cpanfile cpanfile.dev --frozen");
         assert_eq!(ok(f("rollout")), "install --frozen --local --with-test --with-develop --cpanfile cpanfile.dev");

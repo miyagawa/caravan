@@ -13,7 +13,6 @@ pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// The first `n` bytes of the hash, for names and keys
 pub fn sha256_prefix(bytes: impl AsRef<[u8]>, n: usize) -> String {
     hex(&Sha256::digest(bytes)[..n])
 }

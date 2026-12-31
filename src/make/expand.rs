@@ -1,13 +1,11 @@
-//! Make variables and their expansion: `$(NAME)`, `${NAME}`, `$X`, `$$`, substitution
-//! references (`$(VAR:a=b)`), the automatic variables and the text functions.
+//! Make variables and their expansion: references, the automatic variables and the text functions.
 
 use super::Stop;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Where a variable's value came from; a later definition only replaces one of the same or a
-/// lower origin (a Makefile's `CC = cc` doesn't replace `make CC=clang`)
+/// A later definition only replaces one of the same or a lower origin
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd)]
 pub enum Origin {
     Default,
@@ -22,23 +20,16 @@ pub struct Var {
     /// expanded when it's used (`=`), not when it was set (`:=`)
     pub recursive: bool,
     pub origin: Origin,
-    /// `export` / `unexport` said so; None leaves it to the origin
     pub export: Option<bool>,
 }
 
-/// The automatic variables of the rule whose recipe is being expanded
 #[derive(Default, Debug)]
 pub struct Auto {
     pub target: String,
-    /// `$<`
     pub first: String,
-    /// `$^`: the prerequisites, each once
     pub all: String,
-    /// `$+`: the prerequisites as listed
     pub plus: String,
-    /// `$?`: the prerequisites newer than the target
     pub newer: String,
-    /// `$*`
     pub stem: String,
 }
 
@@ -66,8 +57,7 @@ impl Auto {
 
 pub struct Vars {
     pub map: HashMap<String, Var>,
-    /// the directory make runs in: `$(wildcard)` and `$(CURDIR)` go by it, as
-    /// the process's own working directory isn't make's
+    /// the directory make runs in: the process's own working directory isn't make's
     pub cwd: PathBuf,
     expanding: RefCell<Vec<String>>,
 }
@@ -80,12 +70,11 @@ fn map_words(s: &str, f: impl Fn(&str) -> String) -> String {
     words(s).map(f).collect::<Vec<_>>().join(" ")
 }
 
-/// `$(patsubst)` over words: a word that becomes nothing leaves no space behind
+/// A word that becomes nothing leaves no space behind
 fn subst_words(s: &str, pattern: &str, replacement: &str) -> String {
     words(s).map(|w| pat_subst(w, pattern, replacement)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// `$(dir)`: up to and including the last slash, `./` when there's none
 fn dir_of(w: &str) -> &str {
     match w.rfind('/') {
         Some(i) => &w[..=i],
@@ -103,7 +92,6 @@ fn suffix_at(w: &str) -> Option<usize> {
     w[base..].rfind('.').map(|i| base + i)
 }
 
-/// `$(patsubst)` on one word: None when the pattern doesn't match
 pub fn pat_match<'a>(word: &'a str, pattern: &str) -> Option<&'a str> {
     match pattern.split_once('%') {
         Some((pre, post)) => (word.len() >= pre.len() + post.len()).then(|| word.strip_prefix(pre)?.strip_suffix(post)).flatten(),
@@ -122,7 +110,6 @@ pub fn pat_subst(word: &str, pattern: &str, replacement: &str) -> String {
     }
 }
 
-/// A shell-style pattern (`*`, `?`, `[...]`) against a name
 pub fn glob_match(pat: &[u8], name: &[u8]) -> bool {
     match pat.first() {
         None => name.is_empty(),
@@ -137,13 +124,11 @@ pub fn has_glob(s: &str) -> bool {
     s.contains(['*', '?', '['])
 }
 
-/// A pattern the C library's `glob` and this one read differently: a `/` at its end (only
-/// directories, or every name with the directories marked, by the library) or two in a row
+/// A pattern the C library's `glob` and this one read differently
 pub fn odd_glob(s: &str) -> bool {
     has_glob(s) && (s.ends_with('/') || s.contains("//") || s.contains(['[', '\\']) || s.starts_with('~') || s.split('/').any(|p| p.starts_with('.') && has_glob(p)))
 }
 
-/// The existing paths a pattern names, sorted, relative to `cwd` as the pattern is
 pub fn glob(cwd: &Path, pattern: &str) -> Vec<String> {
     if !has_glob(pattern) {
         return if cwd.join(pattern).symlink_metadata().is_ok() { vec![pattern.to_string()] } else { vec![] };
@@ -184,7 +169,6 @@ pub fn glob(cwd: &Path, pattern: &str) -> Vec<String> {
     found
 }
 
-/// The index of the bracket closing the reference opened just before `s` (by `open`)
 pub fn closing(s: &str, open: u8) -> Option<usize> {
     let close = if open == b'(' { b')' } else { b'}' };
     let mut depth = 0usize;
@@ -201,7 +185,6 @@ pub fn closing(s: &str, open: u8) -> Option<usize> {
     None
 }
 
-/// A function's arguments: split at the commas outside any reference, at most `max` of them
 /// Only the kind of bracket the call was written with is counted: the other is a character
 fn split_args(s: &str, max: usize, open: u8) -> Vec<&str> {
     let close = if open == b'(' { b')' } else { b'}' };
@@ -212,7 +195,6 @@ fn split_args(s: &str, max: usize, open: u8) -> Vec<&str> {
     while i < b.len() {
         match b[i] {
             b'$' if matches!(b.get(i + 1), Some(b'(' | b'{')) => {
-                // a nested reference: to its own closing bracket
                 if let Some(end) = closing(&s[i + 2..], b[i + 1]) {
                     i += end + 2;
                 }
@@ -274,8 +256,7 @@ const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("intcmp", 2, 5),
 ];
 
-/// The functions this make has. Any other of GNU make's is refused, wherever the
-/// Makefile has it
+/// Any other function of GNU make's is refused, wherever the Makefile has it
 pub const SUPPORTED: &[&str] = &["subst", "patsubst", "strip", "findstring", "filter", "filter-out", "sort", "word", "words", "firstword", "lastword", "dir", "notdir", "suffix", "basename", "addsuffix", "addprefix", "wildcard", "if", "error"];
 
 impl Vars {
@@ -283,7 +264,6 @@ impl Vars {
         Vars { map: HashMap::new(), cwd, expanding: RefCell::new(vec![]) }
     }
 
-    /// Set a variable, unless one of a higher origin is there
     pub fn set(&mut self, name: &str, value: String, recursive: bool, origin: Origin) {
         match self.map.get_mut(name) {
             Some(v) if v.origin > origin => {}
@@ -365,9 +345,7 @@ impl Vars {
         }
     }
 
-    /// What's between the brackets of `$(...)`
     fn reference(&self, body: &str, open: u8, auto: Option<&Auto>) -> Result<String, Stop> {
-        // a function: its name, then white space
         if let Some(sp) = body.find([' ', '\t'])
             && let Some(&(name, min, max)) = FUNCTIONS.iter().find(|(n, ..)| *n == &body[..sp])
         {
@@ -381,7 +359,6 @@ impl Vars {
         if let Some(sp) = body.find([' ', '\t']).filter(|sp| !body[..*sp].contains([':', '$'])) {
             return Err(Stop::Refuse(format!("the $({} ...) function", &body[..sp])));
         }
-        // `$(VAR:a=b)`
         if let Some(colon) = top_level(body, b':')
             && let Some(eq) = body[colon..].find('=')
         {
@@ -409,7 +386,6 @@ impl Vars {
         if !SUPPORTED.contains(&name) {
             return Err(Stop::Refuse(format!("the $({name} ...) function")));
         }
-        // `if` expands only the argument it takes
         if name == "if" {
             let cond = self.expand(raw[0].trim_matches([' ', '\t']), auto)?;
             return match (cond.is_empty(), raw.get(2)) {
@@ -480,7 +456,6 @@ impl Vars {
     }
 }
 
-/// The first `c` outside any nested reference
 pub fn top_level(s: &str, c: u8) -> Option<usize> {
     let b = s.as_bytes();
     let mut i = 0;

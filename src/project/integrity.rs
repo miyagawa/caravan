@@ -7,18 +7,12 @@ impl App {
         PathBuf::from(format!("{}.sha256", self.snapshot_path().display()))
     }
 
-    /// The hash of the archive `a` was built from. One built before caravan recorded hashes: of
-    /// the archive its own mirrors have in the download cache.
     fn archive_hash(&self, a: &Artifact) -> Option<String> {
         a.sha256().map(String::from).or_else(|| self.cached_archives(a.pathname()).first().and_then(|f| crate::hash::sha256_file(f).ok()))
     }
 
-    /// The hashes cpanfile.snapshot.sha256 locks for these artifacts, so that the same bytes
-    /// get installed everywhere: the archive hash of each one with a pathname, as the
-    /// artifact records it, else of the archive in the download cache, else the file's
-    /// entry for it (one with none of these is left out); an error if an artifact was built
-    /// from other bytes than the lock says. The file is kept beside the snapshot, as
-    /// Carton's parser rejects unknown keys in it.
+    /// An error if an artifact was built from other bytes than the lock says; one with no hash is left
+    /// out. The file is kept beside the snapshot, as Carton's parser rejects unknown keys in it.
     pub(super) fn locked_hashes(&self, artifacts: &[&Artifact]) -> Result<BTreeMap<String, String>> {
         let path = self.integrity_path();
         if !integrity_enabled() {
@@ -47,20 +41,17 @@ impl App {
         Ok(new)
     }
 
-    /// `verify-pause-signatures = true`: PAUSE's signature must say an archive is right before its hash is recorded
     pub(super) fn requires_signatures(&self) -> bool {
         integrity_enabled() && crate::pause::required(self.ctx.toml())
     }
 
-    /// With the signatures required, the hashes about to be recorded for the first time. The
-    /// engine has checked what it downloaded; a build made before, by another project or
+    /// The engine has checked what it downloaded; a build made before, by another project or
     /// `caravan lib install`, is checked here.
     pub(super) fn check_signatures(&self, artifacts: &[&Artifact]) -> Result<()> {
         if self.state.frozen.get() || !self.requires_signatures() {
             return Ok(());
         }
         let old = read_integrity(&self.integrity_path())?;
-        // the build's archive hash, where locked_hashes finds it
         let new: Vec<(&&Artifact, Option<String>)> = artifacts
             .iter()
             .filter(|a| !a.pathname().is_empty() && !old.contains_key(&crate::dist::expand_pause_path(a.pathname())))
@@ -86,18 +77,15 @@ impl App {
         Ok(())
     }
 
-    /// Whether everything the project installs comes from public CPAN: no private index, `mirror`
-    /// or `url` elsewhere. A cpanfile that can't be read names none, so `caravan audit` without
-    /// one fails a wrong hash.
+    /// A cpanfile that can't be read names no other source, so `caravan audit` without one fails a
+    /// wrong hash.
     pub(super) fn only_public(&self) -> bool {
         let public = |u: &Option<String>| u.as_deref().is_none_or(crate::indexes::public_cpan);
         !self.index_set().is_some_and(|s| s.has_private()) && self.cpanfile().ok().is_none_or(|cf| cf.options.values().all(|o| public(&o.mirror) && public(&o.url)))
     }
 
-    /// `caravan audit` with the signatures required: the hashes in cpanfile.snapshot.sha256, against
-    /// PAUSE's signed CHECKSUMS. None when they aren't, there are none, or another index replaces
-    /// public CPAN. An archive CPAN doesn't list may be a private index's, if the project has one:
-    /// not checked, rather than failed.
+    /// None when signatures aren't required, there are no hashes, or another index replaces public
+    /// CPAN. An archive CPAN doesn't list may be a private index's: not checked, rather than failed.
     pub(super) fn audit_archives(&self, offline: bool) -> Result<Option<crate::audit::Archives>> {
         use crate::pause::Kind;
         if !self.requires_signatures() {
@@ -132,14 +120,9 @@ impl App {
         Ok(Some(out))
     }
 
-    /// --frozen: the artifacts must match the lock's hashes; nothing is written. `snapshot`
-    /// is the one the install resolved, cpanfile.snapshot as it is (--frozen doesn't change it).
     pub(super) fn check_integrity_only(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
         if integrity_enabled() {
-            // more than one index: an archive could come from either, and only its
-            // hash says it's the one the snapshot was made with
             let indexes = self.index_set().is_some_and(|s| s.has_others());
-            // nothing to check the archives against: say so, a CI run counts on it
             if !self.integrity_path().exists() {
                 if indexes {
                     bail!(
@@ -170,16 +153,13 @@ impl App {
         Ok(())
     }
 
-    /// --frozen: an artifact of a dist the snapshot locks must be built from the snapshot's
-    /// archive. Its hash is locked by that pathname, so a build of another author's dist of
-    /// the same name and version would have nothing to be checked against: refused when the
-    /// lock has a hash for the snapshot's archive.
+    /// The hash is locked by pathname, so a build of another author's dist of the same name and
+    /// version would have nothing to be checked against.
     pub(super) fn check_locked_paths(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
         let Some(snapshot) = snapshot else { return Ok(()) };
         let lock = read_integrity(&self.integrity_path())?;
         let locked: HashMap<&str, String> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty()).map(|d| (d.name.as_str(), crate::dist::expand_pause_path(&d.pathname))).collect();
-        // an install publishes the .sha256 before the snapshot (Publication): cut short
-        // between the two renames, the .sha256 hashes archives the snapshot doesn't have
+        // an install cut short between its two renames leaves a new .sha256 and an old snapshot
         let in_snapshot: HashSet<String> = snapshot.dists.iter().map(|d| crate::dist::expand_pause_path(&d.pathname)).collect();
         let mut extra: Vec<&str> = lock.keys().map(String::as_str).filter(|p| !in_snapshot.contains(&crate::dist::expand_pause_path(p))).collect();
         if !extra.is_empty() {
@@ -207,8 +187,6 @@ impl App {
         Ok(())
     }
 
-    /// cpanfile.snapshot.sha256 for `artifacts` and the `kept` pins' old hashes, staged;
-    /// an error if an artifact was built from other bytes than the lock says
     pub(super) fn stage_integrity(&self, artifacts: &[&Artifact], kept: &[String], publication: &mut Publication) -> Result<()> {
         if !integrity_enabled() {
             return Ok(());
@@ -230,14 +208,12 @@ impl App {
     }
 }
 
-/// Integrity hashes (cpanfile.snapshot.sha256) are on unless CARAVAN_NO_INTEGRITY is set.
 pub(super) fn integrity_enabled() -> bool {
     std::env::var_os("CARAVAN_NO_INTEGRITY").is_none_or(|v| v.is_empty() || v == "0")
 }
 
-/// cpanfile.snapshot.sha256's `<sha256>  <pathname>` lines, as pathname => hash. No file is
-/// no lock; any other read error, or a line that isn't one of those (blank lines are
-/// skipped), is an error rather than a lock that checks nothing.
+/// No file is no lock. Any other read error, or a malformed line, is an error rather than a lock
+/// that checks nothing.
 pub(super) fn read_integrity(path: &Path) -> Result<HashMap<String, String>> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -282,8 +258,6 @@ mod tests {
         assert!(parse_integrity(&format!("{}  X/Foo-1.tar.gz\n", "z".repeat(64))).is_err());
         let two = format!("{h}  X/Foo-1.tar.gz\n{}  X/Foo-1.tar.gz\n", "b".repeat(64));
         assert!(parse_integrity(&two).unwrap_err().contains("listed twice"));
-        // a short PAUSE path is the same archive: keyed by the full one, and a second
-        // spelling with another hash is a conflict
         let short = parse_integrity(&format!("{h}  ETHER/Try-Tiny-0.32.tar.gz\n")).unwrap();
         assert_eq!(short.get("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), Some(&h));
         let both = format!("{h}  ETHER/Try-Tiny-0.32.tar.gz\n{}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n", "b".repeat(64));

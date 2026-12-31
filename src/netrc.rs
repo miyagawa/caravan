@@ -1,19 +1,14 @@
-//! A mirror's login from `~/.netrc` (or the file `$NETRC` names), as curl reads it, so a
-//! DarkPAN's password needn't be in the mirror url (cpanminus #302, #258).
-//!
-//! Only `machine` entries are used: a `default` entry would send its password to every
-//! host caravan asks (cpanmetadb, MetaCPAN, GitHub), so it's skipped. A file that others can
-//! read is skipped too, as ftp and Python's netrc module skip one, and caravan says so the first
-//! time it would have used it.
+//! A mirror's login from `~/.netrc` (or the file `$NETRC` names), as curl reads it (cpanminus #302, #258).
+//! A `default` entry is skipped: it would send its password to every host caravan asks. So is a file
+//! that others can read, as ftp and Python's netrc module skip one.
 
 use std::path::PathBuf;
 
 #[derive(Default)]
 pub struct Netrc {
-    /// the file, as it's named in a warning
     path: PathBuf,
     entries: Vec<Entry>,
-    /// why the file's passwords aren't used (its permissions), if they aren't
+    /// why the file's passwords aren't used, if they aren't
     refused: Option<String>,
 }
 
@@ -24,7 +19,6 @@ struct Entry {
     password: Option<String>,
 }
 
-/// A login found for a host
 pub enum Found<'a> {
     Login { login: &'a str, password: &'a str },
     /// there is one, but the file's permissions keep it from being used: why
@@ -32,20 +26,17 @@ pub enum Found<'a> {
 }
 
 impl Netrc {
-    /// A .netrc's text, as if read from a file only its owner can read
     #[cfg(fuzzing)]
     pub(crate) fn from_text(text: &str) -> Netrc {
         Netrc { entries: parse(text), path: PathBuf::new(), refused: None }
     }
 
-    /// The machines it has entries for
     #[cfg(fuzzing)]
     pub(crate) fn machines(&self) -> Vec<&str> {
         self.entries.iter().map(|e| e.machine.as_str()).collect()
     }
 
-    /// The file `NETRC` names, else `$HOME/.netrc`; no file (or no HOME) is an empty one.
-    /// A `NETRC` that can't be read is said once.
+    /// No file (or no HOME) is an empty one
     pub fn load(env: &dyn Fn(&str) -> Option<String>) -> Netrc {
         let named = env("NETRC").filter(|v| !v.is_empty());
         let Some(path) = named.clone().or_else(|| env("HOME").filter(|h| !h.is_empty()).map(|h| format!("{h}/.netrc"))).map(PathBuf::from) else {
@@ -64,8 +55,7 @@ impl Netrc {
         Netrc { entries: parse(&text), path, refused }
     }
 
-    /// The login for `host` (and the user `user`, when the url names one), as curl picks it:
-    /// the first `machine` entry for the host (in any case) that has a password
+    /// As curl picks it: the first `machine` entry for the host that has a password
     pub fn lookup(&self, host: &str, user: Option<&str>) -> Option<Found<'_>> {
         let host = host.trim_end_matches('.');
         let e = self.entries.iter().find(|e| e.machine.eq_ignore_ascii_case(host) && user.is_none_or(|u| e.login == u) && e.password.is_some())?;
@@ -87,9 +77,7 @@ fn others_can_read(_: &std::path::Path) -> bool {
     false
 }
 
-/// The entries of a .netrc: tokens split by white space, a token in double quotes with `\`
-/// escapes (curl 7.84), `#` to the end of the line a comment, and a `macdef`'s lines (up to
-/// an empty one) skipped
+/// As curl does: `\` escapes in double quotes (7.84), `#` comments
 fn parse(text: &str) -> Vec<Entry> {
     let mut entries: Vec<Entry> = vec![];
     let mut tokens = Tokens { s: text, i: 0 };
@@ -195,7 +183,6 @@ impl Tokens<'_> {
     }
 }
 
-/// `user:password` in base64, for `Authorization: Basic`
 pub fn basic(login: &str, password: &str) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes = format!("{login}:{password}").into_bytes();

@@ -6,7 +6,7 @@ pub(crate) fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Seconds since the epoch as YYYY-MM-DD (UTC)
+/// UTC
 pub(crate) fn ymd(t: u64) -> String {
     // civil from days (Howard Hinnant)
     let z = (t / 86400) as i64 + 719468;

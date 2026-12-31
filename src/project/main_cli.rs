@@ -1,19 +1,15 @@
-//! Running one of the main CLI's project commands: the project lock, and its errors and exit
-//! codes, on [`App`]'s operations.
+//! Runs the main CLI's project commands: the project lock, and their errors and exit codes.
 
 use super::*;
 use crate::errors::{exit_with, UsageError};
 use crate::event::Verbosity;
 
-/// Run a project command at the default output level
 pub(crate) fn run(ctx: Ctx, cmd: ProjectCommand) -> ExitCode {
     run_at(ctx, Verbosity::Normal, Ok(cmd))
 }
 
-/// Run a project command (Err: what's wrong with its arguments, reported as its error)
+/// `cmd` is Err when its arguments are wrong
 pub(crate) fn run_at(mut ctx: Ctx, level: Verbosity, cmd: Result<ProjectCommand>) -> ExitCode {
-    // with lock-test-deps the suites run with the locked set: an install that's out of date is
-    // made first, as caravan run makes it, and pins what's missing
     if let Ok(ProjectCommand::TestDeps(args)) = &cmd
         && ctx.lock_test_deps()
     {
@@ -42,13 +38,11 @@ pub(crate) fn run_at(mut ctx: Ctx, level: Verbosity, cmd: Result<ProjectCommand>
     execute(ctx, cmd).unwrap_or_else(die)
 }
 
-/// Check `caravan add`'s arguments before it starts a project here for them, so that a bad one
-/// leaves nothing behind; Err is the exit code, its message printed
+/// Before `caravan add` starts a project here, so that a bad argument leaves nothing behind
 pub(crate) fn check_new_project(args: &[String]) -> Result<(), ExitCode> {
     let root = cwd();
     let ctx = Ctx::project_at(&root, None, None);
     let ProjectCommand::Add(add) = parse_add(&ctx, args).map_err(die)? else { unreachable!("parse_add reads an add") };
-    // names are looked up as the project to be started here would look them up
     let toml = crate::caravan_toml::load(&root).map_err(|e| exit_with(2, e))?;
     App::new(Ctx::project_at(&root, None, toml)).check_add_names(&add.specs).map_err(die)
 }
@@ -57,15 +51,14 @@ fn execute(ctx: Ctx, cmd: ProjectCommand) -> Result<ExitCode> {
     if let ProjectCommand::Exec { argv } = &cmd {
         return Ok(ExitCode::from(Runner::new(&ctx)?.execute(argv)?));
     }
-    // before the lock: a name no index has leaves nothing behind, not even .caravan/lock. By an
-    // App of its own: this one reads the cpanfile after the edit
+    // before the lock, so a name no index has leaves not even .caravan/lock; by an App of its
+    // own, as this one reads the cpanfile after the edit
     if let ProjectCommand::Add(add) = &cmd {
         App::new(ctx.clone()).check_add_names(&add.specs)?;
     }
     let app = App::new(ctx);
     let _lock = if cmd.locks() {
         let lock = crate::project_state::lock(&app.ctx).map_err(|e| anyhow!("{}: {e}\n", app.ctx.in_root(PROJECT_STATE_DIR).join("lock").display()))?;
-        // a recipe file that doesn't parse: stop, rather than build without its recipes
         if !matches!(cmd, ProjectCommand::AuditAck { .. }) {
             app.check_prefs()?;
         }
@@ -79,7 +72,6 @@ fn execute(ctx: Ctx, cmd: ProjectCommand) -> Result<ExitCode> {
             app.cmd_install()?;
             app.note_optional()
         }
-        // the command line's -i / --default-index go into caravan.toml: `caravan add`'s alone
         ProjectCommand::Add(add) => app.add_specs(add, true),
         ProjectCommand::Remove { modules } => app.cmd_remove(&modules),
         ProjectCommand::Update { modules } => app.cmd_update(&modules),
@@ -102,8 +94,6 @@ fn execute(ctx: Ctx, cmd: ProjectCommand) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// A command's error: exit 1, with one `error: ` before the message; a usage error as
-/// clap's, exit 2
 fn die(e: anyhow::Error) -> ExitCode {
     if let Some(u) = e.downcast_ref::<UsageError>() {
         return u.print();

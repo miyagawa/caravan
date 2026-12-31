@@ -1,56 +1,7 @@
-//! caravan.toml: a project's committed defaults for the main CLI's options, next to its
-//! cpanfile, so a team shares them without wrapper scripts or environment variables.
-//!
-//! ```toml
-//! [install]
-//! cooldown = "3d"
-//! cooldown-exempt = ["My::Internal"]
-//! features = ["postgres"]
-//! distroprefs = ["etc/prefs"]
-//! disable = ["make-j"]
-//! show-logs = true
-//! configure-timeout = 300
-//! build-timeout = 3600
-//! test-timeout = 1800
-//! retries = 2
-//! index-max-age = "1h"
-//! pure-perl = true
-//! lock-test-deps = true
-//!
-//! [perl]
-//! download = false
-//!
-//! [exec]
-//! keep-perl5lib = true
-//!
-//! [[audit.ignore]]
-//! id = "CPANSA-Foo-2024-01"
-//! reason = "patched in our Foo 1.201"
-//! until = "2027-06-30"
-//!
-//! [[index]]
-//! name = "corp"
-//! url = "https://pan.corp/"
-//! # default = true   replaces public CPAN; explicit = true: only for [sources]
-//!
-//! [sources]
-//! "Corp::Util" = { index = "corp" }
-//! ```
-//!
-//! Only these keys: any other is an error naming the file and line, so a typo never turns a
-//! policy off. What would weaken integrity or the audit (`no-integrity`, turning the audit
-//! off, `force`) and hooks or commands are refused; `[[audit.ignore]]` acknowledges one
-//! advisory by id, with a reason (required) and an optional `until` date, and has no
-//! variable or flag. `[[index]]` and `[sources]` are the project's package indexes
-//! and the modules pinned to one (`crate::indexes`): an index URL can't carry a
-//! login (~/.netrc has it), a query or a fragment. Each key has a CARAVAN_ variable (`ENV`), and
-//! the command line wins over it where a flag exists, which wins over the file; each setting
-//! is taken on its own, and a higher layer's list replaces the file's. A `cooldown-exempt`
-//! entry is one module or dist name: one with a comma or whitespace is an error. Only the
-//! main CLI's commands in the project read it, and only the caravan.toml next to its cpanfile
-//! (no parent directories); a caravan.toml alone doesn't make a project. `distroprefs` paths
-//! are relative to its directory. The compatibility front ends (cpanm, cpm, carton,
-//! carmel), scripts' and tools' environments ignore it, and CARAVAN_FEATURES with it.
+//! caravan.toml: a project's committed defaults for the main CLI's options, next to its cpanfile.
+//! An unknown key is an error, so a typo never turns a policy off. What would weaken integrity or the
+//! audit is refused, and so are hooks and commands. The front ends (cpanm, cpm, carton, carmel) and
+//! scripts' and tools' environments ignore the file.
 
 use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
@@ -58,19 +9,16 @@ use toml::Spanned;
 
 pub const NAME: &str = "caravan.toml";
 
-/// A value and the line of caravan.toml that sets it
 #[derive(Clone, Debug, PartialEq)]
 pub struct Setting<T> {
     pub value: T,
     pub line: usize,
 }
 
-/// What a project's caravan.toml sets
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
     pub path: PathBuf,
-    /// as written: checked (`cooldown::parse`) only when it's the cooldown in effect, so a
-    /// higher layer (--cooldown, CARAVAN_COOLDOWN) can override a bad one
+    /// checked only when it's the cooldown in effect, so a higher layer can override a bad one
     pub cooldown: Option<Setting<String>>,
     pub cooldown_exempt: Option<Setting<Vec<String>>>,
     pub features: Option<Setting<Vec<String>>>,
@@ -83,41 +31,31 @@ pub struct Config {
     pub configure_timeout: Option<Setting<u64>>,
     pub build_timeout: Option<Setting<u64>>,
     pub test_timeout: Option<Setting<u64>>,
-    /// how many more times a download that failed in a way that can pass is tried
     pub retries: Option<Setting<u32>>,
     /// seconds a package index's cached copy is used without asking its server
     pub index_max_age: Option<Setting<u64>>,
-    /// install pure-Perl builds (PUREPERL_ONLY=1 / --pureperl-only)
     pub pure_perl: Option<Setting<bool>>,
-    /// installs pin the dependencies' test requirements in cpanfile.snapshot
     pub lock_test_deps: Option<Setting<bool>>,
-    /// public CPAN's archives must have PAUSE's signature (`pause`)
     pub verify_pause_signatures: Option<Setting<bool>>,
     pub perl_download: Option<Setting<bool>>,
     pub keep_perl5lib: Option<Setting<bool>>,
-    /// `[[audit.ignore]]`: the advisories the project acknowledges, in file order
     pub audit_ignore: Vec<AuditIgnore>,
-    /// `[[index]]`: the project's package indexes, in file order
     pub indexes: Vec<IndexEntry>,
-    /// `[sources]`: modules pinned to one of them, in file order
     pub sources: Vec<SourceEntry>,
 }
 
-/// An `[[index]]` entry
 #[derive(Clone, Debug, PartialEq)]
 pub struct IndexEntry {
     pub name: String,
-    /// as written; a path, absolute against caravan.toml's directory, is a file: URL
+    /// a path becomes a file: URL, absolute against caravan.toml's directory
     pub url: String,
     /// replaces public CPAN
     pub default: bool,
     /// asked only for the modules `[sources]` pins to it
     pub explicit: bool,
-    /// the entry's line (its first key's)
     pub line: usize,
 }
 
-/// A `[sources]` entry: `"Corp::Util" = { index = "corp" }`
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceEntry {
     pub module: String,
@@ -125,29 +63,24 @@ pub struct SourceEntry {
     pub line: usize,
 }
 
-/// An `[[audit.ignore]]` entry: one advisory id the audit doesn't report, and why
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuditIgnore {
     pub id: String,
     pub reason: String,
     /// "YYYY-MM-DD": from this date on (UTC) the advisory reports again
     pub until: Option<String>,
-    /// the entry's line (its `id`'s)
     pub line: usize,
 }
 
 impl Config {
-    /// `path:line`, for messages and traces
     pub fn at(&self, line: usize) -> String {
         format!("{}:{line}", self.path.display())
     }
 
-    /// A setting's value and where it is, as `pick` takes a layer
     pub fn layer<T: Clone>(&self, s: &Option<Setting<T>>) -> Option<(T, String)> {
         s.as_ref().map(|s| (s.value.clone(), self.at(s.line)))
     }
 
-    /// The cooldown half of the policy (cooldown.rs combines it with the higher layers)
     pub fn cooldown_policy(&self) -> crate::cooldown::FilePolicy {
         crate::cooldown::FilePolicy {
             secs: self.cooldown.as_ref().map(|s| (crate::cooldown::parse(&s.value), self.at(s.line))),
@@ -156,7 +89,6 @@ impl Config {
     }
 }
 
-/// Each table and its keys, and the CARAVAN_ variable each key has
 pub const ENV: &[(&str, &[(&str, &str)])] = &[
     (
         "install",
@@ -182,13 +114,10 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
     ("exec", &[("keep-perl5lib", "CARAVAN_KEEP_PERL5LIB")]),
 ];
 
-/// The keys an `[[audit.ignore]]` entry takes
 pub(crate) const IGNORE_KEYS: &[&str] = &["id", "reason", "until"];
 
-/// The keys an `[[index]]` entry takes
 pub(crate) const INDEX_KEYS: &[&str] = &["name", "url", "default", "explicit"];
 
-/// What a table takes, for an unknown key's message
 fn takes(table: Option<&str>) -> String {
     match table.and_then(|t| ENV.iter().find(|(n, _)| *n == t)) {
         Some((t, keys)) => format!("; [{t}] takes {}", keys.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")),
@@ -197,8 +126,6 @@ fn takes(table: Option<&str>) -> String {
     }
 }
 
-/// Why a key that isn't taken isn't: refused ones say so, and settings that have a home
-/// elsewhere say where
 fn not_taken(table: Option<&str>, key: &str) -> String {
     let name = match table {
         Some(t) => format!("{t}.{key}"),
@@ -238,14 +165,12 @@ fn kind(v: &DeValue) -> &'static str {
     }
 }
 
-/// A list of names: `["A", "B"]`
 fn strings(v: &DeValue) -> Option<Vec<String>> {
     let DeValue::Array(a) = v else { return None };
     a.iter().map(|x| if let DeValue::String(s) = x.get_ref() { Some(s.to_string()) } else { None }).collect()
 }
 
-/// The first `cooldown-exempt` entry that can't be a name (a comma, a space, or empty):
-/// its byte offset and text
+/// Its byte offset and text
 fn bad_exempt(v: &DeValue) -> Option<(usize, String)> {
     let DeValue::Array(a) = v else { return None };
     a.iter().find_map(|x| match x.get_ref() {
@@ -254,7 +179,6 @@ fn bad_exempt(v: &DeValue) -> Option<(usize, String)> {
     })
 }
 
-/// A calendar date as "YYYY-MM-DD", from a TOML date (`2027-06-30`) or a string
 fn date(v: &DeValue) -> Option<String> {
     let s = match v {
         DeValue::Datetime(d) if d.time.is_none() && d.offset.is_none() => d.date?.to_string(),
@@ -264,7 +188,6 @@ fn date(v: &DeValue) -> Option<String> {
     is_date(&s).then_some(s)
 }
 
-/// A calendar date written as "YYYY-MM-DD"
 pub(crate) fn is_date(s: &str) -> bool {
     is_date_opt(s).is_some()
 }
@@ -286,8 +209,6 @@ fn is_date_opt(s: &str) -> Option<()> {
     (1..=days).contains(&d).then_some(())
 }
 
-/// `[audit]`: `ignore`, a list of `[[audit.ignore]]` entries, each an advisory id and a
-/// reason, with an optional `until` date; an id twice is an error
 fn audit_table(text: &str, t: &DeTable, out: &mut Vec<AuditIgnore>, errors: &mut Vec<(usize, String)>) {
     for (k, v) in t.iter() {
         let kline = line_of(text, k.span().start);
@@ -353,8 +274,6 @@ fn audit_table(text: &str, t: &DeTable, out: &mut Vec<AuditIgnore>, errors: &mut
     }
 }
 
-/// `[[index]]`: each a name and a url, `default = true` (one at most) or `explicit = true`;
-/// a name twice is an error, and so is a url with a login, a query or a fragment
 fn index_entries(text: &str, dir: &Path, at: usize, entries: &[Spanned<DeValue>], out: &mut Vec<IndexEntry>, errors: &mut Vec<(usize, String)>) {
     for e in entries {
         let DeValue::Table(e) = e.get_ref() else { continue };
@@ -370,7 +289,6 @@ fn index_entries(text: &str, dir: &Path, at: usize, entries: &[Spanned<DeValue>]
                 ("name", _) => bad.push((l, format!("index name must be a name such as \"corp\", with no spaces, not {}", if let DeValue::String(s) = val { format!("{:?}", s.as_ref()) } else { kind(val).to_string() }))),
                 ("url", DeValue::String(s)) if !s.trim().is_empty() => match crate::indexes::bad_toml_url(s) {
                     Some(why) => bad.push((l, format!("index url {}: it {why}", crate::log::redact_uri(s)))),
-                    // a directory: next to caravan.toml, as distroprefs are
                     None if !s.contains("://") && !s.starts_with("file:") => url = Some(crate::http::file_url(&dir.join(s.to_string()))),
                     None if crate::http::file_url_path(s).is_some_and(|p| p.as_ref().is_ok_and(|p| p.is_relative())) => url = Some(crate::http::file_url(&dir.join(crate::http::file_url_path(s).unwrap().unwrap()))),
                     None => url = Some(s.to_string()),
@@ -408,7 +326,6 @@ fn index_entries(text: &str, dir: &Path, at: usize, entries: &[Spanned<DeValue>]
     }
 }
 
-/// `[sources]`: a module and the index it comes from alone, `"Corp::Util" = { index = "corp" }`
 fn sources_table(text: &str, t: &DeTable, out: &mut Vec<SourceEntry>, errors: &mut Vec<(usize, String)>) {
     for (k, v) in t.iter() {
         let line = line_of(text, k.span().start);
@@ -438,7 +355,7 @@ fn sources_table(text: &str, t: &DeTable, out: &mut Vec<SourceEntry>, errors: &m
     }
 }
 
-/// Parse caravan.toml's text; errors are `path:line: message`, one per line
+/// Errors are `path:line: message`, one per line
 pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
     let at = |line: usize| format!("{}:{line}", path.display());
     let root = DeTable::parse(text).map_err(|e| {
@@ -511,8 +428,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                         errors.push((line_of(text, eline), format!("install.cooldown-exempt entry {entry:?}: give one module or dist name per entry, with no commas or spaces, as in [\"Foo\", \"Bar\"]")));
                     }
                     Some(mut list) => {
-                        // features are a set: once each, sorted, so what an install records
-                        // from them compares equal to them on the next run
+                        // a set: once each, sorted, so what an install records compares equal on the next run
                         if key == "features" {
                             list.sort();
                             list.dedup();
@@ -561,7 +477,6 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
             }
         }
     }
-    // a [sources] entry names an [[index]] of this file
     for src in &c.sources {
         if !c.indexes.iter().any(|i| i.name == src.index) {
             let names: Vec<&str> = c.indexes.iter().map(|i| i.name.as_str()).collect();
@@ -576,7 +491,6 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
     Err(errors.into_iter().map(|(l, e)| format!("{}: {e}", at(l))).collect::<Vec<_>>().join("\n"))
 }
 
-/// The caravan.toml next to the project's cpanfile, in `dir`; None when there's none
 pub fn load(dir: &Path) -> Result<Option<Config>, String> {
     let path = dir.join(NAME);
     match std::fs::read_to_string(&path) {
@@ -591,14 +505,11 @@ pub fn env_bool(var: &str) -> Option<bool> {
     std::env::var_os(var).filter(|v| !v.is_empty()).map(|v| v != "0")
 }
 
-/// A CARAVAN_ list of names, comma-separated: set but empty is an empty list, which clears
-/// caravan.toml's
+/// Set but empty is an empty list, which clears caravan.toml's
 pub fn env_list(var: &str) -> Option<Vec<String>> {
     std::env::var(var).ok().map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
 }
 
-/// A CARAVAN_ number of seconds: unset or empty says nothing; anything but a whole number is
-/// an error
 pub fn env_secs(var: &str) -> Result<Option<u64>, String> {
     match std::env::var(var) {
         Ok(v) if !v.trim().is_empty() => v.trim().parse().map(Some).map_err(|_| format!("{var} must be a number of seconds (0: no limit), not {v:?}")),
@@ -606,7 +517,7 @@ pub fn env_secs(var: &str) -> Result<Option<u64>, String> {
     }
 }
 
-/// An age: `90s`, `30m`, `1h`, `2d`; a bare number is seconds
+/// A bare number is seconds
 pub fn parse_age(s: &str) -> Result<u64, ()> {
     let s = s.trim();
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
@@ -620,9 +531,7 @@ pub fn parse_age(s: &str) -> Result<u64, ()> {
     n.parse::<u64>().map(|n| n.saturating_mul(mult)).map_err(|_| ())
 }
 
-/// A setting's value from the highest layer that has one (the command line, the
-/// environment, caravan.toml), else `default`; CARAVAN_TRACE says which, when `trace` (the main
-/// CLI's project commands: the front ends' settings aren't caravan.toml's)
+/// `layers` go from the highest (the command line) down
 pub fn pick<T>(key: &str, trace: bool, layers: impl IntoIterator<Item = Option<(T, String)>>, default: T, show: impl Fn(&T) -> String) -> T {
     let (v, from) = layers.into_iter().flatten().next().unwrap_or((default, "default".to_string()));
     if trace {
@@ -631,7 +540,6 @@ pub fn pick<T>(key: &str, trace: bool, layers: impl IntoIterator<Item = Option<(
     v
 }
 
-/// `[a, b]`, as a list setting is traced
 pub fn show_list<T: AsRef<std::ffi::OsStr>>(l: &[T]) -> String {
     format!("[{}]", l.iter().map(|s| s.as_ref().to_string_lossy().into_owned()).collect::<Vec<_>>().join(", "))
 }
@@ -653,10 +561,8 @@ mod tests {
         assert_eq!(c.features, Some(Setting { value: vec!["postgres".into(), "x".into()], line: 5 }));
         assert_eq!(c.show_logs, Some(Setting { value: true, line: 6 }));
         assert_eq!(p("").unwrap(), Config { path: "/p/caravan.toml".into(), ..Config::default() });
-        // dotted keys are the same keys
         assert!(!p("install.show-logs = false\n").unwrap().show_logs.unwrap().value);
         assert_eq!(p("[install]\nfeatures = []\n").unwrap().features.unwrap().value, Vec::<String>::new());
-        // a set: once each, sorted (an install's record of them then matches)
         assert_eq!(p("[install]\nfeatures = [\"rt\", \"pg\", \"rt\"]\n").unwrap().features.unwrap().value, vec!["pg", "rt"]);
     }
 
@@ -674,7 +580,6 @@ mod tests {
     #[test]
     fn the_other_keys() {
         let c = p("[install]\npure-perl = true\ndistroprefs = [\"etc/prefs\", \"/abs\"]\ndisable = [\"make-j\"]\nshow-logs = false\n[perl]\ndownload = false\n[exec]\nkeep-perl5lib = true\n").unwrap();
-        // relative to caravan.toml's directory
         assert_eq!(c.distroprefs.clone().unwrap().value, vec![PathBuf::from("/p/etc/prefs"), PathBuf::from("/abs")]);
         assert_eq!(c.disable.clone().unwrap().value, vec!["make-j"]);
         assert_eq!(c.show_logs, Some(Setting { value: false, line: 5 }));
@@ -685,7 +590,6 @@ mod tests {
         assert_eq!(e, "/p/caravan.toml:2: perl.download must be true or false, not a string");
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:2: install.distroprefs must be a list of directories"), "{e}");
-        // every key has its variable
         assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 17);
         assert_eq!(p("[install]\nverify-pause-signatures = true\n").unwrap().verify_pause_signatures, Some(Setting { value: true, line: 2 }));
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
@@ -751,14 +655,12 @@ mod tests {
         assert!(e.starts_with("/p/caravan.toml:3: caravan.toml runs no hooks or commands"), "{e}");
         let e = p("[install]\nmirror = \"http://x\"\n").unwrap_err();
         assert!(e.contains(":2: unknown key `install.mirror`: [[index]] entries"), "{e}");
-        // gone, and what replaces it
         let e = p("[install]\nmirror-only = true\n").unwrap_err();
         assert_eq!(e, "/p/caravan.toml:2: install.mirror-only is gone: make the mirror the default index, an [[index]] with default = true, which replaces public CPAN");
         let e = p("install = 3\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:1: install must be a table"), "{e}");
         let e = p("cooldown = \"3d\"\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:1: unknown key `cooldown`"), "{e}");
-        // every error, in line order
         let e = p("[install]\nzzz = 1\naaa = 2\n").unwrap_err();
         assert_eq!(e.lines().map(|l| l.split(": ").next().unwrap()).collect::<Vec<_>>(), ["/p/caravan.toml:2", "/p/caravan.toml:3"]);
     }
@@ -838,7 +740,6 @@ mod tests {
         assert_eq!(e, "/p/caravan.toml:2: install.pure-perl must be true or false, not a string");
         let e = p("[install]\nfeatures = \"pg\"\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:2: install.features must be a list of names"), "{e}");
-        // an exemption is one exact name: a list in one string, or spaces, would match nothing
         let e = p("[install]\ncooldown-exempt = [\n  \"Foo\",\n  \"A,B\",\n]\n").unwrap_err();
         assert_eq!(e, "/p/caravan.toml:4: install.cooldown-exempt entry \"A,B\": give one module or dist name per entry, with no commas or spaces, as in [\"Foo\", \"Bar\"]");
         let e = p("[install]\ncooldown-exempt = [\" Foo \"]\n").unwrap_err();
@@ -853,7 +754,6 @@ mod tests {
         assert_eq!(c.cooldown_policy().secs, Some((Err("cooldown '8d' can't be more than 7d".into()), "/p/caravan.toml:2".into())));
         let e = p("[install]\ncooldown = 3\n").unwrap_err();
         assert!(e.contains("must be a duration"), "{e}");
-        // TOML syntax errors carry the line too
         let e = p("[install]\npure-perl = \n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:2: "), "{e}");
         let e = p("[install]\npure-perl = true\npure-perl = false\n").unwrap_err();

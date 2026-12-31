@@ -1,5 +1,4 @@
-//! Module -> distribution resolution: the 02packages index (downloaded once and cached),
-//! CPAN MetaDB (for version ranges and history), and MetaCPAN.
+//! Module -> distribution resolution: the 02packages index, CPAN MetaDB and MetaCPAN.
 
 use crate::http::{uri_escape, Http};
 use crate::requirements::Requirement;
@@ -20,19 +19,16 @@ pub struct Found {
     pub download_uri: Option<String>,
 }
 
-/// A parsed 02packages.details.txt.
 pub struct PackagesIndex {
     map: HashMap<String, (String, String)>, // package -> (version, path)
-    /// a big index (CPAN's 02packages): a sorted "pkg\tver\tpath\n" table, mmap'd
+    /// a big index: a sorted "pkg\tver\tpath\n" table, mmap'd
     sorted: Option<Table>,
-    /// what the warning about a line whose path isn't a PAUSE path calls the index
     name: String,
-    /// that warning was given: once per index
     warned: std::sync::atomic::AtomicBool,
 }
 
-/// The sidecar lookup table written next to a downloaded 02packages.details.txt.gz, so
-/// that later runs binary-search it instead of gunzipping and parsing ~280k lines.
+/// Written next to a downloaded 02packages.details.txt.gz, so that later runs binary-search it
+/// instead of gunzipping and parsing ~280k lines.
 struct Table {
     map: Mmap,
     body: usize, // offset of the first record (after the header line)
@@ -45,7 +41,6 @@ impl PackagesIndex {
         PackagesIndex { map, sorted, name: "the index".into(), warned: Default::default() }
     }
 
-    /// The index as its warnings name it: its file, or its mirror's URL
     pub fn named(mut self, name: &str) -> PackagesIndex {
         self.name = name.to_string();
         self
@@ -63,8 +58,8 @@ impl PackagesIndex {
             }
             let mut it = line.split_whitespace();
             if let Some(pkg) = it.next() {
-                // a line without a version or a path is kept as a broken entry (`lookup`
-                // skips it, `lookup_checked` says so), unless a whole line lists the package
+                // a line without a version or a path is kept as a broken entry (`lookup` skips it,
+                // `lookup_checked` says so), unless a whole line lists the package
                 let ver = it.next().unwrap_or("");
                 let path = it.next().unwrap_or("");
                 let broken = path.is_empty();
@@ -83,8 +78,6 @@ impl PackagesIndex {
         PackagesIndex::new(map, None)
     }
 
-    /// An index of (package, version, pathname): what PackagesIndex::parse makes of a
-    /// 02packages listing them, without writing one.
     pub fn from_entries(entries: impl IntoIterator<Item = (String, String, String)>) -> PackagesIndex {
         let mut map = HashMap::new();
         for (pkg, ver, path) in entries {
@@ -93,13 +86,11 @@ impl PackagesIndex {
         PackagesIndex::new(map, None)
     }
 
-    /// No whole line (a package, a version and a path): an empty or truncated download
     pub fn is_empty(&self) -> bool {
         !self.any_path(|p| !p.is_empty())
     }
 
-    /// A line whose path is a valid PAUSE path: the main CLI's indexes need one to count
-    /// as an index; one of broken lines alone is a corrupt download
+    /// A line whose path is a valid PAUSE path: the main CLI's indexes need one
     pub fn has_release(&self) -> bool {
         self.any_path(|p| !p.is_empty() && crate::dist::check_pause_path(p).is_ok())
     }
@@ -131,8 +122,7 @@ impl PackagesIndex {
         Ok(PackagesIndex::parse(&text).named(&path.display().to_string()))
     }
 
-    /// Use (or build) the sorted table next to a .gz index. The table is valid for the .gz
-    /// with the size and mtime recorded in its header.
+    /// The table is valid for the .gz with the size and mtime recorded in its header.
     fn load_table(gz: &Path) -> Result<PackagesIndex> {
         let stamp = table_stamp(&gz.metadata()?)?;
         let table = gz.with_extension("table");
@@ -141,7 +131,6 @@ impl PackagesIndex {
         {
             return Ok(PackagesIndex::new(HashMap::new(), Some(Table { body: stamp.len() + 1, map: m })));
         }
-        // build it: gunzip, sort the records, write atomically
         let mut text = String::new();
         flate2::read::MultiGzDecoder::new(std::fs::File::open(gz)?).read_to_string(&mut text)?;
         let (records, _) = table_records(&text);
@@ -149,7 +138,6 @@ impl PackagesIndex {
         Self::write_table(gz, &stamp, &records)
     }
 
-    /// Write `gz`'s table, `records` under `stamp`, and open it
     fn write_table(gz: &Path, stamp: &str, records: &str) -> Result<PackagesIndex> {
         let table = gz.with_extension("table");
         let mut out = String::with_capacity(stamp.len() + 1 + records.len());
@@ -164,9 +152,8 @@ impl PackagesIndex {
         Ok(PackagesIndex::new(HashMap::new(), Some(Table { body: stamp.len() + 1, map: m })))
     }
 
-    /// The index of a download that `Checked::read` read, now at `gz`: its table is written
-    /// from the records read then, so the download is gunzipped and parsed once. An error
-    /// when `gz` isn't that download (another process replaced it since).
+    /// Written from the records `Checked::read` kept, so the download is parsed once. An error when
+    /// `gz` isn't that download (another process replaced it since).
     fn from_checked(gz: &Path, checked: Checked) -> Result<PackagesIndex> {
         use std::io::{Seek, SeekFrom};
         let mut f = std::fs::File::open(gz)?;
@@ -186,9 +173,8 @@ impl PackagesIndex {
         Ok(idx.named(&gz.display().to_string()))
     }
 
-    /// `lookup`, where a broken line is an error rather than absence: the main CLI's
-    /// indexes own what they list, so a broken entry mustn't let a later index
-    /// answer for the package
+    /// `lookup`, where a broken line is an error: the main CLI's indexes own what they list, so a
+    /// broken entry mustn't let a later index answer for the package
     pub fn lookup_checked(&self, package: &str) -> Result<Option<Found>, String> {
         let (_, p) = match &self.sorted {
             Some(t) => match t.find(package) {
@@ -207,14 +193,13 @@ impl PackagesIndex {
         Ok(self.lookup(package))
     }
 
-    /// `package`'s line. One whose path isn't a PAUSE path (check_pause_path: `..`, an
-    /// absolute path, ...) is skipped, as if it weren't there, with one warning per index
+    /// A line whose path isn't a PAUSE path (`..`, an absolute path, ...) is skipped, with one
+    /// warning per index
     pub fn lookup(&self, package: &str) -> Option<Found> {
         let (v, p) = match &self.sorted {
             Some(t) => t.find(package)?,
             None => self.map.get(package).map(|(v, p)| (v.as_str(), p.as_str()))?,
         };
-        // a line without a version or a path: as if it weren't there
         if p.is_empty() {
             return None;
         }
@@ -235,7 +220,6 @@ impl PackagesIndex {
 
 }
 
-/// The first line of the table of a .gz with this metadata
 fn table_stamp(gz: &std::fs::Metadata) -> Result<String> {
     Ok(format!("{} {} {}", TABLE_MAGIC, gz.len(), gz.modified()?.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)))
 }
@@ -244,8 +228,7 @@ fn table_is_for(table: &Mmap, stamp: &str) -> bool {
     table.as_bytes().split(|&b| b == b'\n').next() == Some(stamp.as_bytes())
 }
 
-/// A table's records for a 02packages text, sorted "pkg\tver\tpath\n" lines, and whether
-/// any is a whole line (a package, a version and a path)
+/// Sorted "pkg\tver\tpath\n" lines, and whether any is a whole line
 fn table_records(text: &str) -> (String, bool) {
     let mut recs: Vec<(&str, &str, &str)> = vec![];
     let mut in_body = false;
@@ -275,10 +258,8 @@ fn table_records(text: &str) -> (String, bool) {
     (out, recs.iter().any(|r| !r.2.is_empty()))
 }
 
-/// A downloaded 02packages.details.txt.gz that was read through before it replaced the
-/// copy: its table's records, kept in memory until the file is in place, and what tells
-/// the file apart (its length and its last eight bytes, gzip's checksum and length of the
-/// text)
+/// A download read through before it replaced the copy. `len` and `tail` (gzip's checksum and
+/// length of the text) tell the file apart.
 struct Checked {
     len: u64,
     tail: [u8; 8],
@@ -286,8 +267,7 @@ struct Checked {
 }
 
 impl Checked {
-    /// Read a download: Err says why it's no index (not gzip to its end, not UTF-8, no
-    /// whole line). None for one that isn't gzipped, which is read as text and not kept.
+    /// Err says why it's no index. None for one that isn't gzipped, which is read as text and not kept.
     fn read(new: &Path) -> std::result::Result<Option<Checked>, String> {
         crate::trace::INDEX_LOADS.add(1);
         crate::trace::mark(|| format!("loading {}", new.display()));
@@ -309,14 +289,9 @@ impl Checked {
     }
 }
 
-/// A mirror's 02packages, from its cached copy. The mirror is asked whether the copy is
-/// still its index (a conditional request, `Http::mirror`) unless it was asked within
-/// `max_age`: zero, the default, asks on every run. A copy checked at a time that's still to
-/// come (the clock was set back, a cache restored from elsewhere) isn't fresh.
-///
-/// When the mirror can't be reached and there is a copy, the copy is used, with one warning
-/// a run that names the index; a 404 or 410 is an error, since the index is gone. `offline`:
-/// no request at all, the copy or nothing.
+/// From its cached copy, once the mirror says it's current, unless it was asked within `max_age`
+/// (zero asks on every run). If the mirror can't be reached, the copy is used with a warning; a
+/// 404 or 410 is an error, since the index is gone. `offline`: the copy or nothing.
 pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Duration, offline: bool) -> Result<PackagesIndex> {
     let local = cache_path_for(cache_dir, mirror).join("02packages.details.txt.gz");
     let url = format!("{}/modules/02packages.details.txt.gz", mirror.trim_end_matches('/'));
@@ -333,9 +308,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
         if e.contains(&url) { anyhow::anyhow!(e) } else { anyhow::anyhow!("{url}: {}", e.trim()) }
     };
     if !fresh {
-        // a download is read before it replaces the copy: a page that isn't an index (a
-        // login page, a file cut short) leaves the copy in use. What was read is kept, so
-        // the copy's table is written from it and the download is parsed once
+        // a page that isn't an index (a login page, a file cut short) leaves the copy in use
         let checked = std::cell::RefCell::new(None);
         let is_index = |new: &Path| {
             *checked.borrow_mut() = None;
@@ -360,7 +333,6 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
     }
     match PackagesIndex::load_file(&local) {
         Ok(idx) if !idx.is_empty() => Ok(idx.named(mirror)),
-        // a truncated or empty cached copy: drop it and fetch it once more
         _ => {
             let _ = std::fs::remove_file(&local);
             crate::http::forget_validators(&local);
@@ -377,8 +349,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
     }
 }
 
-/// A mirror's index cache: its URL as a directory name, with any credentials replaced by a
-/// hash of them, so a password never ends up in a path
+/// Any credentials in the URL are replaced by a hash, so a password never ends up in a path
 pub fn cache_path_for(cache_dir: &Path, mirror: &str) -> PathBuf {
     let mirror = match mirror.split_once("://") {
         Some((scheme, rest)) => {
@@ -401,14 +372,12 @@ pub fn cache_path_for(cache_dir: &Path, mirror: &str) -> PathBuf {
     cache_dir.join("sources").join(s)
 }
 
-/// The first 12 hex digits of `s`'s sha256: names a cache directory after something that
-/// mustn't appear in it (credentials) or doesn't fit (a long URL)
+/// Names a cache directory after something that mustn't appear in it (credentials) or doesn't fit
 pub(crate) fn short_hash(s: &str) -> String {
     crate::hash::sha256_prefix(s, 6)
 }
 
-/// Whether `distfile`, `source`'s answer for `package`, is a PAUSE path (check_pause_path);
-/// a warning when it isn't, and the answer is taken as none
+/// Warns when it isn't
 pub(crate) fn pause_path_ok(source: &str, package: &str, distfile: &str) -> bool {
     match crate::dist::check_pause_path(distfile) {
         Ok(_) => true,
@@ -419,9 +388,8 @@ pub(crate) fn pause_path_ok(source: &str, package: &str, distfile: &str) -> bool
     }
 }
 
-/// CPAN MetaDB lookup. With a version range, scan the package history. (CARAVAN_TEST_WEB stands
-/// a directory in for cpanmetadb, as for MetaCPAN: `cooldown::web`.)
-/// `newest_first`: a tie goes to the newest history line (cpm), not the oldest (Menlo).
+/// With a version range, scans the package history. `newest_first`: a tie goes to the newest
+/// history line (cpm), not the oldest (Menlo).
 pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>, newest_first: bool) -> Result<Option<Found>> {
     let base = format!("{}/", base.trim_end_matches('/'));
     if let Some(range) = range {
@@ -471,7 +439,6 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
     }
 }
 
-/// MetaCPAN download_url API.
 pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: bool) -> Result<Option<Found>> {
     let mut q = vec![];
     if dev {
@@ -509,10 +476,8 @@ pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: boo
     }))
 }
 
-/// The module's version in what MetaCPAN's download_url found. Its `version` is the
-/// release's: the module's only when it's the release's main module (Pod::Simple in
-/// Pod-Simple). Another one's (Pod::Simple::HTMLLegacy 5.02 in Pod-Simple-3.48) isn't
-/// there, but an exact pin is what MetaCPAN matched it by (cpanminus #684); else unknown.
+/// MetaCPAN's `version` is the release's: the module's only when it's the release's main module.
+/// For another one, an exact pin is what MetaCPAN matched it by (cpanminus #684); else unknown.
 fn metacpan_module_version(package: &str, distribution: Option<&str>, release_version: Option<String>, range: Option<&str>) -> Option<String> {
     if distribution.is_none_or(|d| d == crate::module_name::to_dist(package)) {
         return release_version;
@@ -522,12 +487,10 @@ fn metacpan_module_version(package: &str, distribution: Option<&str>, release_ve
 }
 
 impl Table {
-    /// Binary search over the sorted records (byte offsets, realigned to line starts).
     fn find(&self, package: &str) -> Option<(&str, &str)> {
         let data = self.map.as_bytes();
         let key = package.as_bytes();
         let line_at = |pos: usize| -> (usize, usize) {
-            // start of the line containing pos, and its end (exclusive of '\n')
             let start = data[self.body..pos].iter().rposition(|&b| b == b'\n').map(|i| self.body + i + 1).unwrap_or(self.body);
             let end = data[start..].iter().position(|&b| b == b'\n').map(|i| start + i).unwrap_or(data.len());
             (start, end)
@@ -558,7 +521,6 @@ use crate::platform::Mmap;
 mod table_tests {
     use super::*;
 
-    /// A line whose path isn't a PAUSE path is skipped, the index's other lines kept
     #[test]
     fn bad_paths_skipped() {
         let text = "File: 02packages.details.txt\n\nGood 1 A/AU/AUTHOR/Good-1.tar.gz\nUp 1 ../../../evil/Up-1.tar.gz\nDeep 1 A/AU/AUTHOR/../../../../../../evil/Deep-1.tar.gz\nAbs 1 /tmp/evil/Abs-1.tar.gz\n";
@@ -581,10 +543,8 @@ mod table_tests {
         std::io::Write::write_all(&mut enc, text.as_bytes()).unwrap();
         enc.finish().unwrap();
         let parsed = PackagesIndex::parse(text);
-        // listed twice: the first line, as CPAN::Common::Index and cpm read it
         assert_eq!(parsed.lookup("Acme::B").map(|f| f.distfile).as_deref(), Some("A/AU/AUTHOR/Acme-B-1.0.tar.gz"));
         for round in 0..2 {
-            // round 0 builds the table, round 1 reads it back
             let idx = PackagesIndex::load_file(&gz).unwrap();
             assert!(idx.sorted.is_some(), "round {round}");
             for pkg in ["Acme::A", "Acme::B", "Zed", "aaa", "Nope", "Acme", "Zz", "a"] {
@@ -595,8 +555,6 @@ mod table_tests {
         }
     }
 
-    /// an index whose lines are all broken (a truncated download) lists nothing: empty,
-    /// parsed or through the table, so it's fetched again rather than used
     #[test]
     fn only_broken_lines_is_empty() {
         let text = "File: 02packages.details.txt\n\nFoo 1\nBar\n";
@@ -614,8 +572,6 @@ mod table_tests {
         }
     }
 
-    /// an index gzipped in two members (as pigz or `cat a.gz b.gz` make) is read to the end,
-    /// both through the table and parsed directly
     #[test]
     fn multi_member_gzip() {
         let dir = crate::testutil::TempDir::new("table-multigz");
@@ -704,8 +660,6 @@ mod table_real_tests {
 mod freshness_tests {
     use super::*;
 
-    /// a cached index dated in the future (the clock was set back, a cache restored from
-    /// elsewhere) isn't taken for fresh until the clock catches up: the mirror is asked
     #[test]
     fn future_dated_copy_is_checked_again() {
         use std::io::{Read, Write};
@@ -747,7 +701,6 @@ mod freshness_tests {
         enc.finish().unwrap()
     }
 
-    /// a server answering every request with `status`, and how many requests it got
     fn server(status: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -773,8 +726,6 @@ mod freshness_tests {
         cache
     }
 
-    /// the copy is used when the mirror can't say whether it's current (a 503 here), and
-    /// not when the index is gone (404) or there's no copy
     #[test]
     fn unreachable_mirror_falls_back_to_the_copy() {
         let http = Http::with_retries(0);
@@ -793,7 +744,6 @@ mod freshness_tests {
         assert!(e.starts_with("Cannot fetch"), "{e}");
     }
 
-    /// a 200 that isn't an index doesn't replace the copy, which answers
     #[test]
     fn a_download_that_is_no_index_keeps_the_copy() {
         use std::io::{Read, Write};
@@ -820,7 +770,6 @@ mod freshness_tests {
         assert!(e.contains("sent something else"), "with no copy it's an error: {e}");
     }
 
-    /// a server that sends `body` for every request
     fn serving(body: Vec<u8>) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -838,8 +787,6 @@ mod freshness_tests {
 
     const NEW_INDEX: &str = "File: 02packages.details.txt\n\nZeta 3 A/AU/AUTHOR/Zeta-3.tar.gz\nBroken\nNew 2 A/AU/AUTHOR/New-2.tar.gz\nNew 1 A/AU/AUTHOR/New-1.tar.gz\nBroken 1 A/AU/AUTHOR/Broken-1.tar.gz\nHalf 1\n";
 
-    /// a download's table is written from the read that checked it, and is the table a
-    /// read of the copy builds
     #[test]
     fn a_download_is_read_once() {
         let mirror = serving(gz(NEW_INDEX));
@@ -848,7 +795,6 @@ mod freshness_tests {
         let table = local.with_extension("table");
         let loads = crate::trace::INDEX_LOADS.get();
         let idx = mirror_index(&Http::with_retries(0), &cache, &mirror, Duration::ZERO, false).unwrap();
-        // other tests load indexes too, so the count is only an upper bound when it's 1
         let loads = crate::trace::INDEX_LOADS.get() - loads;
         assert!(idx.sorted.is_some(), "the index is its table");
         assert_eq!(idx.lookup("New").unwrap().distfile, "A/AU/AUTHOR/New-2.tar.gz");
@@ -858,7 +804,6 @@ mod freshness_tests {
         assert_eq!(std::fs::read(&local).unwrap(), gz(NEW_INDEX));
         let written = std::fs::read(&table).unwrap();
         drop(idx);
-        // the table a later run finds is valid for the copy, and the same one a read builds
         let loaded = PackagesIndex::load_file(&local).unwrap();
         assert_eq!(std::fs::read(&table).unwrap(), written, "the table was valid: not rewritten");
         drop(loaded);
@@ -870,7 +815,6 @@ mod freshness_tests {
         }
     }
 
-    /// what's kept from a download goes with that file alone
     #[test]
     fn a_checked_download_is_tied_to_its_file() {
         let dir = crate::testutil::TempDir::new("index-checked");
@@ -878,22 +822,18 @@ mod freshness_tests {
         let local = dir.join("02packages.details.txt.gz");
         std::fs::write(&new, gz(NEW_INDEX)).unwrap();
         let read = || Checked::read(&new).unwrap().unwrap();
-        // the same file, renamed
         std::fs::copy(&new, &local).unwrap();
         assert!(PackagesIndex::from_checked(&local, read()).unwrap().lookup("Zeta").is_some());
-        // a file of the same length whose text has another checksum
         let mut other = gz(NEW_INDEX);
         let crc = other.len() - 8;
         other[crc] ^= 1;
         std::fs::write(&local, other).unwrap();
         assert!(PackagesIndex::from_checked(&local, read()).is_err());
-        // another length, and no file
         std::fs::write(&local, gz("File: 02packages.details.txt\n\nOld 1 A/AU/AUTHOR/Old-1.tar.gz\n")).unwrap();
         assert!(PackagesIndex::from_checked(&local, read()).is_err());
         std::fs::remove_file(&local).unwrap();
         assert!(PackagesIndex::from_checked(&local, read()).is_err());
 
-        // what the check refuses, and what it accepts without keeping
         let check = |bytes: &[u8]| {
             std::fs::write(&new, bytes).unwrap();
             Checked::read(&new).map(|c| c.is_some())
@@ -916,7 +856,6 @@ mod freshness_tests {
         assert_eq!(check(NEW_INDEX.as_bytes()), Ok(false), "plain text is read, as before, and not kept");
     }
 
-    /// the copy is reused without a request within `max_age`, and always when offline
     #[test]
     fn no_request_within_max_age_or_offline() {
         let http = Http::with_retries(0);

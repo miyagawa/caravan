@@ -1,17 +1,6 @@
-//! CPAN.pm distroprefs: per-user YAML recipes for building particular distributions
-//! (CPAN.pm's "Configuration for individual distributions").
-//!
-//! Every `*.yml` under a prefs directory (subdirectories too, but not ones named `.*` or
-//! `_*`) is read in sorted order, each YAML document a recipe whose `match` block says
-//! which builds it's for; the first document that matches applies, as in CPAN.pm. caravan
-//! supports `pl`/`make`/`test`/`install` `args` and `env`, `disabled`, `patches`,
-//! `depends`, a `test` `commandline` that only echoes (skip the tests), and prints
-//! `comment` and `reminder`. Anything else (`expect`, `eexpect`, other `commandline`s,
-//! `cpanconfig`, `goto`, `features`) is reported once and ignored.
-//!
-//! A build made with a recipe is another build: its artifact key covers the recipe's
-//! actions and its patches' contents (`build_key`), so it's used only where the recipe
-//! applies, and a plain build never stands in for it.
+//! CPAN.pm distroprefs: YAML recipes for building particular distributions. The first document that
+//! matches applies, as in CPAN.pm.
+//! A build made with a recipe is another build (`build_key`), so a plain build never stands in for it.
 
 use crate::cpanfile::ModuleOptions;
 use crate::perl::Perl;
@@ -21,17 +10,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// The phases a recipe has instructions for, as CPAN.pm names them
 pub const PHASES: [&str; 4] = ["pl", "make", "test", "install"];
 
-/// One regex match: `key` (or `not_key`), as `qr{...}`
 #[derive(Debug)]
 struct Pat {
     re: Regex,
     neg: bool,
 }
 
-/// A hash match (perlconfig, env): each name's value against a pattern; `not_NAME` negates
 #[derive(Debug, Default)]
 struct HashPat(Vec<(String, Regex, bool)>);
 
@@ -50,11 +36,9 @@ struct Matcher {
     env: Vec<(HashPat, bool)>,
 }
 
-/// One YAML document of a prefs file
 #[derive(Debug)]
 pub struct Doc {
-    /// `FILE.yml[N]`, FILE relative to its prefs directory, N counted from 0 (as CPAN.pm's
-    /// prefs_file_doc)
+    /// `FILE.yml[N]`, N counted from 0 (as CPAN.pm's prefs_file_doc)
     pub label: String,
     file: PathBuf,
     root: PathBuf,
@@ -62,16 +46,14 @@ pub struct Doc {
     matcher: Matcher,
 }
 
-/// What a build is to be matched by
 pub struct Target<'a> {
     /// `AUTHOR/Dist-1.0.tar.gz`
     pub distribution: &'a str,
-    /// the dist's modules, here its main module (Dist-Name -> Dist::Name)
+    /// its main module (Dist-Name -> Dist::Name)
     pub modules: &'a [String],
     pub perl: &'a Perl,
 }
 
-/// A patch a recipe names, found (or not) on disk
 #[derive(Clone, Debug)]
 pub struct Patch {
     pub name: String,
@@ -79,20 +61,17 @@ pub struct Patch {
     pub sha256: Option<String>,
 }
 
-/// A matched recipe, read into what caravan does with it
 #[derive(Debug)]
 pub struct Applied {
     pub label: String,
     pub disabled: bool,
-    /// pl.args, joined as CPAN.pm joins them for the shell
+    /// joined as CPAN.pm joins them for the shell
     pub args: BTreeMap<&'static str, String>,
     pub env: BTreeMap<&'static str, Vec<(String, String)>>,
     pub skip_test: bool,
     pub patches: Vec<Patch>,
-    /// (phase, module, version): configure_requires, build_requires and requires as
-    /// configure, build and runtime
+    /// (phase, module, version)
     pub depends: Vec<(&'static str, String, String)>,
-    /// comment and reminder
     pub notes: Vec<String>,
     /// the keys caravan doesn't act on
     pub unsupported: Vec<String>,
@@ -101,8 +80,6 @@ pub struct Applied {
 }
 
 impl Applied {
-    /// Whether caravan builds the dist differently for it (else it only prints notes or
-    /// warns about what caravan ignores)
     pub fn changes_build(&self) -> bool {
         self.disabled || !self.args.is_empty() || !self.env.is_empty() || self.skip_test || !self.patches.is_empty() || !self.depends.is_empty()
     }
@@ -120,14 +97,11 @@ impl Applied {
     }
 }
 
-/// a lookup's answer, by perl and dist
 type Found = Option<Arc<Applied>>;
 
 pub struct Prefs {
     docs: Vec<Arc<Doc>>,
-    /// problems reading the files: reported once, by the first build that looks
     load_warnings: Mutex<Vec<String>>,
-    /// the YAML files that don't parse (`check`)
     unreadable: Vec<String>,
     /// perlconfig names some document matches on (perl::Perl has only a few of %Config)
     config_keys: Vec<String>,
@@ -136,13 +110,8 @@ pub struct Prefs {
     warned: Mutex<HashSet<String>>,
 }
 
-/// The prefs directories: `project`'s committed `vendor/prefs` first (so its recipes win),
-/// then `more` (the main CLI's `Ctx::distroprefs`: CARAVAN_DISTROPREFS, else caravan.toml's
-/// `install.distroprefs`), else the directories CARAVAN_DISTROPREFS lists (a colon list;
-/// per-user recipes such as `~/.cpan/prefs` are read only when named there). None of them
-/// when `off`: `disable` has distroprefs (or all: cpanm doesn't read them). Only project
-/// commands name a project: `caravan lib`, cpanm, cpm, scripts' and tools' environments read
-/// CARAVAN_DISTROPREFS alone.
+/// `project`'s committed `vendor/prefs` first, so its recipes win. Per-user recipes such as
+/// `~/.cpan/prefs` are read only when CARAVAN_DISTROPREFS names them.
 fn dirs(project: Option<&Path>, more: Option<&[PathBuf]>, off: bool) -> Vec<PathBuf> {
     if off {
         return vec![];
@@ -155,13 +124,10 @@ fn dirs(project: Option<&Path>, more: Option<&[PathBuf]>, off: bool) -> Vec<Path
     v.into_iter().filter(|d| d.is_dir()).collect()
 }
 
-/// CARAVAN_DISTROPREFS's directories
 pub fn split(list: &std::ffi::OsStr) -> Vec<PathBuf> {
     std::env::split_paths(list).filter(|p| !p.as_os_str().is_empty()).collect()
 }
 
-/// The prefs for builds of `project` (None: not a project's), with `dirs`' `more`, under the
-/// install's `settings` (its `disable`), loaded on first use
 pub fn for_project(project: Option<&Path>, more: Option<&[PathBuf]>, settings: &crate::settings::Settings) -> &'static Prefs {
     type Key = (Option<PathBuf>, Option<Vec<PathBuf>>, bool);
     static P: OnceLock<Mutex<HashMap<Key, &'static Prefs>>> = OnceLock::new();
@@ -186,8 +152,7 @@ fn pref_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// `qr{...}` in Rust's regex: the syntax CPAN prefs use (anchors, classes, `(?i)`, `(?x)`)
-/// is the same; `\Z` becomes its equivalent
+/// `\Z` becomes its equivalent in Rust's regex
 fn pattern(s: &str) -> Result<Regex, String> {
     Regex::new(&s.replace("\\Z", "(?:\\n?\\z)")).map_err(|e| format!("bad pattern qr{{{s}}}: {}", e.to_string().lines().last().unwrap_or("")))
 }
@@ -243,7 +208,6 @@ fn matcher(m: &serde_json::Map<String, Value>) -> Result<Matcher, String> {
 }
 
 impl Prefs {
-    /// Each document read into what caravan does with it, whatever it matches
     #[cfg(fuzzing)]
     pub(crate) fn apply_all(&self) -> Vec<Applied> {
         self.docs.iter().map(|d| applied(d)).collect()
@@ -296,8 +260,8 @@ impl Prefs {
         Prefs { docs, load_warnings: Mutex::new(warnings), unreadable, config_keys, cache: Default::default(), config: Default::default(), warned: Default::default() }
     }
 
-    /// Err when a file doesn't parse: a project command stops there rather than build
-    /// without the recipes in it (CPAN.pm, and caravan's other commands, warn and skip it)
+    /// A project command stops there rather than build without the recipes in it (CPAN.pm, and
+    /// caravan's other commands, warn and skip it)
     pub fn check(&self) -> Result<(), String> {
         match self.unreadable.as_slice() {
             [] => Ok(()),
@@ -305,17 +269,14 @@ impl Prefs {
         }
     }
 
-    /// Reading the files went wrong: what to say, the first time it's asked
     pub fn take_load_warnings(&self) -> Vec<String> {
         std::mem::take(&mut *self.load_warnings.lock().unwrap())
     }
 
-    /// true the first time `msg` is passed: what's said once per run
     pub fn once(&self, msg: &str) -> bool {
         self.warned.lock().unwrap().insert(msg.to_string())
     }
 
-    /// %Config of `perl` for the names documents match on
     fn perl_config(&self, perl: &Perl) -> Arc<HashMap<String, String>> {
         let mut cache = self.config.lock().unwrap();
         if let Some(c) = cache.get(&perl.path) {
@@ -359,7 +320,6 @@ impl Prefs {
         m.module.iter().all(|p| t.modules.iter().any(|x| p.re.is_match(x)) != p.neg)
     }
 
-    /// The first document that matches, read into what to do
     pub fn find(&self, t: &Target) -> Option<Arc<Applied>> {
         if self.docs.is_empty() {
             return None;
@@ -373,7 +333,7 @@ impl Prefs {
         found
     }
 
-    /// The prefs for a CPAN release, by its PAUSE path: none for one that isn't on CPAN
+    /// None for a release that isn't on CPAN
     pub fn for_pathname(&self, pathname: Option<&str>, perl: &Perl) -> Option<Arc<Applied>> {
         let p = pathname.filter(|p| !p.is_empty())?;
         if self.docs.is_empty() {
@@ -389,7 +349,6 @@ impl Prefs {
     }
 }
 
-/// Is `v` true as Perl reads it
 fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -493,9 +452,7 @@ fn applied(d: &Doc) -> Applied {
             other => a.unsupported.push(other.to_string()),
         }
     }
-    // the build's identity: what caravan does with the document (not its match, its notes or
-    // what caravan ignores), and what each patch says. A document caravan does nothing with
-    // leaves the build as it is.
+    // a document caravan does nothing with leaves the build as it is
     if a.changes_build() {
         let patches: Vec<Value> = a.patches.iter().map(|p| p.sha256.clone().map(Value::from).unwrap_or_else(|| format!("missing:{}", p.name).into())).collect();
         let json = serde_json::json!({"disabled": a.disabled, "args": a.args, "env": a.env, "skip_test": a.skip_test, "patches": patches, "depends": a.depends}).to_string();
@@ -504,8 +461,7 @@ fn applied(d: &Doc) -> Applied {
     a
 }
 
-/// The artifact key of a build: the cpanfile's build options' key, or with a recipe, one
-/// that covers both. None for a plain build.
+/// None for a plain build
 pub fn build_key(cf: Option<&ModuleOptions>, pref: Option<&Applied>) -> Option<String> {
     let Some(p) = pref.filter(|p| p.changes_build()) else { return cf.and_then(ModuleOptions::build_key) };
     let (configure_args, env) = match cf {
@@ -516,7 +472,6 @@ pub fn build_key(cf: Option<&ModuleOptions>, pref: Option<&Applied>) -> Option<S
     Some(crate::hash::sha256_prefix(json.as_bytes(), 5))
 }
 
-/// The bytes of a patch file, gunzipped or bunzipped by its name
 fn read_patch(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let raw = std::fs::read(path)?;
@@ -532,10 +487,8 @@ fn read_patch(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// `-p0` when every file the patch names exists as written (from `dir`), else `-p1`
-/// (CPAN::Distribution::_patch_p_parameter). The names are on a unified diff's `+++`
-/// lines and a context diff's `***` lines; a context hunk's own `*** 1,3 ****` header
-/// names no file.
+/// As CPAN::Distribution::_patch_p_parameter. The names are on a unified diff's `+++` lines and a
+/// context diff's `***` lines.
 pub fn strip_level(patch: &[u8], dir: &Path) -> &'static str {
     let text = String::from_utf8_lossy(patch);
     let (mut files, mut p0) = (0, 0);
@@ -569,15 +522,11 @@ fn is_context_hunk_header(rest: &str) -> bool {
     parts.all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// How long one `patch` may run before it's killed and the build fails
 const PATCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Apply the recipe's patches in `dir`, in order, with `patch -N -t [--fuzz=3] -pN` as
-/// CPAN.pm does (and GNU patch's `--binary` on Windows, where it would otherwise read the
-/// patch as text and refuse one whose lines end in LF), except that it never asks: `-t` (GNU and BSD alike) answers patch's
-/// questions (a file it can't find, a patch that looks reversed) with "skip", stdin is
-/// /dev/null, and a patch that runs past [`PATCH_TIMEOUT`] is killed. `log` gets each
-/// command and its output. Err says which patch failed and why.
+/// As CPAN.pm does, except that it never asks: `-t` (GNU and BSD alike) answers patch's questions
+/// with "skip", and a patch that runs past [`PATCH_TIMEOUT`] is killed. On Windows, GNU patch
+/// without `--binary` would refuse a patch whose lines end in LF.
 pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), String> {
     use std::io::Read;
     if a.patches.is_empty() {
@@ -609,7 +558,6 @@ pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), 
         let mut args = vec!["-N".to_string(), "-t".to_string()];
         if gnu {
             args.push("--fuzz=3".into());
-            // a patch and the file it changes are bytes, their line ends as they are
             if crate::platform::TEXT_MODE_FILES {
                 args.push("--binary".into());
             }
@@ -662,11 +610,8 @@ pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), 
     Ok(())
 }
 
-/// Add a recipe's `depends` to the MYMETA a configure wrote (MYMETA.json, from
-/// MYMETA.yml if that's all there is), so every later reader of the build's requirements
-/// (its dependencies, the artifact, the snapshot) sees them. A version in the recipe
-/// replaces the dist's own for that module. Configure-phase ones were installed before
-/// the configure already, but they go in too: the snapshot records them from here.
+/// In the MYMETA, so every later reader of the build's requirements sees them. Configure-phase ones
+/// go in too: the snapshot records them from here.
 pub fn add_depends(a: &Applied, dir: &Path) -> std::io::Result<bool> {
     if a.depends.is_empty() {
         return Ok(false);
@@ -754,12 +699,10 @@ mod tests {
         assert_eq!(label(&p, "KSTEPHENS/Data-Match-0.05.tar.gz"), None);
         assert_eq!(label(&p, "A/AN/ANDK/CPAN-2.0.tar.gz").as_deref(), Some("a.yml[1]"));
         assert_eq!(label(&p, "A/AN/ANDK/CPAN-2.0.zip"), None);
-        // module is the dist's main module
         let (_d, p) = prefs_with(&[("m.yml", "---\nmatch:\n  module: '^Foo::Bar$'\n---\nmatch:\n  not_module: 'Foo'\n")]);
         assert_eq!(label(&p, "X/XY/XYZ/Foo-Bar-1.tar.gz").as_deref(), Some("m.yml[0]"));
         assert_eq!(label(&p, "X/XY/XYZ/Foo-Baz-1.tar.gz"), None);
         assert_eq!(label(&p, "X/XY/XYZ/Quux-1.tar.gz").as_deref(), Some("m.yml[1]"));
-        // not on CPAN: no prefs
         assert!(p.for_pathname(None, &perl()).is_none());
     }
 
@@ -793,8 +736,6 @@ mod tests {
         assert!(w.iter().any(|w| w.contains("re.yml[0]")), "{w:?}");
     }
 
-    /// an arg with whitespace and no quote of its own is quoted for the shell, as CPAN.pm's
-    /// safe_quote does, so it stays one argument; one that's quoted already is left alone
     #[test]
     fn args_with_whitespace_are_quoted() {
         let (_d, p) = prefs_with(&[("x.yml", "---\nmatch:\n  distribution: 'Foo-'\npl:\n  args:\n    - 'OPTIMIZE=-O2 -g'\n    - \"LIBS='-L/x -ly'\"\n    - PLAIN=1\n")]);
@@ -822,11 +763,9 @@ mod tests {
     fn build_keys() {
         let (_d, p) = prefs_with(&[("x.yml", "---\nmatch:\n  distribution: 'Foo-'\ncomment: one\npl:\n  args: [A]\n---\nmatch:\n  distribution: 'Bar-'\ncomment: two\npl:\n  args: [A]\n---\nmatch:\n  distribution: 'Baz-'\npl:\n  args: [B]\n---\nmatch:\n  distribution: 'Qux-'\npl:\n  expect: [question, answer]\n")]);
         let get = |d: &str| p.for_pathname(Some(&format!("A/AB/ABC/{d}-1.tar.gz")), &perl()).unwrap();
-        // the same actions are the same build, whatever the match or comment
         assert_eq!(build_key(None, Some(&get("Foo"))), build_key(None, Some(&get("Bar"))));
         assert_ne!(build_key(None, Some(&get("Foo"))), build_key(None, Some(&get("Baz"))));
         assert_eq!(build_key(None, None), None);
-        // only what caravan ignores: the plain build
         assert!(!get("Qux").changes_build());
         assert_eq!(build_key(None, Some(&get("Qux"))), None);
         let o = ModuleOptions { configure_args: Some("X".into()), ..Default::default() };
@@ -864,7 +803,6 @@ mod tests {
         assert_eq!(r, Ok(()), "{}", log.lock().unwrap());
         assert!(std::fs::read_to_string(src.join("lib/Foo.pm")).unwrap().contains("$X = 2"));
         assert_eq!(std::fs::read_to_string(src.join("README")).unwrap(), "new\n");
-        // applied already: patch -N refuses, and that's a failure
         assert!(apply_patches(&a, &src, &|_| {}).is_err());
         let b = p.for_pathname(Some("A/AB/ABC/Bar-1.tar.gz"), &perl()).unwrap();
         assert_eq!(apply_patches(&b, &src, &|_| {}).unwrap_err(), "Could not find patch 'nope.patch'");
@@ -883,7 +821,6 @@ mod tests {
         assert_eq!(strip_level(unified_p1.as_bytes(), &src), "-p1");
         assert_eq!(strip_level(context("lib/Foo.pm", "lib/Foo.pm").as_bytes(), &src), "-p0");
         assert_eq!(strip_level(context("Foo-1.orig/lib/Foo.pm", "Foo-1/lib/Foo.pm").as_bytes(), &src), "-p1");
-        // a patch that names no file
         assert_eq!(strip_level(b"*** 1,3 ****\n", &src), "-p1");
         assert!(is_context_hunk_header(" 1,3 ****") && is_context_hunk_header(" 12 ****"));
         assert!(!is_context_hunk_header(" lib/Foo.pm\t2026") && !is_context_hunk_header(" 1,3") && !is_context_hunk_header(" ,3 ****"));
@@ -922,7 +859,6 @@ mod tests {
         assert!(add_depends(&a, &d.0).unwrap());
         let m = crate::meta::Meta::load(&d.0.join("MYMETA.json")).unwrap();
         assert_eq!(m.prereqs.get("configure", "requires").unwrap().get("Module::Build").map(String::as_str), Some("0.4"));
-        // no depends: MYMETA as the configure wrote it
         let b = p.for_pathname(Some("A/AB/ABC/Bar-1.tar.gz"), &perl()).unwrap();
         assert!(!add_depends(&b, &d.0).unwrap());
     }
@@ -938,7 +874,6 @@ mod tests {
         assert_eq!(r.get("Spiffy").map(String::as_str), Some("0.30"));
         assert!(r.contains_key("Carp"));
         assert_eq!(m.prereqs.get("build", "requires").unwrap().get("Test::More").map(String::as_str), Some("0.98"));
-        // a v1 MYMETA.yml
         std::fs::remove_file(d.0.join("MYMETA.json")).unwrap();
         std::fs::write(d.0.join("MYMETA.yml"), "---\nname: Foo\nversion: 1\nrequires:\n  Carp: 0\n").unwrap();
         assert!(add_depends(&a, &d.0).unwrap());

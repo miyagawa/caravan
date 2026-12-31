@@ -9,11 +9,9 @@ use crate::project::{self, ProjectCommand};
 use crate::sources;
 use std::process::ExitCode;
 
-/// `caravan install`: the project, Carmel-style (artifacts + snapshot), copied into local/ only with --local
 pub(super) fn install_main(a: ProjectInstallArgs) -> Result<ExitCode, ExitCode> {
     refuse(&a)?;
     let mut ctx = enter_project("install", true)?;
-    // the command line, else caravan.toml (`[install] features`), else the default
     let features = if a.all_features {
         project::FeatureChoice::All
     } else if a.no_features {
@@ -43,11 +41,8 @@ pub(super) fn install_main(a: ProjectInstallArgs) -> Result<ExitCode, ExitCode> 
     Ok(project::run_at(ctx, a.output.verbosity(), Ok(ProjectCommand::Install { frozen: a.frozen })))
 }
 
-/// What `caravan install` doesn't take, with the command that does it
 fn refuse(a: &ProjectInstallArgs) -> Result<(), ExitCode> {
     if !a.targets.is_empty() || a.global {
-        // modules or -g (caravan install -L DIR Foo / -g Foo): refused, naming the commands that
-        // install modules (caravan add, caravan lib install, caravan tool install)
         let names = if a.targets.is_empty() { "Foo".to_string() } else { a.targets.join(" ") };
         eprintln!("error: caravan install installs the project and takes no modules\n");
         let lines = [
@@ -64,14 +59,12 @@ fn refuse(a: &ProjectInstallArgs) -> Result<(), ExitCode> {
         }
         return Err(ExitCode::from(2));
     }
-    // project installs don't run dependencies' tests
     if a.test || a.no_test {
         return Err(exit_with(2, no_install_tests("install")));
     }
     if a.force {
         return Err(exit_with(2, "-f only meant installing despite failed tests, which caravan install doesn't run"));
     }
-    // a project's copy only goes into its local/
     if let Some(dir) = &a.local_lib {
         eprintln!("error: caravan install doesn't take -L {dir}: a project's modules are copied only into its local/\n");
         eprintln!("  caravan install --local              copy this project's modules into local/");

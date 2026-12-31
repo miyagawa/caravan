@@ -5,9 +5,8 @@ use super::*;
 /// A caravan.toml `caravan add -i` writes: its path, the bytes it had (None: no file), its new text
 type SavedToml = (PathBuf, Option<Vec<u8>>, String);
 
-/// A cpanfile as `caravan add`/`remove` edit it: its bytes, and their text. A cpanfile is Perl
-/// source, so it needn't be UTF-8; one that isn't is read as Latin-1, which gives every byte
-/// back unchanged.
+/// A cpanfile is Perl source, so it needn't be UTF-8; one that isn't is read as Latin-1, which
+/// gives every byte back unchanged.
 struct CpanfileText {
     bytes: Vec<u8>,
     text: String,
@@ -35,8 +34,6 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
     }))
 }
 
-/// A requirement as `caravan add` says it changed: `any` for none (0), `>= 1.0` for a bare
-/// version, which means at least that one; a range as it is
 fn requirement_shown(req: &str) -> String {
     let req = req.trim();
     if req.is_empty() || req == "0" {
@@ -49,8 +46,6 @@ fn requirement_shown(req: &str) -> String {
 }
 
 impl App {
-    /// `caravan add`'s edit and install, for the specs given (`caravan audit fix` widens ranges
-    /// with it). `save_indexes`: the command line's indexes are saved to caravan.toml.
     pub(super) fn add_specs(&self, a: AddArgs, save_indexes: bool) -> Result<()> {
         let path = cpanfile_to_edit(&self.ctx);
         let AddArgs { phase, specs } = a;
@@ -60,7 +55,6 @@ impl App {
         let text = crate::cpanfile_edit::edit(&path, old_text, &self.edit_perl()?.path, &adds, &[]).map_err(|e| anyhow!("{e}\n"))?;
         let changes: Vec<_> = specs.iter().map(|s| crate::cpanfile_edit::Change::Add { phase: phase.clone(), spec: s.clone() }).collect();
         self.verify_edit(&path, old.as_ref().map_or("", |o| o.text.as_str()), &text, &changes, "add")?;
-        // the main CLI: a module the section requires already is a change of its requirement
         let before = if old.is_some() { CpanFile::load(&path, Some(&self.edit_perl()?.path)).ok() } else { None };
         for s in &specs {
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
@@ -80,10 +74,8 @@ impl App {
         self.edit_and_install(&path, old, &text, toml)
     }
 
-    /// The main CLI's `caravan add`: each module named without a source is looked up before the
-    /// cpanfile is touched (by an App that's thrown away after: what it reads is from before
-    /// the edit), and one no index has fails the add with nothing written. An index that
-    /// couldn't be read isn't a miss: the install says so.
+    /// Looks the modules up before the cpanfile is touched. An index that couldn't be read isn't a
+    /// miss: the install says so.
     pub(super) fn check_add_names(&self, specs: &[crate::cpanfile_edit::Spec]) -> Result<()> {
         let mut errors = String::new();
         for s in specs.iter().filter(|s| s.opts.is_empty()) {
@@ -96,7 +88,6 @@ impl App {
         if errors.is_empty() { Ok(()) } else { Err(anyhow!("{errors}")) }
     }
 
-    /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
     pub(super) fn cmd_remove(&self, modules: &[String]) -> Result<()> {
         let path = self.cpanfile_path();
         let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
@@ -109,8 +100,6 @@ impl App {
         self.edit_and_install(&path, Some(old), &text, None)
     }
 
-    /// `caravan add`/`remove`'s edit checked before it's written (cpanfile_edit::verify): the
-    /// cpanfile is left as it is when the edit wouldn't do what was asked
     fn verify_edit(&self, path: &Path, old: &str, new: &str, changes: &[crate::cpanfile_edit::Change], cmd: &str) -> Result<()> {
         let name = path.display().to_string();
         crate::cpanfile_edit::verify(old, new, &self.edit_perl()?.path, &name, changes)
@@ -125,9 +114,7 @@ impl App {
         Ok(self.perl())
     }
 
-    /// `caravan add -i URL`: the caravan.toml that saves the command line's indexes as `[[index]]`
-    /// entries, as uv's `add --index` does: its path, the bytes it had (None: no
-    /// file) and its new text. None when it has them all.
+    /// Saved as `[[index]]` entries, as uv's `add --index` does. None when caravan.toml has them all.
     fn saved_indexes(&self) -> Result<Option<SavedToml>> {
         let urls = crate::indexes::cli_list();
         let Some(config) = self.ctx.toml().filter(|_| !urls.is_empty()) else { return Ok(None) };
@@ -138,7 +125,6 @@ impl App {
             Err(e) => bail!("{}: {e}\n", path.display()),
         };
         let text = old.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
-        // the cpanfile as it is before the add (not kept: the install reads the edited one)
         let cpanfile = self.cpanfile_path();
         let cf = match cpanfile.is_file() {
             true => {
@@ -151,7 +137,6 @@ impl App {
         let mirrors = cf.as_ref().map(|c| c.mirrors.clone()).unwrap_or_default();
         let Some(new) = crate::indexes::toml_with_indexes(&text, &urls, config, &mirrors).map_err(|e| anyhow!("{e}\n"))? else { return Ok(None) };
         crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan add -i would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
-        // caravan.toml's indexes are asked after the cpanfile's mirror lines
         if crate::indexes::for_run(cf.as_ref(), None).is_ok_and(|s| s.searched().any(|i| i.from == "cpanfile")) {
             eprintln!("! {} lists its indexes after the cpanfile's mirror lines: where both have a module, the cpanfile's wins on the next run", path.display());
         }
@@ -159,22 +144,19 @@ impl App {
         Ok(Some((path, old, new)))
     }
 
-    /// Write the cpanfile (and `toml`: caravan.toml's path, old bytes, new text), then
-    /// install; both are put back as they were if either write or the install fails
     fn edit_and_install(&self, path: &Path, old: Option<CpanfileText>, new: &str, toml: Option<SavedToml>) -> Result<()> {
         let bytes = match &old {
             Some(o) => o.encode(new).ok_or_else(|| anyhow!("{} isn't UTF-8, and the edit adds characters Latin-1 can't hold; not changing it\n", path.display()))?,
             None => new.as_bytes().to_vec(),
         };
-        // what can exit or fail outside the install's Result is settled before the edit, so
-        // a failure never leaves the edited cpanfile behind
+        // what can exit outside the install's Result is settled before the edit, so a failure never
+        // leaves the edited cpanfile behind
         let _ = self.ctx.settings.cooldown().secs();
         self.edit_perl()?;
-        // lock-test-deps: what the cpanfile requires before the edit, read where it is
         if old.is_some() && self.ctx.lock_test_deps() {
             *self.state.cpanfile_before.borrow_mut() = self.requirements_by_os(path).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m).collect();
         }
-        // an interrupt is a failure too (the signal handler ends caravan, so it restores)
+        // the signal handler ends caravan, so it restores the files
         let mut files: Vec<(&Path, Option<&[u8]>)> = vec![(path, old.as_ref().map(|o| o.bytes.as_slice()))];
         if let Some((p, b, _)) = &toml {
             files.push((p.as_path(), b.as_deref()));
@@ -205,8 +187,8 @@ impl App {
             restore(false)?;
             bail!("{}: {e}\n", p.display());
         }
-        // the edited files' indexes are checked before the install reads them, which would
-        // exit on a bad one without restoring them
+        // the edited files' indexes are checked before the install reads them, which would exit on a
+        // bad one without restoring them
         if !self.ctx.cached {
             let check = || -> Result<(), String> {
                 let mut cf = CpanFile::load(path, Some(&self.perl().path)).map_err(|e| e.to_string())?;

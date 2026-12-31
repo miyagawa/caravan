@@ -4,7 +4,6 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// An empty directory of a test's own, removed when it's dropped
 pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {

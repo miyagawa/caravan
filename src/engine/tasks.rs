@@ -3,7 +3,6 @@
 use super::*;
 
 impl Engine {
-    /// A task ended: record its outcome, and the tasks that waited for it go on
     pub(super) fn finish(&self, id: TaskId, outcome: DepOutcome) {
         // poisoned by a task that panicked holding it: the others still have to finish
         let mut st = crate::sync::lock(&self.state);
@@ -12,14 +11,11 @@ impl Engine {
         // with the state locked: a task about to wait for this one sees it done, or is woken
         self.sched.wake(id);
         drop(st);
-        // the run itself, waiting for its targets
         self.cv.notify_all();
     }
 
-    /// Ask for a requirement on behalf of `parent` (cpanm's install_module, to where the
-    /// module is known): the task that installs it is started, or found ("Already tried").
-    /// Returns the task to wait for, or None when the requirement is ready (`DepReq::outcome`).
-    /// Asked again once that task is done.
+    /// cpanm's install_module. Returns the task to wait for, or None when the requirement is ready
+    /// (`DepReq::outcome`). Asked again once that task is done.
     pub(super) fn req_poll(&self, req: &mut DepReq, parent: Option<TaskId>, depth: usize, urgent: bool) -> Option<TaskId> {
         loop {
             let waited = match req.state {
@@ -47,7 +43,6 @@ impl Engine {
             let narrowed = !waited && st.work.want(module, req.version.as_deref());
             if let Some(&other) = st.modules.get(module) {
                 // a requirement that rules out what the module resolved to: resolve it again
-                // (the resolver picks the artifact that satisfies everything)
                 let stale = (narrowed || waited) && st.work.stale(module);
                 if !stale {
                     if !waited {
@@ -97,7 +92,6 @@ impl Engine {
         self.sched.spawn(Box::new(Work::new(Job::new(&self.log), id, parent, req, depth, urgent)), Engine::task_start);
     }
 
-    /// Start installing `dep` when nothing has yet, with no one waiting for it: a head start
     pub(super) fn start_ahead(&self, dep: &Dep, depth: usize, parent: Option<TaskId>, urgent: bool) {
         let mut st = self.state.lock().unwrap();
         if st.modules.contains_key(&dep.module) {
@@ -113,8 +107,6 @@ impl Engine {
         self.start_task(id, parent, &DepReq::new(&dep.module, Some(&dep.version), Some(dep)), depth, urgent);
     }
 
-    /// Ask for each of `reqs` (one after another when `sequential`); the tasks still to
-    /// wait for, none when they're all ready
     pub(super) fn reqs_poll(&self, reqs: &mut [DepReq], parent: Option<TaskId>, depth: usize, urgent: bool, sequential: bool) -> Vec<TaskId> {
         let mut pending = vec![];
         for r in reqs.iter_mut() {
@@ -128,7 +120,6 @@ impl Engine {
         pending
     }
 
-    /// Install the run's targets, and wait for them: the one place a thread waits for tasks
     pub(super) fn await_targets(&self, targets: &[(String, Option<String>)], parallel: bool) -> Vec<DepOutcome> {
         let mut reqs: Vec<DepReq> = targets.iter().map(|(m, v)| DepReq::new(m, v.as_deref(), None)).collect();
         loop {
@@ -143,8 +134,7 @@ impl Engine {
         }
     }
 
-    /// Wait for `other` on the task's behalf, and end with its outcome; as satisfied when
-    /// waiting would close a cycle
+    /// Ends as satisfied when waiting would close a cycle
     fn wait_one(&self, mut w: Box<Work>, other: TaskId) -> Next {
         let mut st = crate::sync::lock(&self.state);
         if let Some(o) = st.done.get(&other).cloned() {
@@ -166,7 +156,6 @@ impl Engine {
         Next::Done(w, outcome.unwrap_or(DepOutcome::Satisfied))
     }
 
-    /// The task ends as the module it's installed as instead does
     fn redirect_poll(&self, mut w: Box<Work>) -> Next {
         let Some(mut r) = w.redirect.take() else { return Next::Done(w, DepOutcome::Failed) };
         match self.req_poll(&mut r, Some(w.id), w.depth, self.is_urgent()) {
@@ -178,7 +167,6 @@ impl Engine {
         }
     }
 
-    /// A task's first step: the module is looked up, and what it resolves to fetched
     fn task_start(&self, mut w: Box<Work>) -> Next {
         if self.opts.scandeps
             && let Some(p) = w.parent
@@ -212,9 +200,7 @@ impl Engine {
         let dep = dep.as_ref();
         let depth = w.depth;
         let job = &mut w.job;
-        // a project's requirement that's satisfied already (by core: its lib is
-        // self-contained) is left alone, silently, unless forced. A git checkout's version
-        // can't be compared, so it's built again
+        // a git checkout's version can't be compared, so it's built again
         let keep = self.opts.project && !self.opts.force && !self.picker.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.git.is_some());
         if depth == 0 && keep {
             let (ok, local) = self.check_module(module, version.unwrap_or("0"));
@@ -243,8 +229,6 @@ impl Engine {
                 None => module.to_string(),
             };
             job.emit(&Event::ResolveFailed { module });
-            // no source could be asked: the network, not CPAN, is why (the main CLI
-            // says it in its error)
             if !errors.is_empty() {
                 let list: String = errors.iter().map(|e| format!("\n!   {e}")).collect();
                 job.diag(&format!("! Couldn't reach any source to look {module} up:{list}\n"), !self.opts.project);
@@ -255,7 +239,6 @@ impl Engine {
                 self.failures.lock().unwrap().fetch_failed.insert(module.to_string(), e);
                 return Next::Done(w, DepOutcome::Failed);
             }
-            // the main CLI explains a missing module itself
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.project);
             return Next::Done(w, DepOutcome::Failed);
         };
@@ -264,9 +247,8 @@ impl Engine {
         let uri = (dist.distvname.is_empty() && is_package).then(|| dist.git.as_deref().or(dist.uris.first().map(String::as_str))).flatten();
         job.emit(&Event::Resolved { module, dist: &dist.distvname, pathname: dist.pathname.as_deref(), uri });
         let from_index = dist.source == crate::dist::Source::Cpan && dep.is_none_or(|d| d.git.is_none() && d.url.is_none() && d.dist.is_none());
-        // another package of a dist the cpanfile takes from git, a url or a dist path
-        // (XML::SAX::DocumentLocator, with XML::SAX pinned to a repo): the pinned build, not
-        // CPAN's, which would be built too and shadow it in the snapshot
+        // another package of a dist the cpanfile takes from elsewhere: the pinned build, not CPAN's,
+        // which would be built too and shadow it in the snapshot
         if from_index
             && let Some(pinned) = self.picker.cpanfile.get().and_then(|cf| {
                 cf.options.iter().find(|(m, o)| m.as_str() != module && (o.git.is_some() || o.url.is_some() || o.dist.is_some()) && crate::module_name::to_dist(m) == dist.dist).map(|(m, _)| m.clone())
@@ -276,10 +258,9 @@ impl Engine {
             w.redirect = Some(DepReq::new(&pinned, None, None));
             return self.redirect_poll(w);
         }
-        // another package of a dist whose main module is asked for at a version this release
-        // isn't (Test::Deep::NoTest, with Test::Deep@1.130 asked for): the release that
-        // satisfies that, when it has the package at a version that fits, not a second
-        // release of the dist whose files would go into the same lib (cpm #228, #265)
+        // another package of a dist whose main module is wanted at another version (Test::Deep::NoTest,
+        // with Test::Deep@1.130 asked for): that release, not a second one whose files would go into the
+        // same lib (cpm #228, #265)
         let main = crate::module_name::from_dist(&dist.dist);
         let wanted = || self.state.lock().unwrap().work.merged(&main);
         if from_index
@@ -296,8 +277,6 @@ impl Engine {
         self.release_step(w)
     }
 
-    /// Waits for the release the dist's main module is wanted at (`module_start`); done if
-    /// it has the task's module at a version that fits, else the task's own pick is built
     fn covered_poll(&self, mut w: Box<Work>) -> Next {
         let Some(mut r) = w.redirect.take() else { return Next::Done(w, DepOutcome::Failed) };
         let outcome = match self.req_poll(&mut r, Some(w.id), w.depth, self.is_urgent()) {
@@ -320,9 +299,7 @@ impl Engine {
         self.release_step(w)
     }
 
-    /// The release picked for the task's module: its build in the artifact repository is
-    /// used, or it's fetched and built. Run again for an older release when this one needs
-    /// a newer perl, and after waiting for another process that's building it.
+    /// Run again after waiting for another process that's building it
     fn release_step(&self, mut w: Box<Work>) -> Next {
         let module = w.module.clone();
         let module = module.as_str();
@@ -334,15 +311,13 @@ impl Engine {
             self.state.lock().unwrap().work.choose(module, v);
         }
 
-        // a dist with no CPAN name by what it's built from: two targets naming the same
-        // archive (a path and a file: url) build it once
+        // two targets naming the same archive (a path and a file: url) build it once
         let key = if dist.distvname.is_empty() { source_key(&dist) } else { Some(dist.distvname.clone()) };
         if let Some(key) = key {
             let mut st = self.state.lock().unwrap();
             match st.dists.get(&key) {
                 Some(&other) if other != id => {
                     drop(st);
-                    // a second name for the same source: checked against what it has
                     if self.pinned(module) {
                         self.named_wait(module, &key);
                     }
@@ -364,8 +339,6 @@ impl Engine {
             return Next::Done(w, DepOutcome::Satisfied);
         }
 
-        // a release that needs a newer perl than the cpanfile's requires 'perl' fails, by
-        // its build's MYMETA here, else by the archive's META once it's fetched
         if let Some(p) = self.prebuilt(&dist)
             && !self.picker.check_perl(&mut w.job, module, &dist, crate::store::load_meta(&p).as_ref())
         {
@@ -377,8 +350,8 @@ impl Engine {
             w.job.fail(&format!("{} is disabled by distroprefs {}", dist.distvname, a.label), true);
             return Next::Done(w, DepOutcome::Failed);
         }
-        // not built yet: another process sharing the artifact repository may be building
-        // it, so wait for that one and look again
+        // another process sharing the artifact repository may be building it, so wait for that one and
+        // look again
         if self.prebuilt(&dist).is_none() {
             match self.lock_build(&dist) {
                 Ok(lock) => w.job.build_lock = lock,
@@ -407,7 +380,6 @@ impl Engine {
         if !std::mem::replace(&mut w.working, true) {
             w.job.emit(&Event::Working { module });
         }
-        // its fetch, configure, build and tests go into its own log
         self.open_dist_log(&mut w.job, &dist, &dist.distvname);
 
         let Some(dir) = self.unpacked(&mut w.job, module, &mut dist) else { return Next::Done(w, DepOutcome::Failed) };
@@ -415,7 +387,6 @@ impl Engine {
             return Next::Done(w, DepOutcome::Failed);
         }
         w.provides_after = self.check_named_source(module, &dist, &dir);
-        // a git repository or a directory: named once it's there
         let name = if dist.distvname.is_empty() { crate::paths::file_name(&dir) } else { dist.distvname.clone() };
         let source = Dist { dir: dist.dir.clone().or_else(|| Some(dir.clone())), ..dist.clone() };
         self.open_dist_log(&mut w.job, if dist.dir.is_some() || dist.git.is_some() || dist.pathname.is_some() || !dist.uris.is_empty() { &dist } else { &source }, &name);
@@ -442,8 +413,7 @@ impl Engine {
         self.build_start(w)
     }
 
-    /// The release found for a task with this requirement is no better than what's installed:
-    /// done, or failed when it doesn't satisfy the requirement. None: build it.
+    /// None: build it
     fn up_to_date(&self, job: &mut Job, dist: &Dist, version: Option<&str>) -> Option<DepOutcome> {
         let module = dist.module.as_deref()?;
         let found = dist.module_version.as_deref().unwrap_or_default();
@@ -451,10 +421,8 @@ impl Engine {
             job.diag(&format!("Found {module} {found} which doesn't satisfy {}.\n", version.unwrap_or("")), !self.opts.project);
             return Some(DepOutcome::Failed);
         }
-        // up to date: the installed version is at least the release found, and (with a
-        // version or range) satisfies it too. cpanm wants exactly the release found
-        // there, which installs CPAN's Carp 1.50 over a core 1.52 for `Carp>=1.0`; an
-        // older release goes in only when the range asks for it (`Foo@1.0`)
+        // cpanm wants exactly the release found, which installs CPAN's Carp 1.50 over a core 1.52 for
+        // `Carp>=1.0`; here an older release goes in only when the range asks for it (`Foo@1.0`)
         let found = crate::version::or_zero(found);
         let (ok, local) = match version.filter(|v| !v.is_empty() && *v != "0") {
             Some(want) => match self.check_module(module, want) {
@@ -477,20 +445,16 @@ impl Engine {
         Some(DepOutcome::Satisfied)
     }
 
-    /// The directory `dist` builds in: the user's own, a clean copy of it, or its fetched
-    /// archive or clone. None when there's none, which the job and `Failures` say.
     fn unpacked(&self, job: &mut Job, module: &str, dist: &mut Dist) -> Option<PathBuf> {
         if let Some(d) = dist.dir.clone() {
             let (copy, why) = if d.starts_with(&self.base) {
                 return Some(d);
             } else if self.opts.scandeps {
-                // a dry run (`caravan lib install -n .`) configures the user's directory to read
-                // its requirements: in a clean copy, so the checkout is left as it was
+                // a dry run configures a clean copy, so the user's checkout is left as it was
                 let copy = self.base.join(format!(".plan-{}", sanitize(&d.to_string_lossy())));
                 (copy.join(d.file_name().unwrap_or(std::ffi::OsStr::new("dist"))), "read its requirements")
             } else if self.opts.pure_perl {
-                // a pure-Perl build of a directory of the user's: in a clean copy of it, as a
-                // compiled build there left blib/arch with its extension in it
+                // a clean copy, as a compiled build there left blib/arch with its extension in it
                 (self.base.join(format!(".pure-perl-{}", sanitize(&d.to_string_lossy()))), "build it pure-Perl")
             } else {
                 return Some(d);
@@ -511,31 +475,23 @@ impl Engine {
         dir
     }
 
-    /// Why this thread's fetch of `dist` failed, said to the job when it hasn't been
     fn fetch_failure(&self, job: &mut Job, dist: &Dist) -> String {
         let error = take_fetch_error();
-        // refused, not failed: the job said why already
         if let Some(why) = take_refusal() {
             return format!("{REFUSED}{why}");
         }
         let why = error.unwrap_or_default();
         let name = if dist.distvname.is_empty() { dist.uris.first().map(|u| crate::log::redact_uri(u)).unwrap_or_default() } else { dist.distvname.clone() };
-        // a url target's one cause names the url the message already does
         let why = why.strip_prefix(&format!("{name}: ")).filter(|w| !w.contains("; ")).map(str::to_string).unwrap_or(why);
-        // the main CLI: a project command's error says why, once (`App::explain_missing`),
-        // and -v and build.log have each url's own "Failed to download" line: this one
-        // only marks the step, there
+        // a project command's error says why, once (`App::explain_missing`)
         let explained = self.opts.project;
         let shown = if why.is_empty() || explained { String::new() } else { format!(": {why}") };
         job.fail(&format!("Failed to fetch distribution {name}{shown}"), !explained);
         why
     }
 
-    /// A source named for the module: what it has (META's provides, else its packages,
-    /// or the module's file, indexed or not), before it's built or looked at. One that
-    /// may make the module in its build (a .pm.PL, no lib/) is checked after the build
-    /// (`Work::provides_after`). Each source is recorded, named or not, for the other names
-    /// it's given.
+    /// One that may make the module in its build (a .pm.PL, no lib/) is checked after the build
+    /// (`Work::provides_after`)
     fn check_named_source(&self, module: &str, dist: &Dist, dir: &Path) -> Option<Box<(Vec<String>, Dist)>> {
         if !self.any_named() {
             return None;
@@ -550,7 +506,6 @@ impl Engine {
         None
     }
 
-    /// cpanm --look: a shell in the unpacked distribution
     fn look(&self, job: &mut Job, dir: &Path) -> DepOutcome {
         let Some(shell) = crate::platform::user_shell() else {
             job.fail("Can't look: SHELL isn't set", true);

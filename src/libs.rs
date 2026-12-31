@@ -1,9 +1,4 @@
-//! `caravan lib`: modules outside a project, installed into a perl's site library or a
-//! local::lib. Builds come from the artifact repository through `install_with`; the
-//! destination sets the policy: which perl, where the modules go, what counts as installed
-//! already, and what happens when that place isn't writable.
-//! `lib list` and `lib uninstall` read the .packlist and `.meta/<dist>/install.json` records
-//! an install leaves in the destination.
+//! `caravan lib`: modules outside a project, installed into a perl's site library or a local::lib.
 
 use crate::event::Verbosity;
 use crate::perl::Perl;
@@ -154,10 +149,8 @@ pub(crate) struct LibInfoArgs {
     pub(crate) lookup: crate::help::LookupOpts,
 }
 
-/// Where `caravan lib` puts modules, and what besides that counts as installed
 #[derive(Clone, Debug)]
 pub(crate) enum Dest {
-    /// the perl's site library (installsitelib and friends)
     Site,
     /// a local::lib DIR (cpanm -l): DIR and the perl's @INC count as installed
     Local(PathBuf),
@@ -166,7 +159,6 @@ pub(crate) enum Dest {
 }
 
 impl Dest {
-    /// Where -l DIR, -L DIR or neither puts modules
     fn of(local_lib: Option<&str>, contained: Option<&str>) -> Dest {
         match (local_lib, contained) {
             (Some(d), _) => Dest::Local(absolute(d)),
@@ -186,7 +178,6 @@ impl Dest {
         matches!(self, Dest::Contained(_))
     }
 
-    /// Its directories, for `perl`
     pub fn layout(&self, perl: &Perl) -> Option<Layout> {
         match self.dir() {
             Some(d) => Some(Layout::base(d, &perl.archname)),
@@ -194,8 +185,7 @@ impl Dest {
         }
     }
 
-    /// The local::lib base the engine counts as installed (final_lib): DIR, or the test
-    /// override's directory standing in for the site library
+    /// The test override's directory stands in for the site library
     pub fn final_lib(&self) -> Option<String> {
         match self.dir() {
             Some(d) => Some(d.to_string_lossy().into_owned()),
@@ -203,7 +193,6 @@ impl Dest {
         }
     }
 
-    /// How it's named in messages
     pub fn describe(&self, layout: &Layout) -> String {
         match self.dir() {
             Some(d) => d.display().to_string(),
@@ -212,7 +201,7 @@ impl Dest {
     }
 }
 
-/// The shell's values of the variables `caravan lib` ignores, as they were before it removed them
+/// The values as they were before `isolate_env` removed them
 #[derive(Default)]
 struct ShellEnv {
     perl5lib: Option<String>,
@@ -223,9 +212,8 @@ struct ShellEnv {
 
 static SHELL: std::sync::OnceLock<ShellEnv> = std::sync::OnceLock::new();
 
-/// Take PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT out of the environment, so
-/// neither the installed-module checks, the perl's @INC as caravan reads it, nor the builds see
-/// another library (or install into one). Must run before any thread starts.
+/// So neither the installed-module checks, the perl's @INC nor the builds see another library.
+/// Must run before any thread starts.
 fn isolate_env() {
     let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let _ = SHELL.set(ShellEnv { perl5lib: get("PERL5LIB"), local_lib_root: get("PERL_LOCAL_LIB_ROOT"), pure_perl: crate::context::shell_pure_perl().is_some() });
@@ -273,8 +261,7 @@ fn fail(e: anyhow::Error) -> ExitCode {
 fn where_(w: &LibWhere) -> anyhow::Result<(Dest, Perl)> {
     let perl = Perl::find_unpinned(w.perl.as_deref())?;
     let dest = match &w.local_lib {
-        // list and uninstall read the lib: one that isn't there is a mistyped path, not an
-        // empty lib
+        // a path that isn't there is mistyped, not an empty lib
         Some(d) => {
             let dir = absolute(d);
             if !dir.exists() {
@@ -315,20 +302,15 @@ fn install(a: LibInstallArgs) -> ExitCode {
         ..Default::default()
     };
     crate::event::set_verbosity(level);
-    // none configured: www.cpan.org and the lookup services
     let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
     if let Some(s) = &indexes {
         s.trace();
     }
     warn_dev_unused(a.dev, indexes.as_ref());
-    // --pure-perl, or the shell's PUREPERL_ONLY=1 / --pureperl-only, which the builds don't
-    // see (isolate_env): pure-Perl builds, and a warning for one that compiled XS anyway
     let pure_perl = a.pure_perl || shell().pure_perl;
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest, use_install_command: a.use_install_command, indexes, pure_perl, dev: a.dev })
 }
 
-/// `caravan lib look`: the engine's look (cpanm --look) for one target, with the perl, the
-/// indexes and --dev as `lib install` takes them
 fn look(a: LibLookArgs) -> ExitCode {
     let ia = crate::lib_install::InstallArgs {
         targets: match typed_targets(std::slice::from_ref(&a.target)) {
@@ -346,29 +328,22 @@ fn look(a: LibLookArgs) -> ExitCode {
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest: Dest::Site, use_install_command: false, indexes, pure_perl: false, dev: a.dev })
 }
 
-/// `--dev` takes developer releases from MetaCPAN, which a default index other than public
-/// CPAN (`--default-index`, CARAVAN_DEFAULT_INDEX, caravan.toml) leaves out: say it does nothing,
-/// as cpanm does for --mirror-only (cpanminus #340)
+/// Says that --dev does nothing, as cpanm does for --mirror-only (cpanminus #340)
 fn warn_dev_unused(dev: bool, indexes: Option<&crate::indexes::IndexSet>) {
     if dev && indexes.is_some_and(|s| s.replaces_cpan()) && !crate::event::errors_only() {
         eprintln!("! --dev has no effect with --default-index: developer releases are looked up on MetaCPAN, which the default index replaces");
     }
 }
 
-/// The arguments, read by the main CLI's grammar (`crate::target::parse_lib`): modules and
-/// typed sources, each on its own
 fn typed_targets(args: &[String]) -> Result<Vec<crate::engine::Target>, String> {
     args.iter().map(|a| crate::target::parse_lib(a).map(|t| crate::engine::Target::typed(a, t))).collect()
 }
 
-/// A usage error, as clap prints one (exit 2)
 fn usage_error(path: &[&str], msg: &str) -> ExitCode {
     eprintln!("error: {msg}\n\n{}\n\nFor more information, try '--help'.", crate::help::usage(path));
     ExitCode::from(2)
 }
 
-/// Before building: say which perl and where, and refuse what caravan lib won't do. `Err`: the
-/// exit code to stop with.
 pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl: bool, install_nothing: bool) -> Result<(), ExitCode> {
     let where_ = dest.describe(layout);
     if let Some(dir) = dest.dir() {
@@ -396,7 +371,6 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
             perl.path.display()
         )));
     }
-    // with -v, where and for which perl up front; else the summary names them
     if crate::event::verbose_steps() {
         crate::event::say(&format!("Installing into {} for perl {} ({})", crate::event::tilde(&where_), perl.cfg("version"), perl.path.display()));
         if !explicit_perl && let Some(note) = plenv_note() {
@@ -412,7 +386,6 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
     Ok(())
 }
 
-/// The perl on PATH is a plenv shim that a .perl-version (or PLENV_VERSION) decides
 fn plenv_note() -> Option<String> {
     let path = crate::perl::which("perl")?;
     if !crate::perl::is_plenv_shim(&path) {
@@ -426,7 +399,6 @@ fn plenv_note() -> Option<String> {
     Some(format!("plenv picked this perl from {}", file.display()))
 }
 
-/// After installing: drop install records the new releases replaced, and say how to use what's there
 pub(crate) fn finish(dest: &Dest, perl: &Perl, layout: &Layout, installed: &[(&store::Artifact, Vec<PathBuf>)]) {
     if installed.is_empty() {
         return;
@@ -463,27 +435,22 @@ pub(crate) fn finish(dest: &Dest, perl: &Perl, layout: &Layout, installed: &[(&s
     }
 }
 
-/// `perl` lives in a plenv root's versions/
 fn in_plenv(perl: &Path) -> bool {
     perl.ancestors().any(|d| d.file_name().is_some_and(|n| n == "versions") && d.parent().is_some_and(|r| r.join("shims").is_dir()))
 }
 
-/// A distribution installed in a destination, from its install records
 #[derive(Debug)]
 struct Record {
-    /// main module (install.json's name, or the .packlist's directory)
     name: String,
     version: Option<String>,
-    /// Dist-Name-1.0, from install.json
     dist: Option<String>,
     provides: Vec<String>,
-    /// `<arch>/.meta/<dist>` directories (an older one can linger after an upgrade)
+    /// an older one can linger after an upgrade
     meta: Vec<PathBuf>,
     packlist: Option<PathBuf>,
 }
 
-/// The destination's distributions: `.meta/*/install.json` (cpanm's and caravan's) and
-/// `auto/**/.packlist` (ExtUtils::Install's) under its arch directory
+/// From `.meta/*/install.json` (cpanm's and caravan's) and `auto/**/.packlist` (ExtUtils::Install's)
 fn records(layout: &Layout) -> Vec<Record> {
     let mut out: BTreeMap<String, Record> = BTreeMap::new();
     let mut metas: Vec<PathBuf> = std::fs::read_dir(layout.arch.join(".meta")).into_iter().flatten().flatten().map(|e| e.path()).collect();
@@ -494,7 +461,6 @@ fn records(layout: &Layout) -> Vec<Record> {
         let Some(name) = v["name"].as_str().filter(|n| !n.is_empty()) else { continue };
         let version = v["version"].as_str().map(String::from);
         let r = out.entry(name.to_string()).or_insert_with(|| Record { name: name.to_string(), version: None, dist: None, provides: vec![], meta: vec![], packlist: None });
-        // the newest record's version and dist, when an upgrade left the old one behind
         let newer = match (&r.version, &version) {
             (None, _) => true,
             (Some(old), Some(new)) => crate::version::Version::parse(new) > crate::version::Version::parse(old),
@@ -527,8 +493,6 @@ fn records(layout: &Layout) -> Vec<Record> {
     out.into_values().collect()
 }
 
-/// The install record of the dist that provides `module` in a destination: its kind
-/// (`install.json`, caravan's and cpanm's, or `packlist`) and its Dist-1.0 when the record says
 pub(crate) fn record_of(layout: &Layout, module: &str) -> Option<(&'static str, Option<String>)> {
     let r = records(layout).into_iter().find(|r| r.name == module || r.provides.iter().any(|p| p == module))?;
     let kind = if !r.meta.is_empty() { "install.json" } else { "packlist" };
@@ -552,10 +516,9 @@ pub(crate) fn packlists(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The files a .packlist lists (ExtUtils::Packlist's format: a path, then optional
-/// ` key=value` attributes). A perl built with -Duserelocatableinc writes
-/// `relocate_as=<path relative to the .packlist's dir>` too; as ExtUtils::Packlist does,
-/// that path wins, so the list stays right after the perl's directory has moved.
+/// A perl built with -Duserelocatableinc writes `relocate_as=<path relative to the .packlist's
+/// dir>`: as ExtUtils::Packlist does, that path wins, so the list stays right after the perl's
+/// directory has moved.
 pub(crate) fn read_packlist(p: &Path) -> Vec<PathBuf> {
     let text = std::fs::read_to_string(p).unwrap_or_default();
     let dir = p.parent().unwrap_or(Path::new(""));
@@ -604,7 +567,6 @@ fn list(dest: &Dest, perl: &Perl) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A path with no `..` under one of `roots`
 fn inside(p: &Path, roots: &[&Path]) -> bool {
     p.is_absolute() && !p.components().any(|c| c == Component::ParentDir) && roots.iter().any(|r| p.starts_with(r))
 }
@@ -647,9 +609,8 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             ok = false;
             continue;
         }
-        // a file another distribution's .packlist also lists stays (it's theirs too), and so
-        // does one perl's own .packlist lists: a dual-life module's script in the perl's bin/
-        // (bin/corelist), which the core module still uses once the upgrade is gone
+        // a file another .packlist lists stays, perl's own included: the core module still uses a
+        // dual-life module's script in the perl's bin/ (bin/corelist)
         let core = Path::new(&perl.cfg("archlibexp")).join(".packlist");
         let others: std::collections::HashSet<PathBuf> =
             recs.iter().filter(|o| o.name != r.name).filter_map(|o| o.packlist.as_deref()).chain(core.is_file().then_some(core.as_path())).flat_map(read_packlist).collect();
@@ -678,8 +639,7 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
                 failed = true;
             }
         }
-        // a file that stayed: the .packlist and the record stay too, so the uninstall can
-        // be run again once it's fixed
+        // the .packlist and the record stay when a file did, so the uninstall can be run again
         if !failed {
             if let Err(e) = std::fs::remove_file(packlist)
                 && e.kind() != std::io::ErrorKind::NotFound
@@ -691,7 +651,6 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
                 let _ = std::fs::remove_dir_all(d);
             }
         }
-        // directories the removal left empty, up to the destination's own
         for f in &gone {
             let mut d = f.parent();
             while let Some(dir) = d {

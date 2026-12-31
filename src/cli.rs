@@ -21,12 +21,10 @@ use argv::{absolute_diff_files, args_from_os, checks_cooldown, hoist_verbosity, 
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 
-/// Run a main CLI command in the project, from its root
 fn in_project(name: &str, cmd: ProjectCommand) -> Result<ExitCode, ExitCode> {
     Ok(project::run(enter_project(name, true)?, cmd))
 }
 
-/// `caravan add`, `remove`, `update` or `prune` in the project, with the arguments `parse` reads
 fn in_project_with(name: &str, args: Vec<String>, parse: project::ParseArgs) -> Result<ExitCode, ExitCode> {
     // `caravan add --test` names the cpanfile's test section
     refuse_test(name, &args, name != "add")?;
@@ -38,15 +36,12 @@ fn in_project_with(name: &str, args: Vec<String>, parse: project::ParseArgs) -> 
     Ok(project::run_at(ctx, level, cmd))
 }
 
-/// Why a main CLI project command doesn't take the test options it used to: project
-/// installs don't run dependencies' tests
 pub(crate) fn no_install_tests(cmd: &str) -> String {
     format!("caravan {cmd} doesn't run dependencies' tests: caravan test-deps runs their suites (caravan lib install -t tests outside a project)")
 }
 
-/// The index or cooldown option of `cmd` that clap parsed, as a usage error: they're taken
-/// out of the arguments before clap sees them (`take_indexes`, `take_cooldown`), so one
-/// left is in a form those don't read, such as `-vi URL`
+/// `take_indexes` and `take_cooldown` take these options out before clap sees them, so one left
+/// is in a form they don't read, such as `-vi URL`.
 fn stripped_left(cmd: &Command) -> Option<UsageError> {
     let (path, opt): (&[&str], Option<&'static str>) = match cmd {
         Command::Install(a) => (&["install"], a.lookup.given()),
@@ -66,8 +61,6 @@ fn stripped_left(cmd: &Command) -> Option<UsageError> {
     Some(UsageError(format!("error: give {opt} as an argument of its own ({opt} VALUE or {opt}=VALUE), not in a cluster of short options\n\n{}\n\nFor more information, try '--help'.\n", help::usage(path))))
 }
 
-/// The command line with an alias (`caravan cpanm`, or a program named `cpanm`) as the
-/// main CLI's; and whether it was one
 fn translate_alias(argv: Vec<String>) -> Result<(Vec<String>, bool), ExitCode> {
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
     let Some((tool, args)) = alias::named(&prog, &argv) else { return Ok((argv, false)) };
@@ -75,7 +68,6 @@ fn translate_alias(argv: Vec<String>) -> Result<(Vec<String>, bool), ExitCode> {
     Ok((std::iter::once(NAME.to_string()).chain(args).collect(), true))
 }
 
-/// The error for a command that has another name now
 fn renamed(argv: &[String]) -> Result<(), ExitCode> {
     let word = |i: usize| argv.get(i).map(String::as_str);
     let msg = match if word(1) == Some("help") { word(2) } else { word(1) } {
@@ -86,8 +78,7 @@ fn renamed(argv: &[String]) -> Result<(), ExitCode> {
     Err(exit_with(2, msg))
 }
 
-/// Settle the cpanfile the command acts on, before anything looks the project up: `named`
-/// (--cpanfile, taken out before clap), the one clap read, else CARAVAN_CPANFILE
+/// Before anything looks the project up: --cpanfile, else CARAVAN_CPANFILE
 fn choose_cpanfile(cmd: &Command, named: Option<String>, argv: &[String], aliased: bool) -> Result<(), ExitCode> {
     let named = named.or_else(|| match cmd {
         Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
@@ -95,16 +86,15 @@ fn choose_cpanfile(cmd: &Command, named: Option<String>, argv: &[String], aliase
         Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Info { cf, .. } | Command::Look { cf, .. } | Command::Package { cf, .. } => cf.cpanfile.clone(),
         _ => None,
     });
-    // CARAVAN_CPANFILE is for the main CLI's commands that take --cpanfile: the tools the
-    // aliases stand for don't read it, and a script has an environment of its own
+    // the tools the aliases stand for don't read CARAVAN_CPANFILE, and a script has an environment
+    // of its own
     let takes = !aliased
         && match cmd {
             Command::Run { args } => script::parse(args.clone()).map_or(true, |r| !r.script && r.rest.first().and_then(|t| script::caravan_shebang(std::path::Path::new(t))) != Some(true)),
             Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Prune { .. } | Command::Diff { .. } | Command::TestDeps { .. } | Command::List { .. } | Command::Audit { .. } | Command::Tree { .. } | Command::Info { .. } | Command::Look { .. } | Command::Package { .. } | Command::Exec { .. } => true,
             _ => false,
         };
-    // `caravan add --help` prints its help, whatever the variable names (what follows exec's
-    // and run's command is that command's)
+    // `caravan add --help` prints its help, whatever the variable names
     let asks_help = !matches!(cmd, Command::Exec { .. } | Command::Run { .. }) && wants_help(argv.get(2..).unwrap_or_default());
     let from_env = named.is_none() && takes && !asks_help;
     let named = if from_env { project_state::env_cpanfile() } else { named };
@@ -129,13 +119,12 @@ fn main_checked() -> Result<ExitCode, ExitCode> {
     runner::install_signal_handlers();
     let (argv, aliased) = translate_alias(args_from_os(std::env::args_os()))?;
     let argv = hoist_verbosity(argv);
-    // the index options first: `-i --cooldown 7d` is a missing index, not `-i --cooldown`'s
-    // value taken away from under it
+    // the index options first: `-i --cooldown 7d` is a missing index, not `-i --cooldown`'s value
+    // taken away from under it
     let argv = take_indexes(argv).map_err(|e| exit_with(2, e))?;
     let checks = checks_cooldown(&argv);
     let argv = take_cooldown(argv).map_err(|e| exit_with(2, e))?;
-    // a bad CARAVAN_COOLDOWN fails here, not when the first release is looked up;
-    // caravan.toml's is checked once it's read (enter_project)
+    // a bad CARAVAN_COOLDOWN fails here, not when the first release is looked up
     if checks {
         settings::Settings::env().check().map_err(|e| exit_with(2, e))?;
     }
@@ -149,8 +138,6 @@ fn main_checked() -> Result<ExitCode, ExitCode> {
     let (argv, named) = take_cpanfile(argv).map_err(|e| exit_with(2, e))?;
     renamed(&argv)?;
     let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&cli_command().get_matches_from(&argv)).unwrap_or_else(|e| e.exit());
-    // an index or cooldown option clap found is one the pre-parsers missed (`-vi URL`, with
-    // -i in a cluster): an error, never a value that's then ignored
     if let Some(e) = stripped_left(&cli.command) {
         return Err(e.print());
     }

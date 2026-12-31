@@ -1,15 +1,10 @@
-//! Entry points for the fuzz targets in `fuzz/` (see fuzz/README.md), one per parser that
-//! reads bytes caravan didn't write. Compiled only under `--cfg fuzzing`, which cargo-fuzz sets
-//! when it builds this crate as a library.
-//!
-//! Each function takes a fuzzer's input and returns; a panic, a hang or a broken invariant
-//! is a finding.
+//! Entry points for the fuzz targets in `fuzz/`, one per parser that reads bytes caravan didn't write.
+//! Compiled only under `--cfg fuzzing`, which cargo-fuzz sets.
 
 use crate::requirements::Requirement;
 use crate::version::Version;
 use std::path::{Path, PathBuf};
 
-/// A directory of this process's own for the targets that need files
 fn scratch(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("caravan-fuzz-{}", std::process::id())).join(name)
 }
@@ -21,8 +16,7 @@ fn fresh(name: &str) -> PathBuf {
     dir
 }
 
-/// cpanfile: what the perl shim reports of one (`cpanfile::from_json`, when the input is
-/// JSON), and the text scanner `caravan add`/`remove` and script blocks use (cpanfile_edit)
+/// JSON input is what the perl shim reports of a cpanfile; any other is cpanfile text
 pub fn cpanfile(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else { return };
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
@@ -47,14 +41,12 @@ pub fn cpanfile(data: &[u8]) {
     let adds: Vec<_> = crate::cpanfile_edit::parse_spec(spec).ok().map(|s| ("runtime".to_string(), s)).into_iter().collect();
     for text in [body, text] {
         if let Ok(out) = crate::cpanfile_edit::edit_with("cpanfile", text, &lines, &adds, &[]) {
-            // an edit keeps every line that was there
             assert!(out.len() >= text.len() || adds.is_empty(), "an add shortened the cpanfile");
         }
         let _ = crate::cpanfile_edit::edit_with("cpanfile", text, &lines, &[], &[spec.to_string()]);
     }
 }
 
-/// cpanfile.snapshot: parse, and what's parsed is written and read back the same
 pub fn snapshot(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else { return };
     let Ok(snap) = crate::snapshot::parse(text) else { return };
@@ -78,7 +70,6 @@ fn meta_value(v: &serde_json::Value) {
     }
 }
 
-/// META.json / MYMETA.json
 pub fn meta_json(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     if let Ok(v) = serde_json::from_str(&text) {
@@ -86,7 +77,6 @@ pub fn meta_json(data: &[u8]) {
     }
 }
 
-/// META.yml / MYMETA.yml: the YAML reader, then the same as META.json
 pub fn meta_yaml(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     if let Ok(docs) = crate::meta::yaml_documents(&text) {
@@ -96,8 +86,7 @@ pub fn meta_yaml(data: &[u8]) {
     }
 }
 
-/// Versions and requirement ranges, one per line (the first four lines): parsing, the
-/// ordering's consistency, and a requirement printing as one that reads back the same
+/// The first four lines, each read as a version and as a requirement
 pub fn version(data: &[u8]) {
     use std::cmp::Ordering;
     let Ok(text) = std::str::from_utf8(data) else { return };
@@ -148,7 +137,6 @@ pub fn version(data: &[u8]) {
         if let Ok(other) = Requirement::parse(strs[0])
             && merged.try_merge(&other).is_ok()
         {
-            // a merge only narrows
             for v in &vs {
                 assert!(!merged.accepts(v) || (r.accepts(v) && other.accepts(v)), "merging {s:?} and {:?} accepts {v}, which one of them refuses", strs[0]);
             }
@@ -156,9 +144,7 @@ pub fn version(data: &[u8]) {
     }
 }
 
-/// 02packages: the parser, and the sorted lookup table built from the same text, which has
-/// to answer every lookup as the parsed index does; then that table with the input's bytes
-/// as its records, which a lookup has to survive
+/// The lookup table has to answer as the parsed index does, and survive the input's bytes as its records
 pub fn index(data: &[u8]) {
     use crate::index::PackagesIndex;
     use std::io::Write;
@@ -191,7 +177,6 @@ pub fn index(data: &[u8]) {
     let _ = answers(&PackagesIndex::load_file(&gz).unwrap());
 }
 
-/// A distribution's file name or PAUSE path (CPAN::DistnameInfo)
 pub fn distname(data: &[u8]) {
     let Ok(s) = std::str::from_utf8(data) else { return };
     let (dist, version) = crate::dist::distname_info(s);
@@ -201,7 +186,6 @@ pub fn distname(data: &[u8]) {
     let _ = crate::dist::strip_archive_ext(s);
     let expanded = crate::dist::expand_pause_path(s);
     if let Ok(p) = crate::dist::check_pause_path(s) {
-        // a path that's accepted stays under authors/id
         assert!(!p.split('/').any(|c| c == ".." || c.is_empty()) && !p.starts_with('/'), "accepted PAUSE path {p:?}");
     }
     let _ = crate::dist::check_pause_path(&expanded);
@@ -212,9 +196,7 @@ pub fn distname(data: &[u8]) {
     let _ = crate::dist::Dist::cpan(s, None, &["https://cpan.example/".to_string()]);
 }
 
-/// Unpack an archive named `name` (which decides tar or zip when its first bytes don't)
-/// into a directory, then check that nothing else changed and that no symlink in it points
-/// out of it
+/// `name` decides tar or zip when the first bytes don't
 fn unpack(data: &[u8], name: &str) {
     use std::os::unix::fs::MetadataExt;
     let root = fresh(&format!("unpack-{name}"));
@@ -265,20 +247,16 @@ fn unpack(data: &[u8], name: &str) {
     walk(&dest, &dest);
 }
 
-/// A tar archive: plain, gzip or bzip2 by its first bytes
 pub fn unpack_tar(data: &[u8]) {
     unpack(data, "Dist-1.0.tar.gz");
 }
 
-/// A zip archive
 pub fn unpack_zip(data: &[u8]) {
     unpack(data, "Dist-1.0.zip");
 }
 
-/// A distroprefs YAML file: its documents' matchers, and what each recipe does
 pub fn distroprefs(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else { return };
-    // nothing to load: skip the file work (most of a fuzzer's inputs)
     if crate::meta::yaml_documents(text).is_err() {
         return;
     }
@@ -300,7 +278,6 @@ pub fn distroprefs(data: &[u8]) {
     }
 }
 
-/// A CPAN author directory's CHECKSUMS, and the dates and durations the cooldown reads
 pub fn checksums(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     if let Some(dates) = crate::cooldown::parse_checksums(&text) {
@@ -313,7 +290,6 @@ pub fn checksums(data: &[u8]) {
     let _ = crate::caravan_toml::parse_age(first);
 }
 
-/// A .netrc
 pub fn netrc(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else { return };
     let n = crate::netrc::Netrc::from_text(text);
@@ -324,7 +300,6 @@ pub fn netrc(data: &[u8]) {
     let _ = n.lookup("cpan.example.", None).is_some();
 }
 
-/// A .pm file's `$VERSION`, for `main`, `Foo::Bar` and the packages it declares
 pub fn pmfile(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let mut packages = vec!["main".to_string(), "Foo::Bar".to_string()];
@@ -338,13 +313,11 @@ pub fn pmfile(data: &[u8]) {
     }
     for p in &packages {
         if let crate::pmfile::StaticVersion::Found(Some(v)) = crate::pmfile::static_version_in(data, p) {
-            // a version it reads without perl is one version.pm reads
             assert!(Version::parse(&v).is_some(), "static version {v:?} of {p} isn't a version");
         }
     }
 }
 
-/// caravan.toml
 pub fn caravan_toml(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else { return };
     if let Ok(c) = crate::caravan_toml::parse(Path::new("/project/caravan.toml"), text) {

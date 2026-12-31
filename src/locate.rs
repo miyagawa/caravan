@@ -6,14 +6,13 @@ use crate::{caravan_toml, project_state, trace};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// The project a directory above this one is (as `find_project` finds it from here, a
-/// cpanfile up to the Git root, not $HOME's), whatever --cpanfile names
+/// The project above this directory, whatever --cpanfile names
 pub(crate) fn parent_project() -> Option<PathBuf> {
     nearest_cpanfile(false)
 }
 
-/// The nearest directory with a cpanfile, from the current one (`here`) or its parent up,
-/// stopping at a git checkout's root. $HOME's counts only as the current directory's.
+/// `here`: start from the current directory, not its parent. Stops at a git checkout's root.
+/// $HOME's counts only in $HOME itself: a stray one shouldn't capture every directory below it.
 fn nearest_cpanfile(here: bool) -> Option<PathBuf> {
     let start = std::env::current_dir().ok()?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -29,10 +28,6 @@ fn nearest_cpanfile(here: bool) -> Option<PathBuf> {
     None
 }
 
-/// The project the main CLI acts on: the nearest directory with a cpanfile, from
-/// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
-/// $HOME itself (a stray one there shouldn't capture every directory below it).
-/// `--cpanfile FILE` names the cpanfile instead: its directory is the root.
 pub(crate) fn find_project() -> Option<PathBuf> {
     if let Some(p) = project_state::named() {
         return p.is_file().then(|| p.parent().map(PathBuf::from)).flatten();
@@ -40,9 +35,8 @@ pub(crate) fn find_project() -> Option<PathBuf> {
     nearest_cpanfile(true)
 }
 
-/// Find the project for a main CLI command, or say there's none. `chdir`: run from its root,
-/// so the snapshot, .caravan/, local/ and vendor/cache are the project's wherever caravan was
-/// started; exec and run stay in the invocation directory (relative paths in their argv).
+/// `chdir`: run from its root. exec and run stay in the invocation directory (relative paths in
+/// their argv).
 pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     let Some(root) = find_project() else {
         eprintln!("error: caravan {cmd} needs a project, and there's no cpanfile here or above\n");
@@ -58,7 +52,6 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
         eprintln!("  caravan tool install Foo    put Foo's commands on your PATH");
         return Err(ExitCode::from(2));
     };
-    // the project's caravan.toml, next to its cpanfile: before anything resolves
     let ctx = match caravan_toml::load(&root) {
         Ok(c) => {
             if let Some(c) = &c {
@@ -70,8 +63,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
             return Err(exit_with(2, &e));
         }
     };
-    // the cooldown in effect, caravan.toml's included, before anything runs; not for the
-    // commands that never pick a version
+    // a bad cooldown fails before anything runs; not for the commands that never pick a version
     if !matches!(cmd, "exec" | "tree" | "diff" | "audit ack")
         && let Err(e) = ctx.settings.check()
     {

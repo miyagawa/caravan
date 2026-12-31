@@ -1,8 +1,4 @@
 //! caravan: a fast CPAN installer and project manager ("uv for Perl").
-//!
-//!   caravan <subcommand> ...      the main CLI
-//!   caravan cpanm / cpm / carton / carmel ...   aliases (also by argv[0]): `alias.rs` turns
-//!                                            them into main-CLI command lines
 
 // built as a library by fuzz/: `main` and what only it reaches aren't used there
 #![cfg_attr(fuzzing, allow(dead_code))]
@@ -72,7 +68,6 @@ mod version;
 
 use std::process::ExitCode;
 
-/// The program name, in one place so a rename is cheap (the Cargo package/binary name).
 #[cfg(not(fuzzing))]
 pub const NAME: &str = env!("CARGO_BIN_NAME");
 /// The fuzz crate builds this file as a library, which has no binary name
@@ -81,8 +76,7 @@ pub const NAME: &str = "caravan";
 
 fn main() -> ExitCode {
     platform::init();
-    // not a command of caravan's: the way the tests run a Makefile with the make that
-    // Caravan's build steps use, by make's own command line
+    // for the tests: runs a Makefile with the make that Caravan's build steps use
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|a| a == "make") {
         if std::env::var_os("CARAVAN_MAKE_TESTING").is_none() {

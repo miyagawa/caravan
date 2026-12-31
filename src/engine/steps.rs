@@ -1,36 +1,30 @@
-//! The commands a build runs: their environment (`spec`), the compiler probe, configure
-//! (Makefile.PL / Build.PL), make or ./Build, the static build, the tests, and the dist's
-//! own install command for `caravan lib install --use-install-command`.
+//! The commands a build runs (configure, make or ./Build, the tests, install) and their environment.
 
 use super::*;
 
 pub(super) const QUIET_CC_FLAG: &str = "-Wno-compound-token-split-by-macro";
 
-/// A path for PERL_MM_OPT, escaped as local::lib does (`_mm_escape_path`): MakeMaker splits
-/// the variable into words, so a path with a space is quoted
+/// local::lib's `_mm_escape_path`: MakeMaker splits PERL_MM_OPT into words, so a path with a space is
+/// quoted
 pub(super) fn mm_escape_path(path: &str) -> String {
     let p = path.replace('\\', "\\\\");
     if p.contains(' ') { format!("\"{}\"", p.replace(' ', "\\ ")) } else { p }
 }
 
-/// A path for PERL_MB_OPT (local::lib's `_mb_escape_path`)
 pub(super) fn mb_escape_path(path: &str) -> String {
     format!("\"{}\"", path.replace('\\', "\\\\"))
 }
 
-/// The names MakeMaker knows a GNU make by, `gmake` first: Debian and Ubuntu have that one, macOS
-/// has gnumake
+/// The names MakeMaker knows a GNU make by: Debian and Ubuntu have gmake, macOS has gnumake
 const GNU_MAKES: [&str; 2] = ["gmake", "gnumake"];
 
-/// `make` and `GNU_MAKES`, each where a step's PATH has it
 type Makes = [Option<PathBuf>; 3];
 
 fn makes_in(path: &std::ffi::OsStr) -> Makes {
     ["make", GNU_MAKES[0], GNU_MAKES[1]].map(|name| std::env::split_paths(path).find_map(|dir| crate::platform::runnable_in(&dir, name.as_ref())))
 }
 
-/// The first of `GNU_MAKES` that is the same GNU make as `make`. Homebrew's gmake is newer than
-/// macOS's `make`, so the two have to say the same for -v.
+/// Homebrew's gmake is newer than macOS's `make`, so the two have to say the same for -v
 fn gnu_make_name(makes: &Makes) -> Option<&'static str> {
     let version = |make: &Path| {
         let out = std::process::Command::new(make).arg("-v").stdin(std::process::Stdio::null()).output().ok()?;
@@ -45,10 +39,8 @@ fn gnu_make_name(makes: &Makes) -> Option<&'static str> {
 }
 
 impl Engine {
-    /// Find out in the background whether this perl can build XS, the way ExtUtils::CBuilder
-    /// does (compile and link a loadable object), once per perl and compiler; when it can,
-    /// configure steps get Caravan::HasCompiler, which answers ExtUtils::HasCompiler's plain
-    /// question without compiling again (~200ms each for Moose, Package-Stash, ...).
+    /// Probes once per perl and compiler. When this perl can build XS, configure steps get
+    /// Caravan::HasCompiler, which answers ExtUtils::HasCompiler without compiling again (~200ms each).
     pub(super) fn start_cc_probe(&self, cache_dir: &Path) {
         const CC_PROBE: &str = "my $ok = ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 1 : 0; \
             open my $f, '>', $ARGV[0] or exit 2; print $f $ok; close $f; rename $ARGV[0], $ARGV[1]; exit !$ok";
@@ -69,8 +61,8 @@ impl Engine {
         if let Some(d) = cache.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        // the probe writes the cache itself, so a caravan that's done first (one small dist)
-        // still leaves the answer for the next run
+        // the probe writes the cache itself, so a caravan that's done first still leaves the answer for
+        // the next run
         let tmp = crate::atomic::temp_path(&cache);
         let child = std::process::Command::new(&perl)
             .args(["-MExtUtils::CBuilder", "-e", CC_PROBE])
@@ -90,12 +82,11 @@ impl Engine {
     pub(super) fn spec(&self, job: &Job, dir: &Path, argv: Vec<String>, extra_env: Vec<(String, String)>, args: Option<&String>) -> Spec {
         let mut env = self.env.clone();
         if !job.closure.is_empty() {
-            // the dependencies' blibs first, then whatever PERL5LIB/PATH the lib setup gave
             let mut libs = vec![];
             let mut bins = vec![];
             for a in &job.closure {
-                // a pure-Perl build's blib/arch has only MakeMaker's .exists files: left off,
-                // each perl the step runs has one directory fewer to look through
+                // a pure-Perl build's blib/arch has only MakeMaker's .exists files: left off, each perl
+                // has one directory fewer to look through
                 if self.arch_has_files(a) {
                     libs.push(a.join("blib/arch").display().to_string());
                 }
@@ -129,19 +120,14 @@ impl Engine {
         Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false, stdin: false, utility: self.makes_way() }
     }
 
-    /// Whether a step starting now makes way for a long build (`efficiency-cores`): one is
-    /// running, and it isn't this step's own
     fn makes_way(&self) -> bool {
         self.long_builds.load(std::sync::atomic::Ordering::SeqCst) > 0 && !super::IN_LONG_BUILD.get() && !self.opts.settings.disabled("efficiency-cores")
     }
 
-    /// A step timed out: say why, where the step's failure alone wouldn't tell a timeout
-    /// from a failure
     pub(super) fn timed_out(&self, job: &mut Job, secs: u64) {
         job.fail(&runner::timeout_message(secs), true);
     }
 
-    /// Run a configure or test command (the step that runs it holds a build slot)
     pub(super) fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
         let t = if timeout > 0 && !self.opts.verbose && !spec.interactive { Some(Duration::from_secs(timeout)) } else { None };
         runner::run(&self.log, spec, t)
@@ -149,9 +135,8 @@ impl Engine {
 
     pub(super) fn configure_this(&self, job: &mut Job, dist: &Dist, dir: &Path, meta: &Meta) -> ConfigureState {
         let cf_path = dir.join("cpanfile");
-        // a cpanfile is the project's in a directory (or a git checkout) named as the
-        // target; one shipped in a release (a tarball, a CPAN name) is the author's, and its
-        // Makefile.PL is what says what the release needs (cpanminus #300)
+        // a cpanfile is the project's only in a directory or a git checkout; a release's is its author's,
+        // and its Makefile.PL says what it needs (cpanminus #300)
         if cf_path.exists() && self.opts.scandeps && dist.dir.is_some() {
             return match CpanFile::load(&cf_path, Some(&self.perl.path)) {
                 Ok(cf) => {
@@ -171,10 +156,9 @@ impl Engine {
         let mut st = ConfigureState::default();
         let pid = std::process::id().to_string();
         let mut mm_opt = self.env_get("PERL_MM_OPT").unwrap_or_default();
-        // MakeMaker otherwise starts a shell and a second perl to check that $^X is a perl
-        // (find_perl); the path is $^X already. It goes first, so the user's PERL= wins.
-        // MakeMaker splits PERL_MM_OPT as a shell would, so a path with whitespace, a quote or
-        // a backslash (Windows) is left out: a stray quote would drop the whole variable
+        // MakeMaker otherwise starts a shell and a second perl to check that $^X is a perl (find_perl).
+        // It goes first, so the user's PERL= wins. A path with a quote or whitespace is left out: a
+        // stray quote would drop the whole variable.
         let perl_path = self.perl.path.to_string_lossy();
         if !self.opts.settings.disabled("mm-perl") && !perl_path.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\')) {
             mm_opt = format!("PERL={perl_path} {mm_opt}");
@@ -201,8 +185,6 @@ impl Engine {
         if let Some(a) = &job.pref {
             env.extend(a.env_for("pl"));
         }
-        // the cpanfile's configure_args for this dist (else its distroprefs' pl.args), then
-        // the run's --configure-args
         let own = job.configure_args.clone().or_else(|| job.pref.as_ref().and_then(|a| a.args_for("pl").cloned()));
         let args = own.as_ref();
         let perl = self.perl.path.to_string_lossy().into_owned();
@@ -235,11 +217,9 @@ impl Engine {
         st
     }
 
-    /// MAKE=gmake (or gnumake) for a Makefile.PL (`mm-make`): MakeMaker knows a GNU make by
-    /// that name, and for one called `make` runs `make -v` through a shell for each kind of
-    /// make it asks about. The name goes into the Makefile, whose `$(MAKE)` lines then run it,
-    /// so it has to be the same make on the step's PATH, which has the perl's directory first.
-    /// A MAKE somebody set stays.
+    /// For a make called `make`, MakeMaker runs `make -v` through a shell for each kind it asks about.
+    /// The name goes into the Makefile, whose `$(MAKE)` lines run it, so it has to be the same make on
+    /// the step's PATH.
     fn name_gnu_make(&self, spec: &mut Spec) {
         if !cfg!(unix) || self.make != "make" || self.opts.settings.disabled("mm-make") {
             return;
@@ -256,10 +236,8 @@ impl Engine {
         }
     }
 
-    /// A configure step's spec with Caravan::HasCompiler loaded, once the probe found a compiler.
-    /// Its runtime goes first on PERL5LIB, and as -I in PERL5OPT only when its path has no
-    /// whitespace: perl splits PERL5OPT on it, which would break every Makefile.PL there. A ':' in
-    /// it (PERL5LIB's separator) leaves the step without it: it only saves time.
+    /// perl splits PERL5OPT on whitespace, which would break every Makefile.PL, so -I goes there only
+    /// when the path has none. A ':' in it leaves the step without it: it only saves time.
     pub(super) fn with_has_compiler(&self, mut spec: Spec) -> Spec {
         let Some(Some(rt)) = self.cc_ok.get() else { return spec };
         let rt = rt.to_string_lossy();
@@ -267,7 +245,7 @@ impl Engine {
             return spec;
         }
         let last = |env: &[(String, String)], key: &str| env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok()).unwrap_or_default();
-        // -I too when the path allows it (no whitespace), so a step that resets PERL5LIB still finds it
+        // -I too, so a step that resets PERL5LIB still finds it
         let inc = if rt.contains(char::is_whitespace) { String::new() } else { format!(" -I{rt}") };
         let lib = last(&spec.env, "PERL5LIB");
         let opt = last(&spec.env, "PERL5OPT");
@@ -300,7 +278,6 @@ impl Engine {
         "1".into()
     }
 
-    /// Whether an artifact's blib/arch has a file other than MakeMaker's `.exists` markers
     pub(super) fn arch_has_files(&self, artifact: &Path) -> bool {
         fn any_file(dir: &Path) -> bool {
             std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { any_file(&e.path()) } else { e.file_name() != ".exists" }))
@@ -313,20 +290,15 @@ impl Engine {
         b
     }
 
-    /// `make`, with -jN when CPUs are idle: N takes the build slots free right now (they're
-    /// held while it runs), so a big XS dist at the end of the tree (Moose: 1.9s -> 0.9s)
-    /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
-    /// retried serially.
+    /// -jN takes the build slots free right now (Moose: 1.9s -> 0.9s). Not every Makefile is
+    /// parallel-safe: a failed parallel make is retried serially.
     pub(super) fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta) -> bool {
-        // a make run in this process does what the shortcuts do, and more
         let macros = if self.caravan_make_on() { vec![] } else { self.makemaker_macros(job, dir) };
         if self.opts.jobs > 1 && !self.opts.settings.disabled("make-j") {
             let quiet = self.quiet_cc_for(dir);
-            // the step holds its own slot; the free ones go on top
             let extra = self.sched.try_extra(7);
-            // at least -j4 even when every slot is taken: the -j is fixed when make starts,
-            // and a long XS build (Moose's make: 0.66s at -j8, 1.7s plain) that happens to
-            // start in a busy moment shouldn't run serially after the others finish
+            // at least -j4 even when every slot is taken: the -j is fixed when make starts, and a long XS
+            // build shouldn't run serially after the others finish
             let j = (extra.1 + 1).max(4.min(self.opts.jobs));
             if j > 1 {
                 let ok = self.build_held(job, dir, meta, self.make_cmd(&macros, Some(j)), quiet);
@@ -342,25 +314,12 @@ impl Engine {
         self.build(job, dir, meta, self.make_cmd(&macros, None))
     }
 
-    /// The macros `make` gets for a Makefile MakeMaker wrote, each a shortcut that leaves the
-    /// same blib tree with fewer processes (a macro on make's command line reaches
-    /// sub-makes too):
-    ///   - `MKPATH=mkdir -p` (`mm-shell`): EUMM's MKPATH is `perl -MExtUtils::Command -e
-    ///     mkpath` (File::Path::mkpath, mode 0777 under the umask, as mkdir -p), run once per
-    ///     blib directory, ~10 perl start-ups per dist;
-    ///   - `NOOP=` (`mm-noop`), when `$(NOOP)` is only ever a recipe line of its own: make
-    ///     runs nothing for an empty recipe, where it ran `true` about ten times per dist.
-    ///
-    /// And with `mm-dirs` the blib directories are made here, before make, when the
-    /// Makefile's rules for them are exactly MakeMaker's: mkdir, chmod and touch for each
-    /// of eight directories otherwise. `engine/makemaker.rs` has the conditions. The last
-    /// two only for a make that's run as caravan runs it: extra arguments or make's own
-    /// environment variables (a distroprefs' `make: args`, MAKEFLAGS) may set anything.
+    /// Each leaves the same blib tree with fewer processes: EUMM's MKPATH starts a perl for each blib
+    /// directory. `mm-dirs` and `mm-noop` need a make that's run as caravan runs it: extra arguments or
+    /// make's own environment variables may set anything.
     pub(super) fn makemaker_macros(&self, job: &Job, dir: &Path) -> Vec<String> {
         let off = |name: &str| self.opts.settings.disabled(name);
         let mut macros = vec![];
-        // the shortcuts are Unix shell commands and modes; MakeMaker's Windows Makefile is
-        // left as it is
         if !cfg!(unix) || off("mm-shell") {
             return macros;
         }
@@ -389,18 +348,13 @@ impl Engine {
         macros
     }
 
-    /// Whether `make` runs in this process (`caravan-make`, which is asked for with `enable`). MakeMaker's Windows Makefile is
-    /// for another make and another shell.
+    /// MakeMaker's Windows Makefile is for another make and another shell
     pub(super) fn caravan_make_on(&self) -> bool {
         cfg!(unix) && self.opts.settings.enabled("caravan-make")
     }
 
-    /// Run a `make ...` step with the make that's part of Caravan (`crate::make`), in this
-    /// process: the same targets and recipes, without starting make, and without starting a
-    /// process for the recipe lines it does itself. None when the step isn't a plain make
-    /// (extra arguments from distroprefs go through a shell) or when that make refuses the
-    /// Makefile: the system make then runs it, and finds done whatever was done here. If
-    /// there's no system make, the step fails and says what the Makefile needs.
+    /// None when the step isn't a plain make, or when that make refuses the Makefile: the system make
+    /// then runs it, and finds done whatever was done here
     pub(super) fn make_in_process(&self, job: &mut Job, spec: &Spec, timeout: Option<Duration>) -> Option<Outcome> {
         let Argv::List(argv) = &spec.argv else { return None };
         if !self.caravan_make_on() || argv.first() != Some(&self.make) {
@@ -412,7 +366,6 @@ impl Engine {
             env.retain(|(name, _)| name != k.as_str());
             env.push((k.into(), v.into()));
         }
-        // the make a Makefile's own `$(MAKE)` falls back to, when it isn't one for this make
         env.push(("CARAVAN_SYSTEM_MAKE".into(), (&self.make).into()));
         let mut named = spec.clone();
         named.argv = Argv::List(["caravan".to_string(), "make".to_string()].into_iter().chain(args.iter().cloned()).collect());
@@ -447,7 +400,6 @@ impl Engine {
         Some(Outcome::Failed)
     }
 
-    /// `make [-jN]` and its macros
     pub(super) fn make_cmd(&self, macros: &[String], j: Option<usize>) -> Vec<String> {
         let mut cmd = vec![self.make.clone()];
         if let Some(j) = j {
@@ -457,14 +409,9 @@ impl Engine {
         cmd
     }
 
-    /// Whether build steps tell clang, through its driver's CCC_OVERRIDE_OPTIONS (a leading
-    /// `#` keeps it silent), not to warn about compound tokens split by a macro. Perl's
-    /// headers set it off (STMT_START/STMT_END as `({ ... })`, the hash macros), and clang
-    /// takes a while to print them all: Moose's make, 851 warnings and a 1.6MB log, takes
-    /// ~0.58s -> ~0.46s at -j8, and each smaller XS dist's 10-40ms less. Only for a compiler
-    /// that takes the flag without a word (an older clang would warn about an unknown
-    /// option, and fail with -Werror; gcc ignores the variable), and not over the user's own
-    /// CCC_OVERRIDE_OPTIONS.
+    /// clang takes a while to print its warnings about Perl's headers (Moose's make: 851 of them, ~0.58s
+    /// -> ~0.46s without). Only for a compiler that takes the flag without a word: an older clang would
+    /// fail with -Werror. A leading `#` keeps CCC_OVERRIDE_OPTIONS silent; gcc ignores the variable.
     pub(super) fn mute_token_split(&self) -> bool {
         *self.cc_quiet.get_or_init(|| {
             if self.opts.settings.disabled("quiet-cc") || std::env::var_os("CCC_OVERRIDE_OPTIONS").is_some() || self.opts.pure_perl {
@@ -484,20 +431,17 @@ impl Engine {
         })
     }
 
-    /// Whether this build step mutes clang's token-split warnings: only a build that may
-    /// compile C asks (the answer is a compiler probe, run once, which `build_queue` gets
-    /// out of the way before the step takes its slot, so it isn't timed as a build)
+    /// The answer is a compiler probe, run once, which `build_queue` gets out of the way before the step
+    /// takes its slot, so it isn't timed as a build
     pub(super) fn quiet_cc_for(&self, dir: &Path) -> bool {
         build_may_compile(dir) && self.mute_token_split()
     }
 
-    /// The build command (`make`, `./Build`); the step that runs it holds a build slot
     pub(super) fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>) -> bool {
         let quiet = self.quiet_cc_for(dir);
         self.build_held(job, dir, meta, cmd, quiet)
     }
 
-    /// `quiet` is `quiet_cc_for`'s answer
     pub(super) fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, quiet: bool) -> bool {
         let mut env = self.base_env(job, meta, false);
         if quiet {
@@ -519,7 +463,6 @@ impl Engine {
         }
     }
 
-    /// Build blib for a dist that opts in to static install (x_static_install: 1)
     pub(super) fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str) -> bool {
         if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path, &Some(self.perl.cfg("startperl").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#!{}", self.perl.path.display()))) {
             job.fail(&format!("Static build failed: {e}"), true);
@@ -536,7 +479,6 @@ impl Engine {
         true
     }
 
-    /// A step's extra arguments: its distroprefs' `args` for the phase, then the run's own
     pub(super) fn step_args(&self, job: &Job, phase: &str) -> Option<String> {
         job.pref.as_ref().and_then(|a| a.args_for(phase)).cloned()
     }
@@ -575,8 +517,6 @@ impl Engine {
         }
     }
 
-    /// cpanm's install step: `make install` / `./Build install` with the install env and args
-    /// of the dist's distroprefs, under sudo with --sudo, one at a time
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_install(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, extra_env: Vec<(String, String)>, env_remove: &[&str]) -> bool {
         let mut env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
@@ -592,12 +532,8 @@ impl Engine {
         matches!(self.make_in_process(job, &spec, None).unwrap_or_else(|| runner::run(&self.log, &spec, None)), Outcome::Ok)
     }
 
-    /// `caravan lib install --use-install-command`: the dist's own `make install` / `./Build
-    /// install`, run in its build in the artifact repository through cpanm's install step
-    /// (run_install), into the install base `base` (INSTALL_BASE / --install_base, as cpanm's
-    /// -l/-L pass it) or, with None, the perl's site library. The build was configured for
-    /// caravan's staging lib, so the destination's directories go on the command line.
-    /// Ok(false): the build has neither a Makefile nor a Build script (a static install).
+    /// The build was configured for caravan's staging lib, so the destination's directories go on the
+    /// command line. Ok(false): the build has neither a Makefile nor a Build script (a static install).
     pub fn install_command(&self, artifact: &Path, base: Option<&Path>) -> std::result::Result<bool, String> {
         let mut job = Job::new(&self.log);
         let meta = crate::store::load_meta(artifact).unwrap_or_default();
@@ -614,9 +550,8 @@ impl Engine {
                     cmd.push(format!("--install_base={b}"));
                 } else {
                     cmd.push(format!("INSTALL_BASE={b}"));
-                    // the .packlist ExtUtils::Install merges into the new one is the base's,
-                    // not the same dist's in the perl's site library (whose files the base's
-                    // .packlist would list, for `caravan lib uninstall` to refuse)
+                    // the .packlist ExtUtils::Install merges into the new one is the base's, not the site
+                    // library's, whose files `caravan lib uninstall` would refuse
                     let arch = format!("{b}/lib/perl5/{}", self.perl.archname);
                     cmd.extend([format!("SITEARCHEXP={arch}"), format!("VENDORARCHEXP={arch}")]);
                 }
@@ -648,14 +583,11 @@ impl Engine {
     }
 }
 
-/// What a make run in this process gets from its step: the step's output and timeout
-/// (`runner::Session`), and the target perl's `%Config`
 #[cfg_attr(not(unix), allow(dead_code))]
 struct MakeHost {
     session: std::sync::Arc<runner::Session>,
     perl: PathBuf,
     config: std::sync::Arc<HashMap<String, String>>,
-    /// another perl a Makefile names, asked once
     others: std::sync::Mutex<HashMap<PathBuf, Option<crate::make::PerlConfig>>>,
 }
 
@@ -686,11 +618,9 @@ impl crate::make::Host for MakeHost {
     }
 }
 
-/// The variables that tell Module::AutoInstall an installer is running, for make and `make
-/// install` (their `all` target reaches `config`). Its Makefile runs `Makefile.PL
-/// --installdeps` from `config`, and that installs missing prereqs with CPAN.pm unless
-/// PERL5_CPANPLUS_IS_RUNNING is set. With split-deps, make runs while the runtime prereqs
-/// are still installing, so they can be missing then.
+/// Module::AutoInstall's Makefile installs missing prereqs with CPAN.pm unless
+/// PERL5_CPANPLUS_IS_RUNNING is set. With split-deps, make runs while the runtime prereqs are still
+/// installing, so they can be missing then.
 fn installer_running_env() -> [(String, String); 2] {
     let pid = std::process::id().to_string();
     [("PERL5_CPAN_IS_RUNNING".to_string(), pid.clone()), ("PERL5_CPANPLUS_IS_RUNNING".to_string(), pid)]
@@ -719,14 +649,12 @@ mod tests {
         make("plain", "make", "GNU Make 3.81");
         let name = |dirs: &[&str]| gnu_make_name(&makes_in(&std::env::join_paths(dirs.iter().map(|d| root.join(d))).unwrap()));
         assert_eq!(name(&["new", "old"]), Some("gmake"));
-        // `make` is the old one: gmake, further along, isn't the same make
         assert_eq!(name(&["old", "new"]), Some("gnumake"));
         assert_eq!(name(&["plain", "new"]), None);
         assert_eq!(name(&["bsd"]), None);
         assert_eq!(name(&["plain"]), None);
         assert_eq!(name(&[]), None);
     }
-
 
     #[test]
     fn install_base_escaped_as_local_lib_does() {

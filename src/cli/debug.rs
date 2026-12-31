@@ -5,7 +5,6 @@ use std::process::ExitCode;
 
 pub(super) fn debug_main(args: &[String]) -> ExitCode {
     match args.first().map(|s| s.as_str()) {
-        // caravan debug cpanfile FILE: evaluate and dump as JSON
         Some("cpanfile") => {
             let Some(file) = args.get(1) else { return ExitCode::from(2) };
             let perl = perl::Perl::find(None).ok();
@@ -35,8 +34,7 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // caravan debug provides DIR...: the provides caravan records for a built dist dir, from
-        // META or (with none) Parse::PMFile, as JSON per line; perl from $PATH
+        // DIR...: the provides caravan records, from META or Parse::PMFile, as JSON per line
         Some("provides") => {
             for d in &args[1..] {
                 let dir = std::path::Path::new(d);
@@ -51,9 +49,8 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // caravan debug static-version: "FILE<TAB>PACKAGE" lines on stdin, each printed back with
-        // how caravan reads that package's $VERSION without perl: the version, "undef" (none set),
-        // or "DYNAMIC" (asks Module::Metadata). For tests/static-version-diff.
+        // "FILE<TAB>PACKAGE" lines on stdin, for tests/static-version-diff. "DYNAMIC": asks
+        // Module::Metadata
         Some("static-version") => {
             use std::io::BufRead;
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -67,9 +64,8 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // caravan debug distname: PAUSE paths on stdin, each printed back with cpanid, filename,
-        // distvname, dist and version, tab-separated, as CPAN::DistnameInfo would give them
-        // ("" for undef). For tests/distname-diff.
+        // PAUSE paths on stdin, as CPAN::DistnameInfo gives them ("" for undef), for
+        // tests/distname-diff
         Some("distname") => {
             use std::io::BufRead;
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -78,8 +74,8 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // caravan debug meta FILE...: each META/MYMETA file as caravan reads it, one JSON line (the
-        // shape tests/meta-diff/run compares with CPAN::Meta->load_file)
+        // FILE...: one JSON line each, in the shape tests/meta-diff/run compares with
+        // CPAN::Meta->load_file
         Some("meta") => {
             fn pj(p: &meta::Prereqs) -> serde_json::Value {
                 let mut o = serde_json::Map::new();
@@ -101,8 +97,7 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // caravan debug clean-req: each stdin line (a META prereq version) as CPAN::Meta's
-        // Converter cleans it, for comparing with CPAN::Meta::Requirements
+        // stdin lines cleaned as CPAN::Meta's Converter cleans a prereq version
         Some("clean-req") => {
             for l in std::io::stdin().lines().map_while(Result::ok) {
                 let mut p = meta::Prereqs::default();
@@ -111,8 +106,7 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // caravan debug yaml FILE...: each YAML file as caravan reads it (META.yml), as one JSON
-        // line, or "ERR: ..."; for comparing with CPAN::Meta::YAML
+        // FILE...: for comparing with CPAN::Meta::YAML
         Some("yaml") => {
             for f in &args[1..] {
                 let text = std::fs::read(f).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -123,8 +117,7 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // caravan debug audit-match FILE: each release version of each dist in a CPANSA release
-        // file, with the advisories caravan finds for it (tests/audit-diff)
+        // FILE: a CPANSA release file (tests/audit-diff)
         Some("audit-match") => match args.get(1).map(|f| audit::debug_match(&std::path::PathBuf::from(f))) {
             Some(Ok(())) => ExitCode::SUCCESS,
             Some(Err(e)) => {
@@ -136,8 +129,7 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        // caravan debug static-build DIR...: build blib in each dist dir as a static install
-        // does, man pages included, with the perl on $PATH (tests/static-build-diff)
+        // DIR...: builds blib as a static install does, man pages included (tests/static-build-diff)
         Some("static-build") => {
             let Ok(perl) = perl::Perl::detect_cached(std::path::Path::new("perl")) else { return ExitCode::from(1) };
             let startperl = perl.cfg("startperl").to_string();
@@ -160,16 +152,13 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // caravan debug version [--accepts]: for tests/version-diff. Reads lines on stdin and
-        // prints each with how caravan reads it: a version's components ("1.2.3", trailing
-        // zeros dropped) or "INVALID"; with --accepts, "REQ<TAB>VERSION" lines get 1, 0 or
-        // "ERR" (a requirement caravan can't parse)
+        // Versions on stdin, for tests/version-diff: each one's components, trailing zeros dropped;
+        // with --accepts, "REQ<TAB>VERSION" lines get 1, 0 or "ERR"
         Some("version") => {
             use std::io::BufRead;
             let accepts = args.iter().any(|a| a == "--accepts");
             if args.iter().any(|a| a == "--strings") {
-                // lines: str REQ | add REQ... | tryadd REQ... | merge REQ...: the requirement
-                // string for module M afterwards (tests/version-diff/strings)
+                // lines of str, add, tryadd or merge and their REQs (tests/version-diff/strings)
                 let mut out = String::new();
                 for line in std::io::stdin().lock().lines().map_while(Result::ok) {
                     let f: Vec<&str> = line.split('\t').collect();
@@ -228,7 +217,6 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             print!("{out}");
             ExitCode::SUCCESS
         }
-        // caravan debug snapshot FILE: parse and re-emit (round-trip check)
         Some("snapshot") => {
             let Some(file) = args.get(1) else { return ExitCode::from(2) };
             match snapshot::Snapshot::load(std::path::Path::new(file)) {

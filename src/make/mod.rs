@@ -1,17 +1,9 @@
 //! `caravan make`: a make for the Makefiles ExtUtils::MakeMaker writes, run inside Caravan.
 //!
-//! It reads the Makefile as GNU make does (`read`, `expand`), decides what to remake by the
-//! same rules (`remake`), and runs each recipe line as make would (`job`), except that the
-//! lines whose effect is known exactly are done in this process (`builtin`). A Makefile
-//! with a construct it doesn't know is refused before anything runs, and goes to the system
-//! make.
-//!
-//! Nothing here uses the process's working directory or environment: a make runs in the
-//! directory and with the environment its `Request` gives, so many can run at once in
-//! Caravan's threads.
+//! Nothing here uses the process's working directory or environment, so many makes can run at
+//! once in Caravan's threads.
 
-// the recipes' commands are done in process only on Unix (`builtin`): elsewhere their
-// code is here and unused
+// the recipes' commands are done in process only on Unix (`builtin`)
 #![cfg_attr(not(unix), allow(dead_code, unused_mut))]
 
 mod builtin;
@@ -26,39 +18,29 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Why a make stopped before its goals were made
 #[derive(Debug)]
 pub enum Stop {
     /// something this make doesn't do: the system make should
     Refuse(String),
-    /// an error make itself stops with
     Fatal(String),
 }
 
-/// Where a make's output goes and how its commands are started
 /// The values of a perl's `%Config` that MakeMaker's commands go by
 pub type PerlConfig = Arc<HashMap<String, String>>;
 
 pub trait Host: Send + Sync {
-    /// make's own lines: the commands it echoes (stdout) and its messages (stderr)
     fn write(&self, err: bool, bytes: &[u8]);
-    /// Start `cmd`, whose program, arguments, directory and environment are set, and wait
-    /// for it: its exit status, 128 + the signal if one ended it
     fn wait(&self, cmd: &mut std::process::Command) -> std::io::Result<i32>;
-    /// The build was stopped (a timeout, a signal): no more commands
     fn cancelled(&self) -> bool {
         false
     }
-    /// A program to start each command through (`taskpolicy -c utility`), and its arguments
+    /// A program to start each command through (`taskpolicy -c utility`)
     fn prefix(&self) -> Option<&'static [&'static str]> {
         None
     }
-    /// `%Config` values of a perl (startperl, perlpath, sharpbang, eunicefix, dlsrc, and the
-    /// library directories of its `@INC`)
     fn perl_config(&self, perl: &Path) -> Option<PerlConfig>;
 }
 
-/// The `%Config` values the builtins ask for, read by running the perl
 pub fn read_perl_config(perl: &Path) -> Option<HashMap<String, String>> {
     const KEYS: &[&str] = &["startperl", "perlpath", "sharpbang", "eunicefix", "dlsrc", "sitearchexp", "sitelibexp", "vendorarchexp", "vendorlibexp", "archlibexp", "privlibexp", "version", "archname"];
     let out = std::process::Command::new(perl)
@@ -71,16 +53,14 @@ pub fn read_perl_config(perl: &Path) -> Option<HashMap<String, String>> {
         .filter(|o| o.status.success())?;
     let text = String::from_utf8(out.stdout).ok()?;
     let values: Vec<&str> = text.split('\0').collect();
-    // after the keys, @INC as the perl has it ("inc", one directory a line)
     (values.len() > KEYS.len() + 1).then(|| KEYS.iter().copied().chain(["inc"]).zip(values).map(|(k, v)| (k.to_string(), v.to_string())).collect())
 }
 
-/// Job slots shared by a make and the makes it starts in its own process, as GNU make's
-/// jobserver shares them: each make runs one job on the slot it was started with, and
-/// more on the slots it takes from here
 /// Called with a slot taken for whoever waited
 type Granted = Box<dyn FnOnce() + Send>;
 
+/// Job slots shared by a make and the makes it starts in its own process, as GNU make's
+/// jobserver shares them: each make also runs one job on the slot it was started with
 pub struct Slots {
     state: Mutex<(usize, VecDeque<Granted>)>,
 }
@@ -90,7 +70,6 @@ impl Slots {
         Slots { state: Mutex::new((free, VecDeque::new())) }
     }
 
-    /// A free slot, unless a make is already waiting for one
     fn try_take(&self) -> bool {
         let mut s = self.state.lock().unwrap();
         if s.0 > 0 && s.1.is_empty() {
@@ -101,8 +80,7 @@ impl Slots {
         }
     }
 
-    /// Ask for the next slot that's given back: `granted` is called with the slot taken,
-    /// in the order the makes asked, so a make deep in a subdirectory doesn't keep the
+    /// Granted in the order the makes asked, so a make deep in a subdirectory doesn't keep the
     /// slots it frees from the one above it
     fn wait(&self, granted: Granted) {
         let mut s = self.state.lock().unwrap();
@@ -135,21 +113,16 @@ impl Slots {
 #[derive(Clone)]
 pub struct Request {
     pub cwd: PathBuf,
-    /// make's arguments: options, `NAME=value`, goals
     pub args: Vec<String>,
-    /// the whole environment make runs in
     pub env: Vec<(OsString, OsString)>,
     pub host: Arc<dyn Host>,
-    /// the slots of the make that runs this one in its own process
     pub slots: Option<Arc<Slots>>,
 }
 
 #[derive(Debug)]
 pub enum Outcome {
-    /// make's exit status: 0, or 2 when a goal couldn't be made
     Done(i32),
-    /// the system make should run this Makefile. `started`: some of its commands ran here
-    /// already, which make then finds done
+    /// the system make should run this Makefile. `started`: some of its commands ran here already
     Refused { why: String, started: bool },
 }
 
@@ -157,7 +130,6 @@ pub enum Outcome {
 pub struct Options {
     pub makefile: Option<String>,
     pub dirs: Vec<String>,
-    /// None: one job at a time
     pub jobs: Option<usize>,
     pub dry_run: bool,
     pub silent: bool,
@@ -172,7 +144,6 @@ fn is_name(s: &str) -> bool {
 }
 
 impl Options {
-    /// make's command line. An option this make doesn't have is refused
     pub fn parse(args: &[String]) -> Result<Options, Stop> {
         let mut o = Options::default();
         let mut it = args.iter();
@@ -220,8 +191,7 @@ impl Options {
                             break;
                         }
                         'j' => {
-                            // -jN, or `-j N`; a bare -j is as many jobs as there are, which
-                            // this make doesn't do
+                            // a bare -j is as many jobs as there are, which this make doesn't do
                             let n = if !rest.is_empty() {
                                 rest.to_string()
                             } else {
@@ -258,8 +228,8 @@ impl Options {
         Ok(o)
     }
 
-    /// The options a parent make passed down in MAKEFLAGS: its single letters, then after
-    /// `--` its command-line variables, each with `\` before a space or a backslash
+    /// MAKEFLAGS has single letters, then after `--` the command-line variables, each with `\`
+    /// before a space or a backslash
     fn from_makeflags(flags: &str) -> Result<Options, Stop> {
         let flags = flags.trim();
         if flags.is_empty() {
@@ -331,7 +301,6 @@ impl Options {
     }
 }
 
-/// The message of an I/O error as the C library words it
 pub fn os_error(e: &std::io::Error) -> String {
     let s = e.to_string();
     match s.find(" (os error") {
@@ -340,8 +309,7 @@ pub fn os_error(e: &std::io::Error) -> String {
     }
 }
 
-/// GNU make's own variables that this make doesn't define: a Makefile that uses one isn't
-/// MakeMaker's, and gets the system make
+/// GNU make's own variables that this make doesn't define: a Makefile that uses one is refused
 pub(crate) fn gnu_only_variable(name: &str) -> bool {
     ["COMPILE.", "LINK.", "PREPROCESS.", "LINT.", "YACC.", "LEX."].iter().any(|p| name.starts_with(p))
         || matches!(name, "MAKE_COMMAND" | "OUTPUT_OPTION" | "CHECKOUT,v" | ".LIBPATTERNS" | ".FEATURES" | ".INCLUDE_DIRS" | "MAKEFILEPATH" | "MAKE_VERSION" | ".VARIABLES" | "GNUMAKE" | ".DEFAULT_GOAL" | "MAKE_RESTARTS" | "MAKE_TERMOUT" | "MAKE_TERMERR" | "MAKE_HOST" | ".RECIPEPREFIX" | ".SHELLFLAGS" | "VPATH" | "GPATH" | "MAKEFILES")
@@ -376,8 +344,6 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("SHELL", "/bin/sh"),
 ];
 
-/// How `$(MAKE)` reaches this make again from a shell
-/// `$(MAKE)` where the Makefile doesn't set it: the system make, as that make would have it
 fn default_make(env: &[(OsString, OsString)]) -> String {
     env_get(env, "CARAVAN_SYSTEM_MAKE").filter(|m| !m.is_empty()).unwrap_or_else(|| "make".into())
 }
@@ -386,16 +352,11 @@ fn env_get(env: &[(OsString, OsString)], key: &str) -> Option<String> {
     env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.to_string_lossy().into_owned())
 }
 
-/// The versions of ExtUtils::MakeMaker and ExtUtils::Install that caravan make was compared
-/// with the system make on (tests/make-diff), oldest and newest. A Makefile from another
-/// MakeMaker goes to the system make, and perl runs pm_to_blib for another
-/// ExtUtils::Install: a new release may do something differently that nothing here would
-/// notice. Raise the newest ones after comparing a new release.
+/// The oldest and newest versions compared with the system make (tests/make-diff). A new release
+/// may do something differently that nothing here would notice: compare it before raising these.
 const MAKEMAKER_CHECKED: (&str, &str) = ("7.10", "7.78");
 pub(crate) const INSTALL_CHECKED: (&str, &str) = ("2.04", "2.22");
 
-/// Whether a module's version is a release within the range (a development release, with
-/// its `_`, never is)
 pub(crate) fn checked_version(version: &str, (oldest, newest): (&str, &str)) -> bool {
     let number = |s: &str| s.parse::<f64>().ok().filter(|_| s.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
     match (number(version), number(oldest), number(newest)) {
@@ -404,7 +365,6 @@ pub(crate) fn checked_version(version: &str, (oldest, newest): (&str, &str)) -> 
     }
 }
 
-/// The version in a MakeMaker Makefile's header, as it's written there (`7.76`, `6.63_02`)
 fn eumm_version_text(cwd: &Path, makefile: &str) -> Option<String> {
     use std::io::Read;
     let mut head = [0u8; 512];
@@ -414,7 +374,6 @@ fn eumm_version_text(cwd: &Path, makefile: &str) -> Option<String> {
     Some(rest.trim_start_matches(['\r', '\n', '#', ' ']).split_whitespace().next()?.to_string())
 }
 
-/// That version as (major, minor)
 fn eumm_version(cwd: &Path, makefile: &str) -> Option<(u32, u32)> {
     let v = eumm_version_text(cwd, makefile)?;
     let (major, minor) = v.split_once('.')?;
@@ -466,7 +425,6 @@ fn run_inner(req: Request, level: u32, started: &mut bool) -> Result<i32, Stop> 
     // as make's getcwd has it: the directory's real path
     let mut cwd = if cfg!(unix) { std::fs::canonicalize(&req.cwd).unwrap_or_else(|_| req.cwd.clone()) } else { req.cwd.clone() };
     for d in &opts.dirs {
-        // as make's chdir and getcwd have it: the directory's real path, or no make at all
         cwd = std::fs::canonicalize(cwd.join(d)).ok().filter(|p| p.is_dir()).ok_or_else(|| {
             let e = std::fs::read_dir(cwd.join(d)).err().map_or_else(|| "Not a directory".to_string(), |e| os_error(&e));
             Stop::Fatal(format!("{d}: {e}"))
@@ -514,7 +472,6 @@ fn run_inner(req: Request, level: u32, started: &mut bool) -> Result<i32, Stop> 
         return Err(Stop::Refuse("the environment variable MAKE".into()));
     }
     let flags = opts.makeflags();
-    // the Makefile's own `MAKE = make` (or gmake, gnumake: mm-make) replaces it, as it does the system make's
     vars.set("MAKE", default_make(&req.env), false, Origin::Default);
     vars.set("CURDIR", cwd.to_string_lossy().into_owned(), false, Origin::File);
     vars.set("MAKEFLAGS", flags.clone(), false, Origin::File);
@@ -527,7 +484,6 @@ fn run_inner(req: Request, level: u32, started: &mut bool) -> Result<i32, Stop> 
     read::read(&mut db, &mut vars, &cwd, &makefile)?;
     db.finish();
     read::precheck(&db, &vars)?;
-    // a line with `$(MAKE)` that doesn't run in this process starts that make
     let make_value = vars.value("MAKE", None)?;
     if make_value.is_empty() || !make_value.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+".contains(&b)) {
         return Err(Stop::Refuse("a MAKE that isn't one plain word".into()));
@@ -537,7 +493,6 @@ fn run_inner(req: Request, level: u32, started: &mut bool) -> Result<i32, Stop> 
         req.host.write(true, format!("{w}\n").as_bytes());
     }
 
-    // the environment of the commands: make's own, with the variables it exports
     let mut env = req.env.clone();
     fn put(env: &mut Vec<(OsString, OsString)>, k: &str, v: String) {
         env.retain(|(name, _)| name != k);
@@ -562,7 +517,6 @@ fn run_inner(req: Request, level: u32, started: &mut bool) -> Result<i32, Stop> 
             None => v.origin == Origin::CmdLine,
         };
         if export {
-            // unchanged from the environment: nothing to do
             if v.origin == Origin::Env {
                 continue;
             }
@@ -581,7 +535,6 @@ fn run_inner(req: Request, level: u32, started: &mut bool) -> Result<i32, Stop> 
     if shell.contains([' ', '\t']) {
         return Err(Stop::Refuse("a SHELL with arguments".into()));
     }
-    // run by a parallel make in this process: as many jobs as its slots allow
     let jobs = if db.not_parallel {
         1
     } else if let Some(n) = opts.jobs.filter(|_| req.slots.is_some()) {
@@ -632,8 +585,6 @@ fn run_inner(req: Request, level: u32, started: &mut bool) -> Result<i32, Stop> 
     result
 }
 
-/// The host of `caravan make` run as a command: output to its own stdout and stderr,
-/// commands in its own process group, reading its stdin
 pub struct Terminal {
     perls: Mutex<HashMap<PathBuf, Option<PerlConfig>>>,
 }
@@ -679,17 +630,14 @@ pub fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
-/// Set in the environment of a make that only checks whether it could run the Makefile: it
-/// reads it, checks every recipe it would reach, and runs nothing (`Outcome::Done(0)` when
-/// it could)
+/// Set in the environment of a make that only checks whether it could run the Makefile
 pub const PROBE: &str = "CARAVAN_MAKE_PROBE";
 
 /// What `Host::wait` adds to the number of the signal that ended a command. No exit status
 /// is that high
 pub const SIGNALLED: i32 = 1000;
 
-/// The system make to run when this make refuses a Makefile: the one Caravan names, or
-/// `make` on PATH; None when there's none, or it's this program again
+/// None when there's none, or it's this program again
 pub fn system_make() -> Option<PathBuf> {
     let name = std::env::var("CARAVAN_SYSTEM_MAKE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "make".into());
     let found = crate::perl::which(&name)?;
@@ -697,7 +645,6 @@ pub fn system_make() -> Option<PathBuf> {
     (found.canonicalize().ok() != me).then_some(found)
 }
 
-/// `caravan make ARGS`: its exit status
 pub fn main(args: Vec<String>) -> i32 {
     let Ok(cwd) = std::env::current_dir() else {
         eprintln!("caravan make: the current directory isn't there");
@@ -755,7 +702,6 @@ mod tests {
         assert_eq!(opts(&["-C", "fdir", "-Cfoo", "-f", "a"]).unwrap().makefile.as_deref(), Some("a"));
     }
 
-    /// A host that keeps what make and its commands print
     struct Capture(Mutex<Vec<u8>>);
 
     impl Host for Capture {
@@ -774,8 +720,6 @@ mod tests {
         }
     }
 
-    /// Run make on a Makefile in a directory of its own, with these empty files, each a
-    /// second newer than the one before: what was printed, and how it ended
     fn make(name: &str, makefile: &str, files: &[&str], args: &[&str]) -> (String, Outcome) {
         let dir = crate::testutil::TempDir::new(&format!("make-run-{name}"));
         std::fs::write(dir.join("Makefile"), makefile).unwrap();
@@ -804,35 +748,28 @@ mod tests {
         // each `::` rule goes by the time the target had before any of them ran
         let (out, _) = make("dc-time", "all: gen\ngen :: b\n\t@echo one > $@\ngen :: a\n\t@echo two\n", &["a", "b"], &[]);
         assert_eq!(out, "two\n");
-        // a word that $(patsubst) empties leaves no space
         let (out, _) = make("patsubst", "F = -Ia -Ib\nall:\n\t@echo '[$(patsubst -I%,,$(F))$(F:-I%=)]'\n", &[], &[]);
         assert_eq!(out, "[]\n");
-        // refused before any recipe runs
         assert!(refused("shell-late", "all: a b\na:\n\t@echo a\nb:\n\t@echo $(shell uname)\n").contains("shell"));
         assert!(refused("ref-newline", "all:\n\t@echo $(if \\\n\t$(X),a,b)\n").contains("backslash-newline"));
         assert!(refused("space", "all: a\\ b\na\\ b:\n\t@echo $@\n").contains("space"));
         assert!(refused("shell-args", "SHELL = /bin/sh -e\nall:\n\t@echo ok\n").contains("SHELL"));
-        // a recipe a signal ended: its target goes, as a .PRECIOUS one doesn't with .DELETE_ON_ERROR
         let (out, outcome) = make("killed", "all: out\nout:\n\t@touch out\n\t@perl -e kill+9,$$$$\n\t@ls out\n", &[], &[]);
         assert!(matches!(outcome, Outcome::Done(2)) && out.contains("*** [Makefile:3: out] Killed") && out.contains("Deleting file 'out'"), "{out}");
         let (out, _) = make("precious", ".DELETE_ON_ERROR:\n.PRECIOUS: keep\nall: keep\nkeep:\n\t@touch keep; false\n", &[], &[]);
         assert!(!out.contains("Deleting"), "{out}");
-        // a Makefile that ends in a backslash and a newline keeps its last line
         let (out, _) = make("last-line", "all:\n\t@echo $(FOO)\nFOO = a \\\n  b \\\n", &[], &[]);
         assert_eq!(out, "a b\n");
         // a line of only a tab is an empty recipe: no suffix rule is looked for
         let (out, _) = make("tab-only", ".SUFFIXES: .c .o\n.c.o:\n\t@echo suffix rule\nall: foo.o\nfoo.o: foo.c\n\t\n", &["foo.c"], &[]);
         assert_eq!(out, "caravan make: Nothing to be done for 'all'.\n");
-        // the other kind of bracket is a character in a function's arguments
         let (out, _) = make("brackets", "X = a{b\nall:\n\t@echo '$(subst {,[,$(X))' '$(if $(Y),{a,b)'\n", &[], &[]);
         assert_eq!(out, "a[b b\n");
-        // a program that can't be started fails its line, which `-` ignores
         let (out, outcome) = make("no-exec", "all:\n\t-./nothing-here-to-run\n\t@echo after\n", &[], &[]);
         assert!(matches!(outcome, Outcome::Done(0)) && out.contains("Error 127 (ignored)") && out.ends_with("after\n"), "{out}");
         assert!(refused("comment", "all: a b\na:\n\t@echo a\nb:\n\t@# note \\\n\techo hi\n").contains("backslash-newline"));
         assert!(refused("export-auto", "export OUT = build/$@\nall:\n\t@echo $$OUT\n").contains("has a reference"));
         assert!(refused("origin", "all:\n\t@echo $(origin CC)\n").contains("origin"));
-        // what the run would only meet after `a` has run is refused before it
         let ahead = |name: &str, mk: &str, files: &[&str], args: &[&str]| match make(name, mk, files, args) {
             (out, Outcome::Refused { why, started: false }) if out.is_empty() => why,
             (out, _) => panic!("{name} wasn't refused before anything ran: {out}"),
@@ -840,7 +777,6 @@ mod tests {
         assert!(ahead("builtin-rule", "all: a foo.o\na:\n\t@echo a\n", &["foo.c"], &[]).contains("built-in rule"));
         assert!(ahead("cycle", "all: a b\na:\n\t@echo a\nb: c\nc: b\n\t@echo c\n", &[], &[]).contains("circular"));
         assert!(ahead("sub-make", "all: a b\na:\n\t@echo a\nb:\n\t$(MAKE) -f other.mk > log\n", &[], &["-j2"]).contains("$(MAKE)"));
-        // a make that a recipe names itself, whatever the Makefile's MAKE is
         assert!(ahead("make-by-name", "MAKE = gnumake\nall: a b\na:\n\t@echo a\nb:\n\tcd lib && make all > log\n", &[], &["-j2"]).contains("$(MAKE)"));
         assert!(ahead("gmake-by-name", "all: a b\na:\n\t@echo a\nb:\n\tcd lib && gmake all > log\n", &[], &["-j2"]).contains("$(MAKE)"));
         let (out, outcome) = make("no-dir", "all:\n\t@echo no\n", &[], &["-C", "missing"]);
@@ -853,7 +789,6 @@ mod tests {
         let (out, outcome) = make("prefix", "ONE = false\nall: a b\na: ; -@$(ONE)\nb: ; @echo after\n.PHONY: all a b\n", &[], &[]);
         assert!(matches!(outcome, Outcome::Done(0)), "{out}");
         assert_eq!(out, "caravan make: [Makefile:3: a] Error 1 (ignored)\nafter\n");
-        // a suffix rule with prerequisites is a suffix rule, without them
         let mk = ".SUFFIXES:\n.SUFFIXES: .biz .baz\n.baz.biz: foo.bar ; @echo $@ from $^\n";
         assert_eq!(make("suffix", mk, &["foo.baz"], &["foo.biz"]).0, "foo.biz from foo.baz\n");
     }
@@ -861,8 +796,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dry_run_and_plus() {
-        // under -n a `+` line runs; a recipe of such lines only doesn't count as having
-        // made its target
         let mk = "all: x\n\techo a\n\t+echo b\nx: ; +echo c\n.PHONY: all x\n";
         assert_eq!(make("plus", mk, &[], &["-n"]).0, "echo c\nc\necho a\necho b\nb\n");
         let mk = "PLUS = +$(NOTHING)\na: b ; echo remade > $@\nb: c ; $(PLUS)\n";
@@ -895,7 +828,6 @@ mod tests {
         let gnu = Options::from_makeflags(" -j --jobserver-fds=3,4 -- X=1").unwrap();
         assert_eq!((gnu.jobs, gnu.overrides.len()), (None, 1));
         assert_eq!(Options::from_makeflags("w").unwrap().print_dir, Some(true));
-        // written by hand, with no `--` before the variable
         let hand = Options::from_makeflags("-s CC=clang").unwrap();
         assert_eq!((hand.silent, hand.overrides), (true, vec![("CC".to_string(), "clang".to_string())]));
         assert!(matches!(Options::from_makeflags("r"), Err(Stop::Refuse(_))));
