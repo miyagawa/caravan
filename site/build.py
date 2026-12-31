@@ -38,14 +38,13 @@ GROUPS = [
 # The README's sections that become pages: (page, title, lead, the H2 sections)
 README_PAGES = [
     ("start", "Getting started", "Install Caravan, run a script, start a project, share it with your team and deploy it.", ["Installation", "Getting started"]),
-    ("how-it-works", "How it works", "How Caravan builds your dependencies, schedules the builds, and runs your code with them.", ["How it works"]),
     ("faq", "FAQ", "Short answers to common questions about Caravan.", ["FAQ"]),
 ]
 
 # The guides, in the order /guides lists them: docs/guides/NAME.md. Every file there must
 # be listed, so a new guide fails the build until it has a place here; a listed guide the
 # directory lacks (an older release's) is left out.
-GUIDES = ["migrating", "github-actions", "docker"]
+GUIDES = ["migrating", "github-actions", "docker", "how-it-works"]
 
 # Pages that moved: the old address sends the reader to the new one
 MOVED = [("compatibility", "/guides/migrating")]
