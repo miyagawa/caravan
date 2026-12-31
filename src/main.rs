@@ -171,6 +171,15 @@ enum Command {
         /// With --fix, also change cpanfile requirements that block a fix
         #[arg(long, requires = "fix")]
         force: bool,
+        /// Acknowledge an advisory in caravan.toml, by its id or CVE
+        #[arg(long, value_name = "ID", requires = "reason", conflicts_with_all = ["fix", "json", "short"])]
+        ack: Option<String>,
+        /// With --ack, why the advisory doesn't apply (required)
+        #[arg(long, value_name = "TEXT", requires = "ack")]
+        reason: Option<String>,
+        /// With --ack, the date (YYYY-MM-DD) to report the advisory again from
+        #[arg(long, value_name = "DATE", requires = "ack")]
+        until: Option<String>,
         /// Not taken: caravan audit --fix doesn't run dependencies' tests (caravan test-deps does)
         #[arg(long = "test", short = 't', hide = true)]
         test: bool,
@@ -1547,8 +1556,13 @@ fn real_main() -> ExitCode {
             print_error(no_install_tests("audit --fix"));
             ExitCode::from(2)
         }
-        Command::Audit { json, short, offline, fix, force, .. } => in_project("audit", true, |c| {
+        Command::Audit { json, short, offline, fix, force, ack, reason, until, .. } => in_project("audit", true, |c| {
             let mut a = vec!["audit".to_string()];
+            for (flag, v) in [("--ack", ack), ("--reason", reason), ("--until", until)] {
+                if let Some(v) = v {
+                    a.extend([flag.to_string(), v]);
+                }
+            }
             if fix {
                 a.push("--fix".into());
             }

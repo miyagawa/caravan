@@ -1233,12 +1233,15 @@ www.cpan.org can't be reached. --fix leaves this check out.
 caravan update and caravan list --outdated check advisories too, and caravan
 diff reads the cached copy. Set CARAVAN_NO_AUDIT=1 to turn those checks off;
 caravan audit still runs. An [[audit.ignore]] entry in caravan.toml (id, reason,
-until) acknowledges one advisory (see caravan-toml(5)).";
+until) acknowledges one advisory (see caravan-toml(5)). --ack ID --reason TEXT
+adds one for an advisory affecting the snapshot. If you give it a CVE, Caravan
+writes the advisory's own id.";
 
 pub(crate) const AUDIT_EXAMPLES: &str = "Examples:
   caravan audit
   caravan audit --short         One line for each affected distribution
-  caravan audit --fix           Install fixes and report what still needs attention";
+  caravan audit --fix           Install fixes and report what still needs attention
+  caravan audit --ack CPANSA-Foo-2024-01 --reason \"we never call Foo::parse\"";
 
 pub(crate) const TREE_LONG: &str = "Show which modules the project needs and what they depend on.
 

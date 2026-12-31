@@ -234,6 +234,21 @@ impl App {
     /// `caravan audit [--json] [--offline]`: exits 1 when a dist is affected
     pub(super) fn cmd_audit(&self, args: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `caravan install` first\n"))?;
+        // the main CLI passes --ack, --reason and --until first, each with its value
+        if args.first().is_some_and(|a| a == "--ack") {
+            let (mut ack, mut offline) = (BTreeMap::new(), false);
+            let mut it = args.iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--ack" | "--reason" | "--until" => {
+                        ack.insert(a.as_str(), it.next().cloned().unwrap_or_default());
+                    }
+                    "--offline" => offline = true,
+                    _ => {}
+                }
+            }
+            return self.cmd_audit_ack(&snapshot, &ack["--ack"], ack.get("--reason").map_or("", |r| r.as_str()), ack.get("--until").map(|u| u.as_str()), offline);
+        }
         if args.iter().any(|a| a == "--fix") {
             return self.cmd_audit_fix(&snapshot, args.iter().any(|a| a == "--force"));
         }
@@ -246,6 +261,60 @@ impl App {
             std::io::Write::flush(&mut std::io::stdout())?;
             std::process::exit(1);
         }
+        Ok(())
+    }
+
+    /// `caravan audit --ack ID --reason TEXT [--until DATE] [--offline]`: an `[[audit.ignore]]`
+    /// entry added to caravan.toml for an advisory affecting the snapshot. A CVE id is written
+    /// as the advisory's own id, unless it names more than one advisory.
+    fn cmd_audit_ack(&self, snapshot: &Snapshot, id: &str, reason: &str, until: Option<&str>, offline: bool) -> Result<()> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            bail!("--reason is empty: say why the advisory doesn't apply\n");
+        }
+        let today = crate::audit::today_utc();
+        if let Some(u) = until {
+            if !crate::caravan_toml::is_date(u) {
+                bail!("--until must be a date such as 2027-06-30, not {u:?}\n");
+            }
+            if *u <= *today {
+                bail!("--until {u} isn't after today ({today} UTC): the advisory would be reported again at once\n");
+            }
+        }
+        let data = self.advisory_data(if offline { crate::audit::Fetch::CachedOnly } else { crate::audit::Fetch::Refresh })?;
+        let named = data.named_in(snapshot, id);
+        if named.is_empty() {
+            let maybe = if data.partial || !data.missing.is_empty() { " (an advisory feed couldn't be read, so it may be in that one)" } else { "" };
+            bail!("{id} isn't an advisory affecting cpanfile.snapshot, so there's nothing to acknowledge{maybe}\n");
+        }
+        let ids: std::collections::BTreeSet<&str> = named.iter().map(|(a, _, _)| a.id.as_str()).collect();
+        let written = if ids.len() == 1 { ids.first().copied().unwrap_or(id) } else { id };
+        if let Some(k) = data.acks.iter().find(|k| k.id == written || named.iter().any(|(a, _, _)| k.names(a))) {
+            let expired = k.until.as_deref().filter(|u| *u <= today.as_str()).map(|u| format!(", and it expired on {u}: change its until there")).unwrap_or_default();
+            bail!("{} is acknowledged already, at {}{expired}\n", k.id, k.at);
+        }
+        let Some(config) = self.ctx.toml() else { bail!("caravan audit --ack needs a project\n") };
+        let path = config.path.clone();
+        let old = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8(b).map_err(|_| anyhow!("{} isn't UTF-8, so it's left as it is\n", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => bail!("{}: {e}\n", path.display()),
+        };
+        let new = crate::audit::with_ack(&old, written, reason, until);
+        crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan audit --ack would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
+        crate::atomic::write_atomic(&path, &new, false).map_err(|e| anyhow!("{}: {e}\n", path.display()))?;
+        let mut what: Vec<String> = vec![];
+        if written != id {
+            what.push(id.to_string());
+        }
+        for (_, dist, version) in &named {
+            let d = format!("{dist} {version}");
+            if !what.contains(&d) {
+                what.push(d);
+            }
+        }
+        let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        println!("Acknowledged {written} ({}) in {name}", what.join(", "));
         Ok(())
     }
 

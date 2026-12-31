@@ -411,7 +411,7 @@ pub fn toml_with_indexes(old: &str, urls: &[String], config: &crate::caravan_tom
 }
 
 /// A TOML basic string
-fn toml_string(s: &str) -> String {
+pub(crate) fn toml_string(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
