@@ -1012,7 +1012,7 @@ fn take_indexes(argv: Vec<String>) -> Result<Vec<String>, String> {
     }
     let (mut list, mut default) = (vec![], None);
     // `caravan lib install`, for the messages
-    let words = if argv.get(1).is_some_and(|c| c == "lib" || c == "tool") { 2 } else { 1 };
+    let words = if argv.get(1).is_some_and(|c| c == "lib" || c == "tool") || argv.get(1).is_some_and(|c| c == "audit") && argv.get(2).is_some_and(|c| c == "fix") { 2 } else { 1 };
     let argv_cmd = std::iter::once("caravan").chain(argv.iter().skip(1).take(words).map(String::as_str)).collect::<Vec<_>>().join(" ");
     let mut out = Vec::with_capacity(argv.len());
     let mut it = argv.into_iter();
@@ -1611,7 +1611,7 @@ fn real_main() -> ExitCode {
             }
             project::run_from_main_cli(c, a)
         }),
-        Command::Audit { cmd: Some(AuditCommand::Fix { force, .. }), .. } => in_project("audit", true, |c| {
+        Command::Audit { cmd: Some(AuditCommand::Fix { force, .. }), .. } => in_project("audit fix", true, |c| {
             let mut a = vec!["audit".to_string(), "--fix".to_string()];
             if force {
                 a.push("--force".into());
