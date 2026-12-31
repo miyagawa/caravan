@@ -309,17 +309,22 @@ def command_list(subs, parent, base):
     return '<div class="scroll"><table class="commands"><tbody>\n' + "\n".join(rows) + "\n</tbody></table></div>"
 
 
-def commands_index(ref, linker, base):
+def commands_index(ref, linker, base, release=False):
     root = ref["commands"][0]
     by_name = {s["name"]: s for s in root["subcommands"]}
-    placed = [n for _, names in GROUPS for n in names]
+    groups = GROUPS
+    if release:
+        # a release can lack a command that master has added
+        groups = [(title, [n for n in names if n in by_name]) for title, names in GROUPS]
+        groups = [(title, names) for title, names in groups if names]
+    placed = [n for _, names in groups for n in names]
     missing = sorted(set(n for n, s in by_name.items() if s["page"]) - set(placed))
     unknown = sorted(set(placed) - set(by_name))
     if missing or unknown or len(placed) != len(set(placed)):
         sys.exit(f"site/build.py: GROUPS doesn't match the commands: missing {missing}, unknown {unknown}")
     sections, toc = [], []
     toc.append(("label", "Commands"))
-    for title, names in GROUPS:
+    for title, names in groups:
         id_ = slug(title)
         toc.append((id_, esc(title)))
         sections.append(f'      <section id="{id_}">\n        <h2>{esc(title)}</h2>\n{command_list([by_name[n] for n in names], "caravan", base)}\n      </section>')
@@ -563,6 +568,7 @@ def main():
     ap.add_argument("--readme")
     ap.add_argument("--guides")
     ap.add_argument("--release-guides", action="store_true", help="the guides are a release's: don't require GUIDES to list them all")
+    ap.add_argument("--release-reference", action="store_true", help="the reference is a release's: leave out the GROUPS commands it doesn't have")
     ap.add_argument("--out")
     ap.add_argument("--base", default="")
     ap.add_argument("--check")
@@ -573,7 +579,7 @@ def main():
     out = Path(args.out) / args.base.lstrip("/")
     pages = [c["page"] for c in ref["commands"]] + [f"caravan-{a['name']}" for a in ref["aliases"]] + [s["page"] for s in ref["settings"]]
     linker = Linker(pages, args.base)
-    write(out, "commands/index.html", commands_index(ref, linker, args.base))
+    write(out, "commands/index.html", commands_index(ref, linker, args.base, args.release_reference))
     for c in ref["commands"][1:]:
         linker.current = c["page"]
         write(out, f"commands/{c['page'].removeprefix('caravan-')}.html", command_page(c, linker, args.base))
