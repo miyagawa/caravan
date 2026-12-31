@@ -46,7 +46,7 @@ subtest 'a git URL or a path as the module name' => sub {
     $app->write_cpanfile("requires '/none/Foo-1.0.tar.gz';\n");
     $app->run("install");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr{^error: /none/Foo-1\.0\.tar\.gz is a path or URL, not a module name\. Name the module and give the archive with url:\n  requires 'Your::Module', url => 'file:/none/Foo-1\.0\.tar\.gz';$}m or diag $app->stderr;
+    like $app->stderr, qr{^error: /none/Foo-1\.0\.tar\.gz is a path, not a module name\. Name the module and give the archive or directory with path:\n  requires 'Your::Module', path => '/none/Foo-1\.0\.tar\.gz';$}m or diag $app->stderr;
 };
 
 subtest 'a snapshot that does not parse' => sub {

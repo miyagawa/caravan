@@ -1370,13 +1370,14 @@ impl App {
                     (Some(d), Some(f)) => d.join(f),
                     _ => abs,
                 };
-                // `file:patches/x.tar.gz`, relative, as URI::file reads it (`file://patches/x`
-                // would name a host); outside the project, `file:///abs/path`; %-encoded
+                // `path => 'patches/x.tar.gz'`, relative to the cpanfile, with `/` on every OS;
+                // outside the project, the absolute path
                 let rel = match abs.strip_prefix(&base) {
-                    Ok(r) => format!("file:{}", crate::http::encode_path(r)),
-                    Err(_) => crate::http::file_url(&abs),
+                    Ok(r) if r.as_os_str().is_empty() => ".".to_string(),
+                    Ok(r) => crate::cpanfile::slash_path(r),
+                    Err(_) => crate::cpanfile::slash_path(&abs),
                 };
-                vec![("url".into(), rel)]
+                vec![("path".into(), rel)]
             }
         };
         Ok(crate::cpanfile_edit::Spec { module, version: None, opts, keep_source: false })

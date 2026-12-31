@@ -1,0 +1,4 @@
+- Added the constructs of the cpanfile format 1.2 draft (miyagawa/cpanfile#60).
+  - `path => 'vendor/Foo-1.0.tar.gz'` or `path => '../my-fork'` names a local archive or directory as a plain path, relative to the cpanfile. `caravan add Foo@./vendor/...` and `caravan run --with` now write `path =>`. `url => 'file:...'` still works.
+  - `osname 'MSWin32' => sub { ... }`, `osname ['darwin', 'freebsd'] => sub { ... }` and `osname '!linux' => sub { ... }` give requirements for some platforms.
+  - `mirror $url => sub { ... }` takes the modules required in the block from that mirror.

@@ -524,12 +524,21 @@ Main CLI project commands search upward from the working directory for `cpanfile
 
 ### `cpanfile` and editing
 
-`cpanfile.rs` evaluates `cpanfile` in `perl` using an embedded pure-Perl shim implementing `Module::CPANfile`'s DSL (including `dist`, `mirror`, `url`, `git`, `ref`, `configure_args`, `env`, `osname`, `feature`), writing JSON to a saved stdout while redirecting user output to stderr. `tests/cpanfile-diff` checks the shim against `Module::CPANfile`.
+`cpanfile.rs` evaluates `cpanfile` in `perl` using an embedded pure-Perl shim implementing `Module::CPANfile`'s DSL (including `dist`, `mirror`, `url`, `git`, `ref`, `configure_args`, `env`, `osname`, `feature`), writing JSON to a saved stdout while redirecting user output to stderr. `tests/cpanfile-diff` checks the shim against `Module::CPANfile`. The shim also reads what the draft of cpanfile format 1.2 (miyagawa/cpanfile#60) adds: `osname` blocks, `mirror $url => sub {...}`, and the `path` option.
 
-- **Exact semantics**: The code is evaluated as `Module::CPANfile` does it: errors name the cpanfile and its line, a module declared twice keeps the last declaration, and the evaluation failed when `$@` is set, whatever it returned.
+- **Exact semantics**: The code is evaluated as `Module::CPANfile` does it: under `use strict`, errors name the cpanfile and its line, a module declared twice keeps the last declaration's version, a `feature` declared twice is one feature, `feature` with the wrong arguments dies with Module::CPANfile's usage message, and the evaluation failed when `$@` is set, whatever it returned.
+- **Format 1.2 rules**: Where the draft calls a cpanfile invalid, the shim dies naming the line:
+  - a requirement with two of `dist`, `url`, `git` and `path`, `ref` without `git`, or `mirror` with `url`, `git` or `path`;
+  - a module whose requirements give different sources, or different values of any other option;
+  - `mirror` with more than one URL;
+  - an `osname` with names as separate arguments, an empty array, or names with and without `!` mixed.
+- **Options per module**: If one requirement on a module gives an option, the option applies to every requirement on it. (Module::CPANfile's `options_for_module` returns the first declaration's options, even when it has none.)
+- **`osname`**: A block runs when `$^O` is one of its names, or, when every name starts with `!`, none of them. Pin keeping for other OSes still evaluates the whole cpanfile with `$^O` set to each.
+- **`mirror` blocks**: Each requirement in the block gets the block's URL as its `mirror` option. The URL isn't added to the cpanfile's mirrors.
+- **`path`**: `ModuleOptions::path` keeps the cpanfile's spelling, and `load` puts the file URL it names in `url`, so it builds as a local `url` does. `caravan add` and `caravan run --with` write local sources as `path =>`, with `/` on every OS. Carton and cpm don't read `path` yet: they install such a module from CPAN.
 - **One evaluation**: Each `cpanfile` is cached per `(real path, mtime, size, perl dev/ino)`. Perl selection and the install read the same evaluation; `add` and `remove` drop it when they rewrite the file. `exec` and `run` don't evaluate it while `env.json` is current.
 - **Regular files only**: `--cpanfile` must name a regular file (`project_state::set_named`). One that isn't (a pipe from process substitution) is refused, because the snapshot sits beside the `cpanfile`; `caravan lib installdeps --cpanfile FILE` (so `caravan cpanm --installdeps . --cpanfile FILE` and module-less `caravan cpm install --cpanfile FILE`) writes nothing beside it, but takes a regular file too.
-- **Relative sources**: Relative `file:` URLs and `mirror`s resolve against the `cpanfile`'s real directory (`CpanFile::absolute_mirrors`), so a symlinked cpanfile finds files next to its target. `--mirror` on a command line stays relative to the working directory.
+- **Relative sources**: Relative `path`s, `file:` URLs and `mirror`s resolve against the `cpanfile`'s real directory (`CpanFile::absolute_mirrors`), so a symlinked cpanfile finds files next to its target. `--mirror` on a command line stays relative to the working directory.
 
 `caravan add`, `caravan remove`, and `caravan audit fix` locate declarations via the shim's `--lines` mode (`cpanfile::declaration_lines`): perl says which line declares what, not a Rust reading of Perl.
 

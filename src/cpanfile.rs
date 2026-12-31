@@ -15,6 +15,10 @@ pub struct ModuleOptions {
     pub dist: Option<String>,
     pub mirror: Option<String>,
     pub url: Option<String>,
+    /// `path => 'vendor/Foo-1.0.tar.gz'` or `path => '../foo'`, as the cpanfile spells it: a local
+    /// archive or directory, relative to the directory of the cpanfile's real path. `load` puts
+    /// the file URL it names in `url`, so it builds as a local `url` does
+    pub path: Option<String>,
     pub git: Option<String>,
     pub git_ref: Option<String>,
     /// `dev => 1`: dev (TRIAL) releases count when looking it up
@@ -125,7 +129,10 @@ impl CpanFile {
     pub(crate) fn absolute_urls(&mut self, path: &Path) -> Result<()> {
         if let Some(dir) = base_dir(path) {
             for (m, o) in self.options.iter_mut() {
-                if let Some(u) = &o.url {
+                if let Some(p) = &o.path {
+                    let p = PathBuf::from(p);
+                    o.url = Some(crate::http::file_url(&if p.is_absolute() { p } else { dir.join(p.strip_prefix("./").unwrap_or(&p)) }));
+                } else if let Some(u) = &o.url {
                     o.url = Some(local_url(u, &dir).map_err(|e| anyhow!("{}: {m}: {e}", path.display()))?);
                 }
             }
@@ -279,6 +286,12 @@ pub fn local_url(url: &str, dir: &Path) -> Result<String> {
     Ok(crate::http::file_url(&path))
 }
 
+/// A path as a cpanfile's `path =>` writes it: `/` between its parts on every OS
+pub fn slash_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) { s.replace('\\', "/") } else { s.into_owned() }
+}
+
 const SHIM: &str = r#"
 use strict;
 use JSON::PP ();
@@ -287,27 +300,77 @@ use JSON::PP ();
 my $lines = @ARGV && $ARGV[0] eq '--lines' ? shift @ARGV : 0;
 my($file, @os) = @ARGV;
 my %r;
-our($phase, $feature, $in_on) = ('runtime', undef, 0);
+our($phase, $feature, $in_on, $mirror_block) = ('runtime', undef, 0, undef);
 our(@decls, @ons);
+my $canon = JSON::PP->new->canonical->allow_nonref;
+# " at FILE line N.\n" of the DSL call `$depth` frames up, as perl ends its own messages
+sub _at { my(undef, $f, $l) = caller($_[0] + 1); " at $f line $l.\n" }
+my @SOURCES = qw(dist url git path);
 sub _add {
     my($ph, $rel, $mod, @rest) = @_;
     my $ver = @rest % 2 ? shift(@rest) : 0;
     $ver = sprintf "v%vd", $ver if ref \$ver eq 'VSTRING';   # requires 'A', v1.45.0
     my %opt = @rest;
+    my(undef, $f, $l) = caller(1);
+    my $at = _at(1);
+    if (defined $mirror_block) {
+        die "$mod: mirror => '$opt{mirror}' inside the block of mirror '$mirror_block'$at" if exists $opt{mirror} && $opt{mirror} ne $mirror_block;
+        $opt{mirror} = $mirror_block;
+    }
+    my @src = grep { exists $opt{$_} } @SOURCES;
+    die "$mod: " . join(' and ', @src) . " both name its source: give only one of dist, url, git and path$at" if @src > 1;
+    die "$mod: ref is given only with git$at" if exists $opt{ref} && !exists $opt{git};
+    die "$mod: mirror can't be given with $src[0]" . (defined $mirror_block ? " (it's in a mirror block)" : '') . $at if exists $opt{mirror} && @src && $src[0] ne 'dist';
+    if (exists $opt{path}) {
+        my $p = $opt{path};
+        die "$mod: path => needs a path$at" unless defined $p && !ref $p && $p ne '';
+        die "$mod: path => '$p' is a path, not a URL$at" if $p =~ m{^[A-Za-z][A-Za-z0-9+.-]+:};
+    }
     my $t = $feature ? $feature->{prereqs} : $r{prereqs};
-    # a module declared again replaces the earlier line, as in Module::CPANfile
+    # a module declared again replaces the earlier version, as in Module::CPANfile
     $t->{$ph}{$rel}{$mod} = "$ver";
-    $r{options}{$mod} = \%opt if %opt;
+    if (%opt) {
+        # a module's options are the same for every declaration of it: one that gives an
+        # option gives it for all, and two that give it differently are an error
+        my %have = %{$r{options}{$mod} || {}};
+        my %where = %{$r{option_at}{$mod} || {}};
+        my $here = "$f line $l";
+        my $source = sub { my $o = shift; +{ map { exists $o->{$_} ? ($_ => $o->{$_}) : () } @SOURCES, 'ref' } };
+        if (@src) {
+            my($old) = grep { exists $have{$_} } @SOURCES;
+            if (!$old) {
+                my $mine = $source->(\%opt);
+                %have = (%have, %$mine);
+                $where{$_} = $here for keys %$mine;
+            } elsif ($canon->encode($source->(\%opt)) ne $canon->encode($source->(\%have))) {
+                my $say = sub { my $o = shift; join ', ', map { exists $o->{$_} ? "$_ => '$o->{$_}'" : () } @SOURCES, 'ref' };
+                die "$mod: " . $say->(\%opt) . " here, and " . $say->(\%have) . " at $where{$old}: a module has one source$at";
+            }
+        }
+        for my $k (grep { my $k = $_; !grep { $_ eq $k } @SOURCES, 'ref' } sort keys %opt) {
+            if (!exists $have{$k}) {
+                ($have{$k}, $where{$k}) = ($opt{$k}, $here);
+            } elsif ($canon->encode($have{$k}) ne $canon->encode($opt{$k})) {
+                die "$mod: $k => here isn't the $k => at $where{$k}: a module's options are the same in every requirement on it$at";
+            }
+        }
+        my($with) = grep { exists $have{$_} } qw(url git path);
+        if ($with && exists $have{mirror}) {
+            die "$mod: mirror => (at $where{mirror}) and $with => (at $where{$with}) can't both be given$at";
+        }
+        $r{options}{$mod} = \%have;
+        $r{option_at}{$mod} = \%where;
+    }
     if ($lines) {
-        # the requires (or other) call's own file and line: _add's caller's caller
-        my(undef, $f, $l) = caller(1);
         push @decls, { file => $f, line => $l, phase => $ph, rel => $rel, module => $mod, in_on => $in_on ? 1 : 0, feature => $feature ? (defined $feature->{name} ? $feature->{name} : '') : undef };
     }
 }
 package Module::CPANfile::Environment;
+{
 no strict 'refs';
 for my $rel (qw(requires recommends suggests conflicts)) {
     *{$rel} = sub { main::_add($phase, $rel, @_) };
+}
 }
 *configure_requires = sub { main::_add('configure', 'requires', @_) };
 *build_requires     = sub { main::_add('build', 'requires', @_) };
@@ -327,19 +390,54 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     }
     # an unknown phase: evaluate it into a throwaway feature, so nothing is recorded
     my %opts = %{$r{options}};
+    my %at = %{$r{option_at}};
     local $feature = { prereqs => {} };
     local $phase = $p;
     $code->();
     $r{options} = \%opts;
+    $r{option_at} = \%at;
 };
+# as Module::CPANfile: `feature 'id', 'Description' => sub {...}` or `feature 'id' => sub {...}`;
+# a feature declared again is the same feature, with the later description
 *feature = sub {
-    my $code = pop; my($id, $desc) = @_;
-    local $feature = { name => $id, description => (defined $desc ? $desc : $id), prereqs => {} };
-    push @{$r{features}}, $feature;
+    my($id, $desc, $code) = @_;
+    if (@_ == 2 && ref $desc eq 'CODE') { $code = $desc; $desc = $id }
+    unless (ref $desc eq '' && ref $code eq 'CODE') {
+        die "Usage: feature 'identifier', 'Description' => sub { ... }" . main::_at(0);
+    }
+    my($f) = grep { $_->{name} eq $id } @{$r{features}};
+    push @{$r{features}}, $f = { name => $id, prereqs => {} } unless $f;
+    $f->{description} = defined $desc ? $desc : $id;
+    local $feature = $f;
     $code->();
 };
-*mirror = sub { push @{$r{mirrors}}, @_ };
-*osname = sub { my $code = pop; $code->() if grep { $_ eq $^O } @_ };
+# `mirror $url`, for every requirement, or `mirror $url => sub {...}`, for those in the block
+*mirror = sub {
+    my($url, @rest) = @_;
+    die "mirror needs a URL" . main::_at(0) unless defined $url && !ref $url && $url ne '';
+    if (@rest == 1 && ref $rest[0] eq 'CODE') {
+        die "mirror '$url' inside the block of mirror '$mirror_block'" . main::_at(0) if defined $mirror_block && $mirror_block ne $url;
+        local $mirror_block = $url;
+        return $rest[0]->();
+    }
+    die "mirror takes one URL: write one mirror line for each" . main::_at(0) if @rest;
+    push @{$r{mirrors}}, $url;
+};
+# `osname 'NAME' => sub {...}` or `osname ['NAME', ...] => sub {...}`: the block is this
+# platform's when $^O is one of the names, or, when every name starts with `!`, none of them
+*osname = sub {
+    my $at = main::_at(0);
+    die "osname takes a name or an array reference of names, and a code reference: osname [ 'darwin', 'freebsd' ] => sub { ... }$at"
+        unless @_ == 2 && ref $_[1] eq 'CODE' && (ref $_[0] eq '' || ref $_[0] eq 'ARRAY');
+    my($names, $code) = @_;
+    my @n = ref $names ? @$names : ($names);
+    die "osname needs a platform name$at" if !@n || grep { !defined || ref || $_ eq '' || $_ eq '!' } @n;
+    my $not = grep { /^!/ } @n;
+    die "osname [ " . join(', ', map { "'$_'" } @n) . " ]: names with and without ! can't be mixed$at" if $not && $not != @n;
+    my $here = $not ? !grep({ substr($_, 1) eq $^O } @n) : grep({ $_ eq $^O } @n);
+    $code->() if $here;
+    return;
+};
 package main;
 # the result goes to the shim's own stdout, saved here; the cpanfile's prints go to stderr
 open my $result, ">&", \*STDOUT or die "stdout: $!";
@@ -350,7 +448,7 @@ my $code = do { open my $fh, "<", $file or do { print $result $json->encode({ er
 # errors name the file and line, and the code ends in a newline, so a last comment without
 # one (or __END__) ends there; it failed when $@ is set, whatever the code returned
 sub run {
-    %r = (prereqs => {}, features => [], options => {}, mirrors => []);
+    %r = (prereqs => {}, features => [], options => {}, option_at => {}, mirrors => []);
     @decls = @ons = ();
     my $err;
     {
@@ -358,7 +456,9 @@ sub run {
         eval "package Module::CPANfile::Environment;\nno warnings;\n# line 1 \"$file\"\n$code;\n";
         $err = $@;
     }
-    return $err ? (undef, $err) : (+{%r});
+    my %out = %r;
+    delete $out{option_at};
+    return $err ? (undef, $err) : (\%out);
 }
 if ($lines) {
     # this OS's, then (where they evaluate) the others' caravan knows, so a removal finds the
@@ -452,6 +552,7 @@ pub(crate) fn from_json(v: &serde_json::Value) -> Result<CpanFile> {
                 dist: s("dist"),
                 mirror: s("mirror"),
                 url: s("url"),
+                path: s("path"),
                 git: s("git"),
                 git_ref: s("ref"),
                 dev: o.get("dev").is_some_and(|x| x.as_str().map_or(x.as_i64().unwrap_or(0) != 0, |s| !s.is_empty() && s != "0")),
@@ -674,6 +775,120 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         assert_eq!(o.env.get("N").map(String::as_str), Some("2"));
         assert!(o.build_key().is_some());
         assert!(cf.options_for("Try::Tiny").is_none());
+    }
+
+    /// cpanfile format 1.2's `osname`: a name, an array of them, or of `!` names
+    #[test]
+    fn osname() {
+        let dir = std::env::temp_dir().join(format!("caravan-cf-osname-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("cpanfile");
+        std::fs::write(
+            &f,
+            "osname 'MSWin32' => sub { requires 'W' };\nosname ['darwin', 'freebsd'] => sub { requires 'K' };\nosname '!linux' => sub { requires 'NL' };\nosname ['!MSWin32', '!cygwin'] => sub { on test => sub { requires 'U' } };\n",
+        )
+        .unwrap();
+        let perl = crate::perl::which("perl").unwrap();
+        let r = CpanFile::load_for_os(&f, &perl, &["darwin", "linux", "MSWin32"]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mods = |i: usize, ph: &str| r[i].1.prereqs.get(ph, "requires").map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(mods(0, "runtime"), ["K", "NL"], "darwin");
+        assert_eq!(mods(1, "runtime"), Vec::<String>::new(), "linux");
+        assert_eq!(mods(2, "runtime"), ["NL", "W"], "MSWin32");
+        assert_eq!((mods(0, "test"), mods(1, "test"), mods(2, "test")), (vec!["U".to_string()], vec!["U".to_string()], vec![]));
+        for (text, want) in [
+            ("osname 'darwin', 'linux' => sub { requires 'A' };", "osname takes a name or an array reference of names, and a code reference"),
+            ("osname ['darwin', '!linux'] => sub { requires 'A' };", "names with and without ! can't be mixed"),
+            ("osname [] => sub { requires 'A' };", "osname needs a platform name"),
+            ("osname '!' => sub { requires 'A' };", "osname needs a platform name"),
+            ("osname 'darwin';", "osname takes a name"),
+        ] {
+            let e = eval(&format!("\n{text}\n")).unwrap_err().to_string();
+            assert!(e.contains(want) && e.contains("cpanfile line 2."), "{text}: {e}");
+        }
+    }
+
+    /// `mirror $url => sub {...}`: the requirements in the block have that `mirror` option
+    #[test]
+    fn mirror_block() {
+        let cf = eval("mirror 'https://cpan.example.com/';\nmirror 'https://darkpan.example.com/' => sub {\n  requires 'My::Internal';\n  requires 'Cookie::Baker', dist => 'KAZEBURO/Cookie-Baker-0.08.tar.gz';\n};\nrequires 'Try::Tiny';\n").unwrap();
+        assert_eq!(cf.mirrors, ["https://cpan.example.com/"], "the block's mirror is its requirements' only");
+        assert_eq!(cf.options["My::Internal"].mirror.as_deref(), Some("https://darkpan.example.com/"));
+        assert_eq!(cf.options["Cookie::Baker"].mirror.as_deref(), Some("https://darkpan.example.com/"));
+        assert!(cf.options_for("Try::Tiny").is_none());
+        for (text, want) in [
+            ("mirror 'https://a/', 'https://b/';", "mirror takes one URL: write one mirror line for each"),
+            ("mirror;", "mirror needs a URL"),
+            ("mirror 'https://d/' => sub { requires 'A', url => 'https://x/A-1.tar.gz' };", "A: mirror can't be given with url (it's in a mirror block)"),
+            ("mirror 'https://d/' => sub { requires 'A', mirror => 'https://e/' };", "A: mirror => 'https://e/' inside the block of mirror 'https://d/'"),
+            ("mirror 'https://d/' => sub { mirror 'https://e/' => sub { requires 'A' } };", "mirror 'https://e/' inside the block of mirror 'https://d/'"),
+        ] {
+            let e = eval(&format!("\n{text}\n")).unwrap_err().to_string();
+            assert!(e.contains(want) && e.contains("cpanfile line 2."), "{text}: {e}");
+        }
+    }
+
+    /// `path`: a local archive or directory, relative to the cpanfile, read as a local `url`
+    #[test]
+    fn path_option() {
+        let dir = std::env::temp_dir().join(format!("caravan-cf-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("cpanfile");
+        std::fs::write(&f, "requires 'Foo', path => 'vendor/Foo 1.0.tar.gz';\nrequires 'Bar', path => './bar';\nrequires 'Baz', path => '/abs/baz';\n").unwrap();
+        let cf = CpanFile::load(&f, None).unwrap();
+        let real = std::fs::canonicalize(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(cf.options["Foo"].path.as_deref(), Some("vendor/Foo 1.0.tar.gz"), "as the cpanfile spells it");
+        assert_eq!(cf.options["Foo"].url.as_deref(), Some(crate::http::file_url(&real.join("vendor/Foo 1.0.tar.gz")).as_str()));
+        assert_eq!(cf.options["Bar"].url.as_deref(), Some(crate::http::file_url(&real.join("bar")).as_str()));
+        #[cfg(unix)]
+        assert_eq!(cf.options["Baz"].url.as_deref(), Some("file:///abs/baz"));
+        for (text, want) in [
+            ("requires 'Foo', path => 'file:vendor/Foo-1.0.tar.gz';", "Foo: path => 'file:vendor/Foo-1.0.tar.gz' is a path, not a URL"),
+            ("requires 'Foo', path => '';", "Foo: path => needs a path"),
+            ("requires 'Foo', path => 'v/Foo.tgz', url => 'https://x/Foo.tgz';", "Foo: url and path both name its source"),
+            ("requires 'Foo', path => 'v/Foo.tgz', mirror => 'https://m/';", "Foo: mirror can't be given with path"),
+        ] {
+            let e = eval(&format!("\n{text}\n")).unwrap_err().to_string();
+            assert!(e.contains(want) && e.contains("cpanfile line 2."), "{text}: {e}");
+        }
+    }
+
+    /// a module's options are the same for every requirement on it: given once, they're its
+    /// options; given differently, it's an error naming both lines
+    #[test]
+    fn one_source_per_module() {
+        let cf = eval("test_requires 'Foo', '1.0';\nrequires 'Foo', dist => 'AAA/Foo-1.tar.gz';\non develop => sub { requires 'Foo', dist => 'AAA/Foo-1.tar.gz' };\nrequires 'Bar', git => 'https://g/Bar.git', ref => 'v1';\nfeature 'x' => sub { requires 'Bar', '2' };\nrequires 'Baz', mirror => 'https://m/';\nrequires 'Baz', dist => 'B/Baz-1.tar.gz';\n").unwrap();
+        assert_eq!(cf.options["Foo"].dist.as_deref(), Some("AAA/Foo-1.tar.gz"), "whichever declaration gives it");
+        assert_eq!((cf.options["Bar"].git.as_deref(), cf.options["Bar"].git_ref.as_deref()), (Some("https://g/Bar.git"), Some("v1")));
+        assert_eq!((cf.options["Baz"].dist.as_deref(), cf.options["Baz"].mirror.as_deref()), (Some("B/Baz-1.tar.gz"), Some("https://m/")));
+        for (text, want) in [
+            ("requires 'Foo', dist => 'A/Foo-1.tar.gz', git => 'https://g/Foo.git';", "Foo: dist and git both name its source"),
+            ("requires 'Foo', ref => 'main';", "Foo: ref is given only with git"),
+            ("requires 'Foo', url => 'https://a/Foo-1.tar.gz';\non test => sub { requires 'Foo', url => 'https://b/Foo-1.tar.gz' };", "Foo: url => 'https://b/Foo-1.tar.gz' here, and url => 'https://a/Foo-1.tar.gz' at "),
+            ("requires 'Foo', git => 'https://g/Foo.git';\nrequires 'Foo', git => 'https://g/Foo.git', ref => 'v1';", "Foo: git => 'https://g/Foo.git', ref => 'v1' here, and git => 'https://g/Foo.git' at "),
+            ("requires 'Foo', mirror => 'https://m/';\nrequires 'Foo', url => 'https://u/Foo-1.tar.gz';", "Foo: mirror => (at "),
+            ("requires 'Foo', configure_args => 'A=1';\nrequires 'Foo', configure_args => 'A=2';", "Foo: configure_args => here isn't the configure_args => at "),
+        ] {
+            let e = eval(&format!("\n{text}\n")).unwrap_err().to_string();
+            assert!(e.contains(want), "{text}: {e}");
+        }
+    }
+
+    /// where Module::CPANfile is stricter than the DSL needs, the shim is too
+    #[test]
+    fn as_module_cpanfile_checks() {
+        let e = eval("feature 'x', 'X', 'extra' => sub { requires 'A' };\n").unwrap_err().to_string();
+        assert!(e.contains("Usage: feature 'identifier', 'Description' => sub { ... } at ") && e.contains("cpanfile line 1."), "{e}");
+        assert!(eval("feature 'x';\n").unwrap_err().to_string().contains("Usage: feature"));
+        // evaluated under strict, refs included
+        let e = eval("my $x = 'Foo';\n${$x} = 1;\n").unwrap_err().to_string();
+        assert!(e.contains("\"strict refs\""), "{e}");
+        // a feature declared twice is one feature, with the later description
+        let cf = eval("feature 'x', 'X' => sub { requires 'A' };\nfeature 'x', 'X again' => sub { requires 'B' };\n").unwrap();
+        assert_eq!(cf.features.len(), 1);
+        assert_eq!(cf.features[0].description, "X again");
+        assert_eq!(cf.features[0].prereqs.get("runtime", "requires").unwrap().keys().collect::<Vec<_>>(), ["A", "B"]);
     }
 
     #[test]

@@ -1141,12 +1141,12 @@ stops and suggests ./vendor/Foo-1.0.tar.gz; for AUTHOR/Foo-1.0.tar.gz it also
 suggests dist:AUTHOR/Foo-1.0.tar.gz. For lib/Foo/Bar.pm or ./Foo/Bar.pm, it
 suggests Foo::Bar. A path is a file name, not a URL: %20 in it is literal.
 
-In the cpanfile, the sources are options of requires. A file: URL is relative
-to the cpanfile:
+In the cpanfile, the sources are options of requires. A relative path is
+relative to the cpanfile:
 
   requires 'Plack', dist => 'MIYAGAWA/Plack-1.0051.tar.gz';
-  requires 'Plack', url => 'file:patches/Plack-1.0057-patched.tar.gz';
-  requires 'Plack', url => 'file:../my-fork';
+  requires 'Plack', path => 'patches/Plack-1.0057-patched.tar.gz';
+  requires 'Plack', path => '../my-fork';
   requires 'Plack', url => 'https://example.org/Plack-1.0057.tar.gz';
   requires 'Plack', git => 'https://github.com/me/Plack.git', ref => 'my-branch';
 

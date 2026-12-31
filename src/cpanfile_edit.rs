@@ -518,8 +518,8 @@ pub(crate) fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, 
     Ok(out)
 }
 
-/// The cpanfile with its relative local paths made absolute against `dir`: `url => '...'`
-/// values, and `file:` mirrors (`mirror 'file:darkpan'`, `mirror => '...'`), as the
+/// The cpanfile with its relative local paths made absolute against `dir`: `url => '...'` and
+/// `path => '...'` values, and `file:` mirrors (`mirror 'file:darkpan'`, `mirror => '...'`), as the
 /// cpanfile's own directory would read them. For a script's inline block, which is evaluated
 /// elsewhere. Only plain lines (see `plain`) are read.
 pub fn absolute_paths(text: &str, dir: &std::path::Path) -> String {
@@ -537,6 +537,14 @@ pub fn absolute_paths(text: &str, dir: &std::path::Path) -> String {
             let key = k.checked_sub(1).filter(|&j| p.fat[j]).map(|j| &p.args[j].0);
             let url = key == Some(&Lit::Word("url".into())) || key == Some(&Lit::Str("url".into()));
             let mirror = key == Some(&Lit::Word("mirror".into())) || key == Some(&Lit::Str("mirror".into())) || (p.keyword == "mirror" && key.is_none());
+            let path = key == Some(&Lit::Word("path".into())) || key == Some(&Lit::Str("path".into()));
+            if path {
+                let pb = std::path::Path::new(v);
+                if !pb.is_absolute() {
+                    spans.push((*span, crate::cpanfile::slash_path(&dir.join(pb.strip_prefix("./").unwrap_or(pb)))));
+                }
+                continue;
+            }
             if (url || (mirror && crate::http::file_url_path(v).is_some()))
                 && let Ok(abs) = crate::cpanfile::local_url(v, dir)
                 && abs != *v
