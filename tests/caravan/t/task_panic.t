@@ -48,4 +48,16 @@ isnt $app->exit_code, 0, "a panic between a task's steps fails the install";
 isnt $app->exit_code, 142, "and the run doesn't hang";
 like $app->stderr, qr/Installing \.\/plain failed: caravan panicked between its steps/, "the failure says so" or diag $app->stderr;
 
+# each of these panics after its fetch, an I/O step: more of them than there are I/O slots
+# (16), so a slot that isn't given back leaves the last waiting for good
+my @bad = map { "Bad$_-0.01.tar.gz" } 1..20;
+$dir->child($_)->spew("not a tarball\n") for @bad;
+{
+    local $ENV{CARAVAN_TEST_PANIC_DONE} = "*";
+    $app->cmd(@limit, $caravan, "lib", "install", "-L", "lib4", map "./$_", @bad);
+}
+isnt $app->exit_code, 0, "panics after I/O steps fail the install";
+isnt $app->exit_code, 142, "and the run doesn't hang: each gives its I/O slot back";
+is((() = $app->stderr =~ /^! Installing \S+ failed: caravan panicked between its steps/mg), scalar @bad, "each one panicked") or diag $app->stderr;
+
 done_testing;
