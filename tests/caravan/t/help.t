@@ -81,7 +81,7 @@ ok !-e $man->child("man1/caravan-cpanm.1"), "no page for a front end";
 $app->run_ok("install", "--help");
 like $app->stdout, qr/aren't\s+remembered:\s+a\s+later\s+caravan\s+install\s+copies\s+the\s+runtime\s+requirements\s+again/, "--with-test isn't remembered";
 like $app->stdout, qr/replaces\s+local\/lib\/perl5\s+as\s+a\s+whole,\s+so\s+files\s+you\s+add\s+there\s+by\s+hand\s+are\s+lost/, "local/lib/perl5 is caravan's";
-like $app->stdout, qr/Files\s+you\s+add\s+in\s+local\/bin\s+or\s+local\/man,\s+and\s+files\s+next\s+to\s+lib\/,\s+bin\/\s+and\s+man\/,\s+are\s+kept/, "the rest is kept";
+like $app->stdout, qr/Files\s+next\s+to\s+lib\/,\s+bin\/\s+and\s+man\/\s+are\s+kept\.\s+Once\s+Caravan\s+has\s+filled\s+local\/,\s+files\s+you\s+add\s+in\s+local\/bin\s+or\s+local\/man\s+are\s+kept\s+too/, "the rest is kept";
 like $app->stdout, qr/^\s+--local\b/m, "--local is listed";
 unlike $app->stdout, qr/--rollout|--local-lib|^\s+-L\b/m, "and -L DIR isn't (PER-207)";
 

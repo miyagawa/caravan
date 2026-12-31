@@ -734,7 +734,7 @@ exit status are Caravan's.
   cpanm -L DIR / -l DIR Plack  caravan lib install -L DIR / -l DIR Plack
   cpanm Plack@1.0 Plack~1.0    caravan lib install Plack@1.0 'Plack>=1.0'
   cpanm -f Plack               caravan lib install --reinstall -t -f Plack
-  cpanm --mirror URL           -i URL (with --mirror-only, or -M URL: --default-index URL)
+  cpanm --mirror URL           -i URL (with --mirror-only, or -M / --from URL: --default-index URL)
   cpanm -v / -q                -vv / -q
   cpanm --installdeps .        caravan install (needs a cpanfile; -L local: --local;
                                --with-develop, --cpanfile FILE). It runs no tests,
@@ -743,9 +743,12 @@ exit status are Caravan's.
   --with-all-features, --with-recommends, --with-suggests: caravan lib install's
   (--with-recommends and --with-suggests don't go with --installdeps)
 
-Targets: modules, PAUSE paths (dist:), paths, archive URLs and git URLs
-(URL.git@REF is git+URL#REF). PERL_CPANM_OPT is read, and with no targets
-they're read from stdin. Any other option is refused with what to use instead.";
+Targets: modules, PAUSE paths (AUTHOR/Dist-1.0.tar.gz), paths, archive URLs and git URLs
+(URL.git@REF is git+URL#REF). A bare word is a module even when a file has its
+name. PERL_CPANM_OPT is read, and with no targets they're read from stdin
+(cpan-outdated -p | caravan cpanm). If Caravan reuses a build from
+~/.caravan/builds/, it doesn't run its tests again. Any other option is refused
+(exit 2) with what to use instead.";
 
 const CPM_HELP: &str = "caravan cpm - a cpm alias (caravan cpm, or caravan run as cpm)
 
@@ -766,7 +769,7 @@ Caravan's.
   --show-build-log-on-failure: caravan lib install's (--pp is --pure-perl,
   the last --show-logs)
 
-Any other option is refused with what to use instead.
+Any other option is refused (exit 2) with what to use instead.
 ";
 
 const CARTON_HELP: &str = "caravan carton - a Carton alias (caravan carton, or caravan run as carton)
@@ -787,8 +790,13 @@ status are Caravan's.
 update is refused: it would rewrite cpanfile.snapshot by Caravan's rules, so run
 caravan update. carton check and install --cached are refused too: Caravan has
 no check that installs nothing, and Caravan's --cached is offline (caravan
-install --cached --local). Other commands and options are refused with what to
-use instead.";
+install --cached --local), while Carton falls back to CPAN for what
+vendor/cache lacks. Other commands and options are refused (exit 2) with
+what to use instead.
+
+Carton installs every feature: to do the same, pass --all-features. To copy the
+test and develop modules into local/ too, as Carton does, add --with-test
+--with-develop to caravan install --local.";
 
 const CARMEL_HELP: &str = "caravan carmel - a Carmel alias (caravan carmel, or caravan run as carmel)
 
@@ -807,7 +815,10 @@ status are Caravan's.
 
 PERL_CARMEL_CPANFILE is --cpanfile FILE. carmel update is refused: it would
 rewrite cpanfile.snapshot by Caravan's rules, so run caravan update. Other
-commands and options are refused with what to use instead.";
+commands and options are refused (exit 2) with what to use instead.
+
+carmel rollout also copied the modules your dependencies need to configure and
+build into local/. Caravan leaves those out.";
 
 // The long help: what `--help`, `caravan help CMD` and the man pages say beyond the summary.
 // Plain English, short sentences. The `*_EXAMPLES` texts start with "Examples:" and become
@@ -825,6 +836,11 @@ The commands that install (install, add, remove, update, test-deps, run, lib
 install) take -q (quiet) and -v / -vv (verbose), before or after the command
 name: caravan -q install. lib look takes -v.
 For existing scripts, you can symlink cpanm, cpm, carton or carmel to caravan.
+
+Caravan writes each run's build logs to ~/.caravan/work/<run>/: build.log for
+the run, and a log for each distribution it builds, such as DBD-SQLite-1.76.log.
+If a build fails, the error names that distribution's log. To keep the logs
+somewhere else, such as a directory CI uploads, set CARAVAN_LOG_DIR.
 
 Run caravan help COMMAND, or man caravan-COMMAND, for each command's options, and
 caravan help env or caravan help toml for the settings.";
@@ -855,7 +871,7 @@ program's name and its version number.";
 pub(crate) const INIT_LONG: &str = "Create an empty cpanfile in the current directory.
 
 Without --perl, the project uses the perl on your PATH and no .perl-version is
-written. caravan init leaves an existing .perl-version alone. At the Git root it
+written. caravan init never overwrites an existing cpanfile or .perl-version. At the Git root it
 adds .caravan/ and local/ to .gitignore.
 
 caravan add also starts a project, at a Git root or in an empty directory.
@@ -877,13 +893,26 @@ suites. With lock-test-deps = true in caravan.toml, the snapshot also pins what
 those tests need (--frozen doesn't build it).
 
 Commit cpanfile, cpanfile.snapshot and cpanfile.snapshot.sha256 (the archives'
-checksums), and .perl-version if you pin a perl.
+checksums), and .perl-version if you pin a perl. Caravan checks the archives it
+downloads, and the builds it reuses, against cpanfile.snapshot.sha256. The
+checksums are in a file of their own so that Carton and Carmel can still read
+cpanfile.snapshot.
 
---frozen installs exactly the snapshot's versions, for CI and deploys. It never
-resolves or writes the snapshot. It fails if there's no snapshot, or if the
+One cpanfile.snapshot works on macOS and Linux. If the cpanfile has
+requirements for one OS only (if ($^O eq 'linux')), run caravan install on that
+OS too and commit the pins it adds. Installs and updates on other systems keep
+them. When new requirements for that OS appear, run it there again.
+
+--frozen installs the snapshot's versions, for CI and deploys. It never changes
+or writes the snapshot. It fails if there's no snapshot, or if the
 cpanfile needs something the snapshot doesn't have. Without
 cpanfile.snapshot.sha256 it warns and doesn't check the archives; with indexes
-besides the default one, it fails instead.
+besides the default one, it needs every archive's checksum there, and fails
+instead.
+
+--cached takes the CPAN archives only from vendor/cache, which caravan package
+writes, and downloads none from CPAN. Local, URL and Git sources still come from
+where the cpanfile says.
 
 --local also copies the project's modules into local/, next to the cpanfile, so
 the app runs without Caravan (perl -Ilocal/lib/perl5). It copies the runtime
@@ -893,11 +922,17 @@ aren't remembered: a later caravan install copies the runtime requirements
 again. Later installs keep local/ up to date.
 
 local/ is Caravan's. When its modules change, Caravan replaces local/lib/perl5
-as a whole, so files you add there by hand are lost. Files you add in local/bin
-or local/man, and files next to lib/, bin/ and man/, are kept. Caravan takes
-over a local/ that cpanm -L or Carton filled, but refuses one with files no
+as a whole, so files you add there by hand are lost. Files next to lib/, bin/
+and man/ are kept. Once Caravan has filled local/, files you add in local/bin or
+local/man are kept too. Caravan takes over a local/ that cpanm -L, Carton or
+Carmel filled, but refuses one with files no
 installer put there, such as your own lib/App.pm. To install modules into
-another directory, use caravan lib install -L DIR.
+another directory, use caravan lib install -L DIR. If replacing local/lib/perl5
+fails, Caravan puts the old copy back.
+
+To run plain perl with the build cache and without local/, run
+perl -I.caravan -MCaravan::Setup app.pl, with the perl the project installed
+with.
 
 A cpanfile url to a local directory is built again when a file in it changes
 (touch one to force it), and one to an archive file when the file changes. An
@@ -907,15 +942,39 @@ branch moves on; caravan update MODULE takes the branch's new commit.
 
 The snapshot covers all features. Only the ones you select go on @INC.
 
+The snapshot is for every perl from the cpanfile's requires 'perl' up. If
+perl's own copy of a dual-life module is too old for the cpanfile, Caravan pins
+the module from CPAN: requires 'Carp', '1.50' with requires 'perl', '5.024'
+pins Carp-1.50, as perl 5.24's Carp is 1.40. On a perl whose own copy is newer,
+caravan install uses that copy and says so (Using core Carp 1.54 (perl 5.44.0)
+in place of the pinned Carp-1.50). The snapshot keeps the pin.
+
 Caravan skips the cpanfile's recommends and suggests, and names them after the
 install. To install those modules, change the lines to requires. If they're
 optional, put the requires lines in a feature.
 
 --pure-perl builds every distribution without a C compiler, for a host with no
 compiler or a fatpacked script. If a distribution compiles XS anyway (it has
-no pure-Perl fallback), it installs as it is, with a warning. caravan add, update,
+no pure-Perl fallback), it installs as it is, with a warning that names the
+compiled extension. caravan add, update,
 remove and run keep the choice; a plain caravan install goes back to
-caravan.toml's pure-perl (or CARAVAN_PURE_PERL).
+caravan.toml's pure-perl (or CARAVAN_PURE_PERL). Caravan builds with
+PUREPERL_ONLY=1 (or --pureperl-only for Build.PL) and keeps those builds apart,
+in ~/.caravan/builds/<perl>-<arch>-pp/.
+
+If you pass --cpanfile FILE, you can keep a second set of modules in the same
+directory, such as one for a background worker. Caravan writes FILE.snapshot
+for it, keeps a separate install, and shares the build cache. Pass the same
+--cpanfile to caravan exec and run:
+
+  caravan install --cpanfile cpanfile.worker
+  caravan exec --cpanfile cpanfile.worker -- perl worker.pl
+
+To give one distribution build flags, add configure_args or env to its requires
+line in the cpanfile. Caravan also applies CPAN.pm distroprefs (YAML) from
+vendor/prefs and from CARAVAN_DISTROPREFS. If a build fails with Caravan but
+works with cpanm, run caravan install --show-logs, or
+CARAVAN_DISABLE=all caravan install -j 1 -v.
 
 A caravan.toml next to the cpanfile can set defaults for features, the cooldown
 and other settings (see caravan-toml(5)). Environment variables override it (see
@@ -950,6 +1009,33 @@ or git+URL[#REF] for a Git repository (git+https://, git+ssh://, git+file://,
 git+git@host:path). The module is required, and Caravan warns when the source
 doesn't seem to provide it. A local path is written relative to the cpanfile.
 
+caravan add and caravan remove edit plain one-line requirements. For any other
+line, they name it for you to change by hand.
+
+cpanm looks at the disk to decide what an argument is. Caravan never does, so
+an argument means the same in every directory, whether or not a file of that
+name exists. A bare word is a module: lib
+is the lib pragma even with a lib/ directory here. Foo/Bar.pm is the module
+Foo::Bar, as perl names its file (Foo/Bar.pm@1.0 and Foo/Bar.pm@./fork work
+too), and caravan add writes Foo::Bar. A local
+source must be written as a path. If you write vendor/Foo-1.0.tar.gz, Caravan
+stops and suggests ./vendor/Foo-1.0.tar.gz; for AUTHOR/Foo-1.0.tar.gz it also
+suggests dist:AUTHOR/Foo-1.0.tar.gz. For lib/Foo/Bar.pm or ./Foo/Bar.pm, it
+suggests Foo::Bar. A path is a file name, not a URL: %20 in it is literal.
+
+In the cpanfile, the sources are options of requires. A file: URL is relative
+to the cpanfile:
+
+  requires 'Plack', dist => 'MIYAGAWA/Plack-1.0051.tar.gz';
+  requires 'Plack', url => 'file:patches/Plack-1.0057-patched.tar.gz';
+  requires 'Plack', url => 'file:../my-fork';
+  requires 'Plack', url => 'https://example.org/Plack-1.0057.tar.gz';
+  requires 'Plack', git => 'https://github.com/me/Plack.git', ref => 'my-branch';
+
+Caravan records the Git commit it used in cpanfile.snapshot, so --frozen builds
+that commit everywhere, and caravan update MODULE moves it to the ref's latest
+commit.
+
 -i URL also saves the index in caravan.toml as an [[index]], named after its
 host.";
 
@@ -957,10 +1043,12 @@ pub(crate) const ADD_EXAMPLES: &str = "Examples:
   caravan add Plack                       Require any version
   caravan add Try::Tiny@0.30              Require exactly 0.30
   caravan add 'Plack>=1.0,<2'             Require at least 1.0 and less than 2
+                                          (quote < and > for the shell)
   caravan add --test Test::Fatal          Add a test requirement
   caravan add Foo@./patches/Foo-1.0.tar.gz    A local archive that provides Foo
   caravan add Foo@../my-foo                   A local directory
   caravan add Foo@dist:AUTHOR/Foo-1.0.tar.gz  A CPAN release by PAUSE author ID
+  caravan add Foo@https://example.org/Foo-1.0.tar.gz  An archive URL
   caravan add Foo@git+https://github.com/me/foo.git#v1";
 
 pub(crate) const REMOVE_LONG: &str = "Remove requirements from the cpanfile, reinstall the project and update cpanfile.snapshot.
@@ -984,6 +1072,8 @@ pub(crate) const UPDATE_EXAMPLES: &str = "Examples:
   caravan update               Update all dependencies
   caravan update Plack         Update Plack and the dependencies that need to change
   caravan update Plack@1.0051  Take exactly Plack 1.0051
+  caravan update --cooldown 3d --cooldown-exempt Plack Plack
+                               Take a new Plack, but hold its dependencies back
   caravan diff                 Review the changes since the last commit";
 
 pub(crate) const DIFF_LONG: &str = "Compare cpanfile.snapshot with the last Git commit, or two snapshots, and read what changed.
@@ -1000,20 +1090,29 @@ pub(crate) const DIFF_EXAMPLES: &str = "Examples:
 pub(crate) const TEST_DEPS_LONG: &str = "Run the test suites of the project's dependencies.
 
 caravan install doesn't run them: this command does, for the cpanfile's
-requirements (the selected features') and what they depend on. Each suite runs
+requirements (the selected features') and what they depend on, including the
+builds Caravan reused from its cache. Each suite runs
 with the project's versions of its dependencies.
 
 The modules only the tests need are resolved for the run, against the project's
 versions, and cpanfile.snapshot isn't written. If a test requirement needs
 another release of a module the project pins, that's an error.
 
-With lock-test-deps = true under [install] in caravan.toml, caravan install and
-Caravan update pin those modules in cpanfile.snapshot, and the suites run with
+If you set lock-test-deps = true under [install] in caravan.toml, caravan
+install and caravan update pin those modules in cpanfile.snapshot, and the suites run with
 that locked set. caravan test-deps then installs first when the project is out
 of date, as caravan run does, and pins what's missing. --frozen doesn't write:
 it builds what the snapshot pins for the tests, and fails on a test requirement
 it doesn't pin. caravan install --frozen leaves the test-only modules out, so
 deploys don't build them.
+
+If you set lock-test-deps, Caravan pins one version of each module. If a test
+requirement needs a newer version, Caravan raises the pin. If it conflicts with
+another requirement, the install fails. The test-only modules stay off @INC for
+caravan exec and caravan run, and out of local/. If only another OS's tests
+need a pin, caravan install keeps it; a full caravan update drops it, and that
+OS's next install adds it again. When you turn the setting off, the next
+caravan install drops the test-only pins.
 
 A suite that prints nothing for 30 minutes is stopped: caravan.toml's
 test-timeout sets another limit, and --timeout one for this run.";
@@ -1170,8 +1269,12 @@ sources separately.";
 
 pub(crate) const EXEC_LONG: &str = "Run a command with the project's perl and modules.
 
-The project's perl and scripts are on PATH and its modules on @INC, as the last
-caravan install left them. caravan exec never installs or goes online: run
+The project's perl and scripts are on PATH and its runtime, test and develop
+modules on @INC, as the last caravan install left them. site_perl and the OS
+vendor directories stay off @INC, unless a vendor directory holds one of perl's
+core modules. The shell's PERL5LIB stays off too: to keep it, set
+CARAVAN_KEEP_PERL5LIB=1. caravan exec replaces itself with the command, so
+the command has its PID, gets its signals and sets the exit status. caravan exec never installs or goes online: run
 Caravan install first on a fresh checkout, or use caravan run, which installs
 first.
 
@@ -1242,6 +1345,18 @@ requires 'perl'. caravan exec and caravan run don't download: a pinned perl that
 isn't installed is an error. caravan cpanm uses the perl on PATH unless --perl
 names a path or an installed version.
 
+CARAVAN_PERL takes a version, system (the perl on PATH), an installed perl's
+name or a path. If relocatable-perl has no build of a pinned version, the error
+names the nearest build to pin; or set CARAVAN_PERL=system to use the perl on
+PATH.
+
+If neither CARAVAN_PERL nor .perl-version names a perl, a project uses the perl
+on PATH. If that perl doesn't meet the cpanfile's requires 'perl', Caravan
+picks an installed perl that does, or downloads one unless downloads are off.
+Write the version as '5.036' or 'v5.36.0', not '5.36'. If you chose the perl
+with CARAVAN_PERL or .perl-version, it must meet requires 'perl' too: Caravan
+fails rather than pick another.
+
 plenv also reads .perl-version. If plenv lacks that version, plain perl through
 plenv fails in the project: use caravan run or caravan exec, or install that
 version in plenv too.";
@@ -1264,7 +1379,11 @@ relocatable-perl package.";
 pub(crate) const PERL_INSTALL_LONG: &str = "Download a ready-to-use perl into ~/.caravan/perls.
 
 There's nothing to do if Caravan already has a perl of that version: for 5.44,
-any 5.44 it has. caravan perl list --available lists the versions there are.";
+any 5.44 it has. caravan perl list --available lists the versions there are.
+
+Caravan checks each download against the SHA-256 checksum on GitHub. If a
+release has no published checksum, Caravan records the first download's
+checksum and refuses a different file later (--no-verify accepts it).";
 
 pub(crate) const PERL_INSTALL_EXAMPLES: &str = "Examples:
   caravan perl install 5.44       The newest 5.44, if caravan has no 5.44

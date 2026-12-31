@@ -160,6 +160,7 @@ pre code, samp { font: inherit }
 .step pre span { display: inline-block; vertical-align: top; max-width: 100%; padding-left: 2.5ch; text-indent: -2.5ch }
 .step pre span::before { content: "$"; margin-right: 1.5ch; font-weight: 500 }
 samp { color: var(--muted); display: block; padding-left: 2.5ch; user-select: none; -webkit-user-select: none }
+.prompt { color: var(--muted); user-select: none; -webkit-user-select: none }
 
 /* Feature sections and comparisons */
 .band, .guide { padding-block: clamp(54px, 6vw, 92px) }

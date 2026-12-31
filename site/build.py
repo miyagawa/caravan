@@ -1,9 +1,10 @@
 """Build the generated pages of https://caravan.cpanmin.us.
 
-    python3 site/build.py --reference REF.json --readme README.md --out _site [--base /dev]
+    python3 site/build.py --reference REF.json --readme README.md --guides docs/guides --out _site [--base /dev]
 
 REF.json is `caravan generate json`'s output: the command reference, from the same
-source as the man pages. README.md gives the guides, compatibility and FAQ pages.
+source as the man pages. README.md gives the getting started and FAQ pages, and
+docs/guides/NAME.md the guides (/guides/NAME).
 With --base, the pages go under that path (the docs for the master branch, in
 /dev). --check DIR checks every internal link and anchor in DIR's pages.
 
@@ -36,12 +37,23 @@ GROUPS = [
 
 # The README's sections that become pages: (page, title, lead, the H2 sections)
 README_PAGES = [
-    ("guides", "Guides", "Everyday tasks and advanced setups, each with the commands to run.", ["Everyday tasks", "Advanced topics"]),
-    ("compatibility", "Compatibility", "Use Caravan in place of cpanm, cpm, Carton and Carmel, and switch an existing project.", ["Aliases for cpanm, cpm, Carton, and Carmel"]),
+    ("start", "Getting started", "Install Caravan, run a script, start a project, share it with your team and deploy it.", ["Installation", "Getting started"]),
     ("faq", "FAQ", "Short answers to common questions about Caravan.", ["FAQ"]),
 ]
 
-NAV = [("/start", "Getting started"), ("/guides", "Guides"), ("/commands/", "Commands"), ("/compatibility", "Compatibility"), ("/faq", "FAQ")]
+# The guides, in the order /guides lists them: docs/guides/NAME.md. Every file there must
+# be listed, so a new guide fails the build until it has a place here; a listed guide the
+# directory lacks (an older release's) is left out.
+GUIDES = ["migrating", "github-actions", "docker"]
+
+# Pages that moved: the old address sends the reader to the new one
+MOVED = [("compatibility", "/guides/migrating")]
+
+# README links to the site by its full address, which works on GitHub; on the site
+# they become the pages' own paths, under --base
+SITE_URL = "https://caravan.cpanmin.us"
+
+NAV = [("/start", "Getting started"), ("/guides/", "Guides"), ("/commands/", "Commands"), ("/faq", "FAQ")]
 
 
 def esc(s):
@@ -187,7 +199,7 @@ def text_html(text, linker, options=()):
 def layout(title, description, current, lead, body, toc, base, heading=None):
     tpl = (SITE / "_layout.html").read_text()
     nav = "\n".join(
-        f'      <a href="{"" if href == "/start" else base}{href}"{" aria-current=\"page\"" if href == current else ""}>{label}</a>' for href, label in NAV
+        f'      <a href="{base}{href}"{" aria-current=\"page\"" if href == current else ""}>{label}</a>' for href, label in NAV
     )
     toc_html = ""
     if toc:
@@ -398,6 +410,8 @@ def readme_pages(readme, linker, base):
                 if page and url[1:] in whole:
                     return f'href="{base}/{page}"'
                 return f'href="{base}/{page}{url}"' if page else f'href="{REPO}{url}"'
+            if url.startswith(SITE_URL + "/"):
+                return f'href="{base}{url[len(SITE_URL):]}"'
             if re.match(r"[a-z]+:", url) or url.startswith("/"):
                 return m.group(0)
             return f'href="{REPO}/blob/master/{url}"'
@@ -434,11 +448,79 @@ def readme_pages(readme, linker, base):
     return out
 
 
+def site_links(base):
+    """Links to https://caravan.cpanmin.us/... become the site's own paths, under base"""
+
+    def fix(h):
+        return re.sub(r'href="' + re.escape(SITE_URL) + r'(/[^"]*)"', lambda m: f'href="{base}{m.group(1)}"', h)
+
+    return fix
+
+
+def guide_pages(guides, linker, base, old_guides=False):
+    """docs/guides/NAME.md: a page each, and /guides listing them. A guide starts with
+    "# Title" and a paragraph, the page's lead; each "## " starts a section."""
+    files = {p.stem for p in Path(guides).glob("*.md")}
+    if files - set(GUIDES) and not old_guides:
+        sys.exit(f"site/build.py: {guides} has guides GUIDES doesn't list: {sorted(files - set(GUIDES))}")
+    fix = site_links(base)
+    out, rows = {}, []
+    # a release's guides can lack one that master has added
+    # a release's guides can also have one master has since renamed or dropped: it goes last
+    for name in [g for g in GUIDES if g in files] + sorted(files - set(GUIDES)):
+        text = (Path(guides) / f"{name}.md").read_text()
+        m = re.match(r"# ([^\n]+)\n\n(.+?)\n\n", text, re.S)
+        if not m:
+            sys.exit(f"site/build.py: {guides}/{name}.md doesn't start with '# Title' and a paragraph")
+        title, lead_md = m.group(1), m.group(2)
+        lead_text = re.sub(r"<[^>]+>", "", inline(lead_md))
+        sections, toc = [], []
+        for chunk in re.split(r"^(?=## )", text[m.end() :], flags=re.M):
+            if not chunk.startswith("## "):
+                if chunk.strip():
+                    sections.append(f"      <section>\n{render(chunk, linker, fix)}\n      </section>")
+                continue
+            head, _, rest = chunk.partition("\n")
+            head_html = inline(head[3:])
+            id_ = slug(head_html)
+            toc.append((id_, head_html))
+            sections.append(f'      <section id="{id_}">\n        <h2>{head_html}</h2>\n{render(rest, linker, fix)}\n      </section>')
+        lead = f'<p class="lead">{fix(linker.man_code(inline(lead_md)))}</p>'
+        out[f"guides/{name}"] = layout(f"{title} — Caravan", lead_text, "/guides/", lead, "\n\n".join(sections), toc, base, heading=esc(title))
+        rows.append(f'<tr><th><a href="{base}/guides/{name}">{esc(title)}</a></th><td>{esc(lead_text)}</td></tr>')
+    body = f'      <section>\n<div class="scroll"><table class="commands"><tbody>\n' + "\n".join(rows) + "\n</tbody></table></div>\n      </section>"
+    lead = '<p class="lead">Step-by-step guides for moving a project to Caravan, testing it in CI and deploying it.</p>'
+    out["guides/index"] = layout("Guides — Caravan", "Guides to migrating to Caravan, CI and deploys.", "/guides/", lead, body, [], base)
+    return out
+
+
+def moved_page(to):
+    """A page that sends the reader on to the page that took its place"""
+    return (
+        f'<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <title>Moved — Caravan</title>\n'
+        f'  <meta name="robots" content="noindex">\n  <link rel="canonical" href="{esc(to)}">\n  <meta http-equiv="refresh" content="0; url={esc(to)}">\n</head>\n'
+        f'<body>\n<p>This page has moved to <a href="{esc(to)}">{esc(to)}</a>.</p>\n</body>\n</html>\n'
+    )
+
+
+def fenced_block(m):
+    """A fenced block. In a console block, the "$ " prompts and the output are left out of
+    what the copy button copies: the output goes in <samp>, which site.js drops."""
+    code = m.group(2)
+    if m.group(1) == "console":
+        lines = code.rstrip("\n").split("\n")
+        code = "".join(
+            f'<span class="prompt">$ </span>{l[2:]}\n' if l.startswith("$ ") else ("\n" if not l else f"<samp>{l}</samp>")
+            for l in lines
+        )
+    return f'<div class="block columns-kept"><div class="scroll"><pre><code>{code}</code></pre></div></div>'
+
+
 def render(md, linker, fix_links):
     h = markdown().render(md)
     # sub-headings inside a section go down a level, with GitHub's anchors
     h = re.sub(r"<h([3-6])>(.*?)</h\1>", lambda m: f'<h3 id="{slug(m.group(2))}">{m.group(2)}</h3>', h)
-    h = re.sub(r"<pre><code[^>]*>(.*?)</code></pre>", lambda m: f'<div class="block columns-kept"><div class="scroll"><pre><code>{m.group(1)}</code></pre></div></div>', h, flags=re.S)
+    h = re.sub(r'<pre><code(?: class="language-(\w+)")?>(.*?)</code></pre>', fenced_block, h, flags=re.S)
     h = re.sub(r"<table>(.*?</table>)", r'<div class="scroll"><table class="readme">\1</div>', h, flags=re.S)
     h = linker.man_code(h)
     return fix_links(h)
@@ -479,6 +561,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--reference")
     ap.add_argument("--readme")
+    ap.add_argument("--guides")
+    ap.add_argument("--release-guides", action="store_true", help="the guides are a release's: don't require GUIDES to list them all")
     ap.add_argument("--out")
     ap.add_argument("--base", default="")
     ap.add_argument("--check")
@@ -502,13 +586,18 @@ def main():
     linker.current = None
     for page, text in readme_pages(args.readme, linker, args.base).items():
         write(out, f"{page}.html", text)
+    if args.guides:
+        for page, text in guide_pages(args.guides, linker, args.base, args.release_guides).items():
+            write(out, f"{page}.html", text)
+    for page, to in MOVED:
+        write(out, f"{page}.html", moved_page(args.base + to))
     if args.base:
         rows = "\n".join(
             f'<tr><th><a href="{args.base}{href}">{label}</a></th><td>{about}</td></tr>'
             for href, label, about in [
-                ("/guides", "Guides", "Everyday tasks and advanced setups"),
+                ("/start", "Getting started", "Install Caravan, run a script, start and deploy a project"),
+                ("/guides/", "Guides", "Migrating from Carton and Carmel, GitHub Actions and Docker"),
                 ("/commands/", "Commands", "Every command, with its options and examples"),
-                ("/compatibility", "Compatibility", "cpanm, cpm, Carton and Carmel"),
                 ("/faq", "FAQ", "Common questions"),
             ]
         )
