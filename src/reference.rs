@@ -37,57 +37,57 @@ const fn internal(env: &'static str, doc: &'static str) -> Setting {
 
 pub(crate) const SETTINGS: &[Setting] = &[
     // where Caravan keeps things
-    user(Some("CARAVAN_HOME"), None, "", "~/.caravan", "caravan's home: builds, perls, script and tool environments, caches. A relative path is taken against the directory Caravan starts in; empty is unset."),
-    user(Some("CARAVAN_CACHE_DIR"), None, "", "$CARAVAN_HOME/cache", "Downloads and indexes. Relative and empty as for CARAVAN_HOME. Caravan keeps each downloaded CPAN archive in dists/ and doesn't download it again unless the copy fails its checksum or doesn't unpack: on CPAN, a file name such as MIYAGAWA/Plack-1.0057.tar.gz always means the same file. If a private mirror replaces an archive with a different file of the same name, delete that file (or the whole dists/ directory) and run caravan lib install --reinstall MODULE with the same index (until then, Caravan reuses its build of the old archive). In a project, cpanfile.snapshot.sha256 still has the old checksum, so caravan install refuses the new archive and names it: once you've checked the archive, delete its line from cpanfile.snapshot.sha256 and run caravan install again."),
-    user(Some("CARAVAN_LOG_DIR"), None, "", "the run's work directory, $CARAVAN_HOME/work/<run>", "Where each run's build logs go: a directory of the run's own in it, with build.log (the run's header and timeline) and a log for each distribution it builds (Foo-1.0.log). For CI to keep as artifacts; Caravan never removes them, unlike the work directories it removes after 7 days. Relative and empty as for CARAVAN_HOME."),
-    user(Some("CARAVAN_TOOL_BIN_DIR"), None, "", "$CARAVAN_HOME/bin when CARAVAN_HOME is set, else $XDG_BIN_HOME, else ~/.local/bin", "Where caravan tool install puts the tools' commands."),
-    user(Some("CARAVAN_CPANFILE"), None, "--cpanfile", "cpanfile", "The cpanfile for the project commands (install, add, remove, update, exec, run, list, tree, info, look, audit, diff, package, test-deps), as --cpanfile names it: FILE.snapshot is its snapshot. A relative path is from the current directory, and Caravan doesn't look for it in parent directories: to run commands from a subdirectory, export an absolute path (export CARAVAN_CPANFILE=\"$PWD/cpanfile.linux\"). If you pass --cpanfile, it wins; an empty value is unset. When the cpanfile comes from the variable, install, add, remove, update, audit and package print \"Using FILE (from CARAVAN_CPANFILE)\" on stderr (the path, if it isn't in the current directory), unless you pass -q to the ones that take it. If you pass --cpanfile, they don't. If the file isn't there, the command fails. If the variable is set, a command that caravan exec or caravan run starts gets it as the absolute path of the cpanfile the run used (--cpanfile's, if you pass it), so a caravan it runs uses the same cpanfile from any directory. If it isn't set, they don't set it. caravan run --script and a script whose #! runs caravan run --script ignore it. The main CLI only: the aliases (caravan carton, carmel, cpm, cpanm) don't read it, as the tools they stand for don't."),
+    user(Some("CARAVAN_HOME"), None, "", "`~/.caravan`", "caravan's home: builds, perls, script and tool environments, caches. A relative path is taken against the directory Caravan starts in; empty is unset."),
+    user(Some("CARAVAN_CACHE_DIR"), None, "", "`$CARAVAN_HOME/cache`", "Downloads and indexes. Relative and empty as for CARAVAN_HOME. Caravan keeps each downloaded CPAN archive in `dists/` and doesn't download it again unless the copy fails its checksum or doesn't unpack: on CPAN, a file name such as `MIYAGAWA/Plack-1.0057.tar.gz` always means the same file. If a private mirror replaces an archive with a different file of the same name, delete that file (or the whole `dists/` directory) and run caravan lib install --reinstall MODULE with the same index (until then, Caravan reuses its build of the old archive). In a project, cpanfile.snapshot.sha256 still has the old checksum, so caravan install refuses the new archive and names it: once you've checked the archive, delete its line from cpanfile.snapshot.sha256 and run caravan install again."),
+    user(Some("CARAVAN_LOG_DIR"), None, "", "the run's work directory, `$CARAVAN_HOME/work/<run>`", "Where each run's build logs go: a directory of the run's own in it, with build.log (the run's header and timeline) and a log for each distribution it builds (`Foo-1.0.log`). For CI to keep as artifacts; Caravan never removes them, unlike the work directories it removes after 7 days. Relative and empty as for CARAVAN_HOME."),
+    user(Some("CARAVAN_TOOL_BIN_DIR"), None, "", "`$CARAVAN_HOME/bin` when CARAVAN_HOME is set, else `$XDG_BIN_HOME`, else `~/.local/bin`", "Where caravan tool install puts the tools' commands."),
+    user(Some("CARAVAN_CPANFILE"), None, "--cpanfile", "`cpanfile`", "The cpanfile for the project commands (install, add, remove, update, exec, run, list, tree, info, look, audit, diff, package, test-deps), as --cpanfile names it: `FILE.snapshot` is its snapshot. A relative path is from the current directory, and Caravan doesn't look for it in parent directories: to run commands from a subdirectory, export an absolute path (`export CARAVAN_CPANFILE=\"$PWD/cpanfile.linux\"`). If you pass --cpanfile, it wins; an empty value is unset. When the cpanfile comes from the variable, install, add, remove, update, audit and package print `Using FILE (from CARAVAN_CPANFILE)` on stderr (the path, if it isn't in the current directory), unless you pass `-q` to the ones that take it. If you pass --cpanfile, they don't. If the file isn't there, the command fails. If the variable is set, a command that caravan exec or caravan run starts gets it as the absolute path of the cpanfile the run used (--cpanfile's, if you pass it), so a caravan it runs uses the same cpanfile from any directory. If it isn't set, they don't set it. caravan run --script and a script whose `#!` line runs caravan run --script ignore it. The main CLI only: the aliases (caravan carton, carmel, cpm, cpanm) don't read it, as the tools they stand for don't."),
     // perl
-    user(Some("CARAVAN_PERL"), None, "--perl", ".perl-version, else the perl on PATH", "The perl to use, as a version (5.44) or a path."),
-    user(Some("CARAVAN_NO_PERL_DOWNLOAD"), Some("perl.download"), "", "downloads allowed", "CARAVAN_NO_PERL_DOWNLOAD=1 (download = false) never downloads a perl on its own: a missing perl, or a requires 'perl' no installed perl meets, is an error, and Caravan doesn't ask GitHub for the list of perls. caravan perl install still works. CARAVAN_NO_PERL_DOWNLOAD=0 overrides caravan.toml."),
-    user(Some("CARAVAN_GITHUB_TOKEN"), None, "", "none", "A GitHub token for GitHub's API, which Caravan asks for the list of ready-to-use perls: for CI that hits GitHub's limit for anonymous requests. Caravan sends it only to api.github.com, and never sends GITHUB_TOKEN or GH_TOKEN."),
+    user(Some("CARAVAN_PERL"), None, "--perl", ".perl-version, else the perl on PATH", "The perl to use, as a version (`5.44`) or a path."),
+    user(Some("CARAVAN_NO_PERL_DOWNLOAD"), Some("perl.download"), "", "downloads allowed", "If you set `CARAVAN_NO_PERL_DOWNLOAD=1` (`download = false`), Caravan never downloads a perl on its own: a missing perl, or a `requires 'perl'` no installed perl meets, is an error, and Caravan doesn't ask GitHub for the list of perls. caravan perl install still works. Set it to `0` to override caravan.toml."),
+    user(Some("CARAVAN_GITHUB_TOKEN"), None, "", "none", "A GitHub token for GitHub's API, which Caravan asks for the list of ready-to-use perls: for CI that hits GitHub's limit for anonymous requests. Caravan sends it only to `api.github.com`, and never sends GITHUB_TOKEN or GH_TOKEN."),
     // package indexes
-    user(Some("CARAVAN_INDEX"), Some("index.url"), "-i, --index", "none", "Package indexes to ask before the default, each a CPAN-style mirror or a directory with modules/02packages.details.txt.gz: comma-separated URLs or directories in the environment, an [[index]] entry each in caravan.toml. A cpanfile's mirror 'URL'; line adds one too. The command line's, the environment's, the cpanfile's and caravan.toml's join one list, in that order. If a private index lists a module, it owns it: if that index doesn't have the version you asked for, Caravan fails instead of trying public CPAN. If public CPAN is the default and no index lists a module, Caravan looks it up on public CPAN services, so its name leaves the machine. Caravan keeps a copy of each index. On a run that looks modules up, it asks the server whether the index has changed (see CARAVAN_INDEX_MAX_AGE), which takes a few milliseconds when nothing changed, so it finds a module published a moment ago. The main CLI only."),
-    user(Some("CARAVAN_DEFAULT_INDEX"), Some("index.default"), "--default-index", "public CPAN", "The index that replaces public CPAN (in caravan.toml: an [[index]] with default = true). With it, no module or release name goes to cpanmetadb or MetaCPAN. The main CLI only."),
-    user(None, Some("index.name"), "", "", "An [[index]] entry's name, for [sources] to refer to."),
-    user(None, Some("index.explicit"), "", "false", "true: the index is asked only for the modules [sources] pins to it, such as a vendor's index for one SDK: \"Vendor::SDK\" = { index = \"vendor\" } in [sources]."),
-    user(None, Some("sources"), "", "", "Modules that come from one index alone: \"Corp::Util\" = { index = \"corp\" }."),
+    user(Some("CARAVAN_INDEX"), Some("index.url"), "-i, --index", "none", "Package indexes to ask before the default, each a CPAN-style mirror or a directory with `modules/02packages.details.txt.gz`: comma-separated URLs or directories in the environment, an `[[index]]` entry each in caravan.toml. A cpanfile's `mirror 'URL';` line adds one too. The command line's, the environment's, the cpanfile's and caravan.toml's join one list, in that order. If a private index lists a module, it owns it: if that index doesn't have the version you asked for, Caravan fails instead of trying public CPAN. If public CPAN is the default and no index lists a module, Caravan looks it up on public CPAN services, so its name leaves the machine. Caravan keeps a copy of each index. On a run that looks modules up, it asks the server whether the index has changed (see CARAVAN_INDEX_MAX_AGE), which takes a few milliseconds when nothing changed, so it finds a module published a moment ago. The main CLI only."),
+    user(Some("CARAVAN_DEFAULT_INDEX"), Some("index.default"), "--default-index", "public CPAN", "The index that replaces public CPAN (in caravan.toml: an `[[index]]` with `default = true`). With it, no module or release name goes to cpanmetadb or MetaCPAN. The main CLI only."),
+    user(None, Some("index.name"), "", "", "An `[[index]]` entry's name, for `[sources]` to refer to."),
+    user(None, Some("index.explicit"), "", "`false`", "If `true`, Caravan asks the index only for the modules `[sources]` pins to it, such as a vendor's index for one SDK: `\"Vendor::SDK\" = { index = \"vendor\" }` in `[sources]`."),
+    user(None, Some("sources"), "", "", "Modules that come from one index alone: `\"Corp::Util\" = { index = \"corp\" }`."),
     Setting { env: Some("CARAVAN_MIRROR"), toml: None, flags: "", default: "", doc: "Use CARAVAN_INDEX or CARAVAN_DEFAULT_INDEX.", kind: Kind::Removed },
     Setting { env: Some("CARAVAN_MIRROR_ONLY"), toml: None, flags: "", default: "", doc: "Use CARAVAN_DEFAULT_INDEX.", kind: Kind::Removed },
     // what to install
-    user(Some("CARAVAN_COOLDOWN"), Some("install.cooldown"), "--cooldown", "none", "Skip releases younger than this, to lower the risk of a compromised upload: 90s, 30m, 12h or 3d (up to 7d). A bare number is days. If you set it to 0, Caravan turns caravan.toml's cooldown off; set but empty is the same as unset. Caravan applies it in install, add, remove, update, prune, list --outdated, audit --fix, test-deps, lib install and the aliases. Caravan doesn't hold back the versions already in the snapshot, exact pins (== 0.30), dist, url and git sources, or a DarkPAN's releases, which have no known upload date. If Caravan can't find a public CPAN release's upload date, it holds the release back."),
+    user(Some("CARAVAN_COOLDOWN"), Some("install.cooldown"), "--cooldown", "none", "Skip releases younger than this, to lower the risk of a compromised upload: `90s`, `30m`, `12h` or `3d` (up to `7d`). A bare number is days. If you set it to `0`, Caravan turns caravan.toml's cooldown off; set but empty is the same as unset. Caravan applies it in install, add, remove, update, prune, list --outdated, audit --fix, test-deps, lib install and the aliases. Caravan doesn't hold back the versions already in the snapshot, exact pins (`== 0.30`), `dist`, `url` and `git` sources, or a DarkPAN's releases, which have no known upload date. If Caravan can't find a public CPAN release's upload date, it holds the release back."),
     user(Some("CARAVAN_COOLDOWN_EXEMPT"), Some("install.cooldown-exempt"), "--cooldown-exempt", "none", "Modules or distributions the cooldown doesn't hold back (comma-separated in the environment, a list in caravan.toml). Empty exempts nothing."),
     user(Some("CARAVAN_FEATURES"), Some("install.features"), "--feature, --all-features, --no-features", "none", "The cpanfile features to install (comma-separated in the environment). Empty selects none. The main CLI's project commands only."),
     Setting { env: Some("CARAVAN_TEST"), toml: None, flags: "", default: "", doc: "Project installs don't run dependencies' tests. Run caravan test-deps.", kind: Kind::Removed },
-    user(Some("CARAVAN_PURE_PERL"), Some("install.pure-perl"), "--pure-perl, --no-pure-perl", "off, unless PUREPERL_ONLY=1 is in PERL_MM_OPT", "1 (true) builds without compiled XS where a distribution can. It overrides PUREPERL_ONLY=1 in PERL_MM_OPT (or --pureperl-only in PERL_MB_OPT), which turns pure-Perl on when it's unset. The main CLI's project commands only."),
-    user(Some("CARAVAN_LOCK_TEST_DEPS"), Some("install.lock-test-deps"), "", "off", "1 (true) makes caravan install and caravan update pin what the dependencies' tests need in cpanfile.snapshot, for caravan test-deps to run their suites with; 0 (false) doesn't, and the next install drops those entries. Set it in caravan.toml, so everyone who installs the project agrees; the variable is for one CI job. --frozen installs skip the test-only modules. The main CLI's project commands only."),
+    user(Some("CARAVAN_PURE_PERL"), Some("install.pure-perl"), "--pure-perl, --no-pure-perl", "off, unless `PUREPERL_ONLY=1` is in PERL_MM_OPT", "If `1` (`true`), Caravan builds without compiled XS where a distribution can. It overrides `PUREPERL_ONLY=1` in PERL_MM_OPT (or `--pureperl-only` in PERL_MB_OPT): if it's unset and one of those is there, Caravan builds pure-Perl. The main CLI's project commands only."),
+    user(Some("CARAVAN_LOCK_TEST_DEPS"), Some("install.lock-test-deps"), "", "off", "If `1` (`true`), caravan install and caravan update pin what the dependencies' tests need in cpanfile.snapshot, for caravan test-deps to run their suites with. If `0` (`false`), they don't, and the next install drops those entries. Set it in caravan.toml, so everyone who installs the project agrees; the variable is for one CI job. --frozen installs skip the test-only modules. The main CLI's project commands only."),
     // building
-    user(Some("CARAVAN_DISTROPREFS"), Some("install.distroprefs"), "", "vendor/prefs only", "More directories of CPAN.pm distroprefs, read after the project's vendor/prefs: colon-separated in the environment (such as ~/.cpan/prefs), a list relative to caravan.toml's directory in caravan.toml."),
-    user(Some("CARAVAN_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, to find out whether one of them breaks a build: comma-separated in the environment, a list in caravan.toml. The name \"all\" turns them all off. If the variable is set but empty, it clears caravan.toml's list. If a name isn't one of the names below, Caravan warns and ignores it."),
-    user(Some("CARAVAN_ENABLE"), Some("install.enable"), "", "none", "Build shortcuts to turn on that are off by default, because they are new: comma-separated in the environment, a list in caravan.toml. The name \"all\" turns them all on. If the variable is set but empty, it clears caravan.toml's list. If CARAVAN_DISABLE (install.disable) names a shortcut too, or \"all\", it stays off. If a name isn't one of the names below, Caravan warns and ignores it."),
-    user(Some("CARAVAN_SHOW_LOGS"), Some("install.show-logs"), "--show-logs, --no-show-logs", "on when stderr isn't a terminal, and for the main CLI", "1 (true) shows the end of a failed build's log, 0 (false) hides it. caravan cpanm shows it only when this is 1, and otherwise says where build.log is, as cpanm does."),
-    user(Some("CARAVAN_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "", "300", "Seconds a configure step may go without output before Caravan stops it; 0 means no limit."),
-    user(Some("CARAVAN_BUILD_TIMEOUT"), Some("install.build-timeout"), "", "3600", "Seconds a build step may go without output before Caravan stops it; 0 means no limit."),
-    user(Some("CARAVAN_TEST_TIMEOUT"), Some("install.test-timeout"), "", "1800", "Seconds a test step may go without output before Caravan stops it; 0 means no limit. For caravan lib install -t, and for each suite caravan test-deps runs (its --timeout wins)."),
-    user(Some("CARAVAN_RETRIES"), Some("install.retries"), "", "2", "How many more times Caravan tries a download or index fetch that failed in a way that can pass (a 5xx or 429 answer, a timeout, a dropped connection). 0 never tries again."),
-    user(Some("CARAVAN_INDEX_MAX_AGE"), Some("install.index-max-age"), "", "0", "How long Caravan uses its copy of a package index (a mirror's 02packages) without asking the server whether it has changed: a time such as 30m or 1h, or a number of seconds. 0 asks on every run that looks modules up, with a conditional request that downloads the index only when it changed. When the server can't be reached, Caravan uses the copy it has and says so."),
+    user(Some("CARAVAN_DISTROPREFS"), Some("install.distroprefs"), "", "`vendor/prefs` only", "More directories of CPAN.pm distroprefs, read after the project's `vendor/prefs`: colon-separated in the environment (such as `~/.cpan/prefs`), a list relative to caravan.toml's directory in caravan.toml."),
+    user(Some("CARAVAN_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, to find out whether one of them breaks a build: comma-separated in the environment, a list in caravan.toml. `all` turns them all off. If the variable is set but empty, it clears caravan.toml's list. If a name isn't one of the names below, Caravan warns and ignores it."),
+    user(Some("CARAVAN_ENABLE"), Some("install.enable"), "", "none", "Build shortcuts to turn on that are off by default, because they are new: comma-separated in the environment, a list in caravan.toml. `all` turns them all on. If the variable is set but empty, it clears caravan.toml's list. If CARAVAN_DISABLE (`install.disable`) names a shortcut too, or `all`, it stays off. If a name isn't one of the names below, Caravan warns and ignores it."),
+    user(Some("CARAVAN_SHOW_LOGS"), Some("install.show-logs"), "--show-logs, --no-show-logs", "on when stderr isn't a terminal, and for the main CLI", "If `1` (`true`), Caravan shows the end of a failed build's log; if `0` (`false`), it hides it. caravan cpanm shows it only when this is `1`, and otherwise says where build.log is, as cpanm does."),
+    user(Some("CARAVAN_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "", "`300`", "Seconds a configure step may go without output before Caravan stops it; `0` means no limit."),
+    user(Some("CARAVAN_BUILD_TIMEOUT"), Some("install.build-timeout"), "", "`3600`", "Seconds a build step may go without output before Caravan stops it; `0` means no limit."),
+    user(Some("CARAVAN_TEST_TIMEOUT"), Some("install.test-timeout"), "", "`1800`", "Seconds a test step may go without output before Caravan stops it; `0` means no limit. For caravan lib install -t, and for each suite caravan test-deps runs (its --timeout wins)."),
+    user(Some("CARAVAN_RETRIES"), Some("install.retries"), "", "`2`", "How many more times Caravan tries a download or index fetch that failed in a way that can pass (a 5xx or 429 answer, a timeout, a dropped connection). If `0`, Caravan never tries again."),
+    user(Some("CARAVAN_INDEX_MAX_AGE"), Some("install.index-max-age"), "", "`0`", "How long Caravan uses its copy of a package index (a mirror's 02packages) without asking the server whether it has changed: a time such as `30m` or `1h`, or a number of seconds. If `0`, Caravan asks on every run that looks modules up, with a conditional request that downloads the index only when it changed. When the server can't be reached, Caravan uses the copy it has and says so."),
     // checks
-    user(Some("CARAVAN_NO_INTEGRITY"), None, "", "checks on", "1 skips the archive checksum checks and updates. caravan.toml can't turn them off."),
-    user(Some("CARAVAN_VERIFY_PAUSE_SIGNATURES"), Some("install.verify-pause-signatures"), "", "false", "Whether a new archive from public CPAN must be listed in a CHECKSUMS file signed by PAUSE. If true, Caravan refuses an archive that isn't, such as a release deleted from CPAN. The keys are built into Caravan, so you don't need gpg. PAUSE changes its signing key about once a year, so update Caravan regularly. PAUSE signs an author's whole CHECKSUMS file again when it changes, so once the author uploads something, Caravan refuses their older releases too until you update. If false, Caravan compares a new archive with the CHECKSUMS file on www.cpan.org without checking the signature, and refuses it if the checksum is different. Either way, if cpanfile.snapshot.sha256 already has an archive's checksum, Caravan checks the archive against that alone. Caravan doesn't check archives from other package indexes against CHECKSUMS. If true, caravan audit checks the recorded checksums too. caravan help install says what to do when Caravan doesn't know the signing key."),
-    user(Some("CARAVAN_NO_AUDIT"), None, "", "checks on", "1 skips the security advisory checks of caravan update, caravan list --outdated and caravan diff. caravan audit still runs. caravan.toml can't turn them off."),
-    user(None, Some("audit.ignore.id"), "", "", "An [[audit.ignore]] entry acknowledges one security advisory: its id."),
+    user(Some("CARAVAN_NO_INTEGRITY"), None, "", "checks on", "If `1`, Caravan skips the archive checksum checks and updates. caravan.toml can't turn them off."),
+    user(Some("CARAVAN_VERIFY_PAUSE_SIGNATURES"), Some("install.verify-pause-signatures"), "", "`false`", "Whether a new archive from public CPAN must be listed in a CHECKSUMS file signed by PAUSE. If `true`, Caravan refuses an archive that isn't, such as a release deleted from CPAN. The keys are built into Caravan, so you don't need gpg. PAUSE changes its signing key about once a year, so update Caravan regularly. PAUSE signs an author's whole CHECKSUMS file again when it changes, so once the author uploads something, Caravan refuses their older releases too until you update. If `false`, Caravan compares a new archive with the CHECKSUMS file on `www.cpan.org` without checking the signature, and refuses it if the checksum is different. Either way, if cpanfile.snapshot.sha256 already has an archive's checksum, Caravan checks the archive against that alone. Caravan doesn't check archives from other package indexes against CHECKSUMS. If `true`, caravan audit checks the recorded checksums too. caravan help install says what to do when Caravan doesn't know the signing key."),
+    user(Some("CARAVAN_NO_AUDIT"), None, "", "checks on", "If `1`, Caravan skips the security advisory checks of caravan update, caravan list --outdated and caravan diff. caravan audit still runs. caravan.toml can't turn them off."),
+    user(None, Some("audit.ignore.id"), "", "", "An `[[audit.ignore]]` entry acknowledges one security advisory: its `id`."),
     user(None, Some("audit.ignore.reason"), "", "", "Why the advisory doesn't apply (required)."),
-    user(None, Some("audit.ignore.until"), "", "no end", "A date (YYYY-MM-DD): from then on the advisory is reported again."),
+    user(None, Some("audit.ignore.until"), "", "no end", "A date (`YYYY-MM-DD`): from then on the advisory is reported again."),
     // running
-    user(Some("CARAVAN_KEEP_PERL5LIB"), Some("exec.keep-perl5lib"), "", "off", "1 (true): caravan exec and caravan run keep the shell's PERL5LIB after the project's modules. 0 overrides caravan.toml."),
+    user(Some("CARAVAN_KEEP_PERL5LIB"), Some("exec.keep-perl5lib"), "", "off", "If `1` (`true`), caravan exec and caravan run keep the shell's PERL5LIB after the project's modules. Set it to `0` to override caravan.toml."),
     // other programs' variables Caravan reads
     user(Some("PERL_CARMEL_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "caravan carmel only: the cpanfile its commands use, as --cpanfile FILE. A relative path is from the current directory."),
     user(Some("PERL_CARTON_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "caravan carton only: the cpanfile its commands use, as --cpanfile FILE. A relative path is from the current directory."),
-    user(Some("https_proxy"), None, "", "none", "The proxy for https:// URLs (HTTPS_PROXY works too; lower case wins): http://[user:password@]host:port, or a SOCKS proxy (socks5://, socks5h://, socks4://, socks4a://). Caravan doesn't support https:// proxies."),
-    user(Some("http_proxy"), None, "", "none", "The proxy for http:// URLs (HTTP_PROXY works too)."),
+    user(Some("https_proxy"), None, "", "none", "The proxy for `https://` URLs (HTTPS_PROXY works too; lower case wins): `http://[user:password@]host:port`, or a SOCKS proxy (`socks5://`, `socks5h://`, `socks4://`, `socks4a://`). Caravan doesn't support `https://` proxies."),
+    user(Some("http_proxy"), None, "", "none", "The proxy for `http://` URLs (HTTP_PROXY works too)."),
     user(Some("all_proxy"), None, "", "none", "The proxy for both when the other two are unset (ALL_PROXY works too)."),
-    user(Some("no_proxy"), None, "", "none", "Comma-separated hosts reached without the proxy: a name covers its subdomains, an IP or CIDR block (10.0.0.0/8) its addresses, host:port that port only, * every host."),
-    user(Some("NETRC"), None, "", "~/.netrc", "The .netrc file with logins for private indexes and mirrors, to keep credentials out of the cpanfile and caravan.toml. A line such as machine darkpan.example.com login alice password s3cret gives one host's login. Caravan sends the first matching machine entry that has a password as HTTP Basic auth; a password in the URL wins. Unlike curl, Caravan ignores default entries, so the login doesn't go to every host. If group or others can read the file, Caravan ignores it (chmod 600 ~/.netrc). Caravan never writes passwords to build.log. Use https:// URLs: over plain http the password is sent unencrypted (Caravan warns)."),
+    user(Some("no_proxy"), None, "", "none", "Comma-separated hosts reached without the proxy: a name covers its subdomains, an IP or CIDR block (`10.0.0.0/8`) its addresses, `host:port` that port only, `*` every host."),
+    user(Some("NETRC"), None, "", "`~/.netrc`", "The `.netrc` file with logins for private indexes and mirrors, to keep credentials out of the cpanfile and caravan.toml. A line such as `machine darkpan.example.com login alice password s3cret` gives one host's login. Caravan sends the first matching `machine` entry that has a password as HTTP Basic auth; a password in the URL wins. Unlike curl, Caravan ignores `default` entries, so the login doesn't go to every host. If group or others can read the file, Caravan ignores it (`chmod 600 ~/.netrc`). Caravan never writes passwords to build.log. Use `https://` URLs: over plain http the password is sent unencrypted (Caravan warns)."),
     user(Some("SSL_CERT_FILE"), None, "", "the system's certificates", "A PEM file of CA certificates to trust besides Caravan's built-in ones (a company's, a TLS-inspecting proxy's). With it or SSL_CERT_DIR set, Caravan doesn't read the system's certificate store."),
     user(Some("SSL_CERT_DIR"), None, "", "the system's certificates", "Directories of PEM CA certificates, colon-separated, trusted as SSL_CERT_FILE's are."),
     // Caravan's own debugging and tests: docs/DESIGN.md
@@ -123,27 +123,27 @@ pub(crate) const SETTINGS: &[Setting] = &[
 /// unless the name turns it off: caravan-env(7) and caravan-toml(5) list them, Settings warns
 /// about any other name, and a test checks that the code asks only for these
 pub(crate) const DISABLE: &[(&str, &str)] = &[
-    ("static", "If a distribution's META says x_static_install: 1, Caravan builds it without running Makefile.PL or Build.PL."),
-    ("make-j", "Caravan passes -jN to make, from the build slots that are free."),
+    ("static", "If a distribution's META says `x_static_install: 1`, Caravan builds it without running Makefile.PL or Build.PL."),
+    ("make-j", "Caravan passes `-jN` to make, from the build slots that are free."),
     ("split-deps", "Caravan starts a build while its runtime-only dependencies are still installing."),
     ("config-first", "Caravan schedules first the dependencies that Makefile.PL or Build.PL needs to run."),
-    ("discover-first", "Caravan runs configure steps before builds, except a long C build (see long-first)."),
+    ("discover-first", "Caravan runs configure steps before builds, except a long C build (see `long-first`)."),
     ("xs-first", "Caravan builds C and XS distributions before pure-Perl ones."),
     ("long-first", "Caravan estimates a C build's time from the size of its C sources. If they come to 3 MB or more, as DBD-SQLite's do, the build competes for a build slot with the configure steps instead of waiting for them. If you turn it off, Caravan estimates every C build by the mean of the C builds in the run."),
-    ("efficiency-cores", "While a long C build runs (see long-first) on a Mac with efficiency cores, Caravan starts its other steps at utility QoS, so that macOS runs them mostly on the efficiency cores and leaves the performance cores to the long build. If long-first is off, this does nothing."),
+    ("efficiency-cores", "While a long C build runs (see `long-first`) on a Mac with efficiency cores, Caravan starts its other steps at utility QoS, so that macOS runs them mostly on the efficiency cores and leaves the performance cores to the long build. If `long-first` is off, this does nothing."),
     ("chain-first", "Within a priority level, Caravan runs first the step with the longest estimated chain of dependents waiting on it."),
-    ("static-early", "If a distribution's META says dynamic_config: 0, Caravan starts its dependencies as soon as it unpacks it."),
+    ("static-early", "If a distribution's META says `dynamic_config: 0`, Caravan starts its dependencies as soon as it unpacks it."),
     ("lookahead", "While builds run, Caravan fetches and unpacks, on 8 threads, the distributions that META files list as requirements."),
     ("cc-probe", "Caravan caches whether a C compiler works, for each perl and compiler."),
-    ("mm-shell", "Caravan has MakeMaker make directories with mkdir -p instead of perl. If you turn it off, mm-dirs and mm-noop are off too. Unix only, as are mm-dirs and mm-noop. All three are for the system make: they do nothing unless caravan-make is off."),
-    ("mm-dirs", "If a Makefile's rules for the blib directories are exactly MakeMaker's, Caravan makes the directories and their .exists files before make."),
-    ("mm-noop", "If a Makefile uses $(NOOP) only as a recipe line of its own, Caravan passes NOOP= to make."),
-    ("mm-perl", "Caravan tells MakeMaker which perl runs Makefile.PL (PERL= in PERL_MM_OPT), so that it doesn't start that perl again to check it."),
-    ("mm-make", "If gmake or gnumake is the same version of GNU make as make, Caravan runs Makefile.PL with MAKE set to that name, so that MakeMaker doesn't run make -v to find out which make it is. Unix only."),
+    ("mm-shell", "Caravan has MakeMaker make directories with `mkdir -p` instead of perl. If you turn it off, `mm-dirs` and `mm-noop` are off too. Unix only, as are `mm-dirs` and `mm-noop`. All three are for the system make: they do nothing unless `caravan-make` is off."),
+    ("mm-dirs", "If a Makefile's rules for the blib directories are exactly MakeMaker's, Caravan makes the directories and their `.exists` files before make."),
+    ("mm-noop", "If a Makefile uses `$(NOOP)` only as a recipe line of its own, Caravan passes `NOOP=` to make."),
+    ("mm-perl", "Caravan tells MakeMaker which perl runs Makefile.PL (`PERL=` in PERL_MM_OPT), so that it doesn't start that perl again to check it."),
+    ("mm-make", "If gmake or gnumake is the same version of GNU make as make, Caravan runs Makefile.PL with MAKE set to that name, so that MakeMaker doesn't run `make -v` to find out which make it is. Unix only."),
     ("quiet-cc", "Caravan hides clang's repeated warnings about perl's own headers."),
     ("par-unpack", "Caravan writes an archive's files in parallel when it unpacks it."),
     ("par-rollout", "Caravan copies builds into the install directory in parallel."),
-    ("distroprefs", "Caravan applies CPAN.pm distroprefs from vendor/prefs and CARAVAN_DISTROPREFS."),
+    ("distroprefs", "Caravan applies CPAN.pm distroprefs from `vendor/prefs` and CARAVAN_DISTROPREFS."),
     ("plenv-shim", "If perl on PATH is a plenv shim, caravan exec and caravan run put the bin directory of the perl plenv would pick ahead of it."),
 ];
 
@@ -277,7 +277,7 @@ pub(crate) fn env_doc() -> RefPage {
                 body.push_str(&format!(" Default: {}.", s.default));
             }
             if let Some(t) = s.toml {
-                body.push_str(&format!(" caravan.toml: {t}."));
+                body.push_str(&format!(" caravan.toml: `{t}`."));
             }
             if !s.flags.is_empty() {
                 body.push_str(&format!(" Overridden by {}.", s.flags));
@@ -296,7 +296,7 @@ pub(crate) fn env_doc() -> RefPage {
         intro: "Each setting is taken on its own from the highest level that sets it: the
 command line, then the environment, then the project's caravan.toml (see
 caravan-toml(5)), then the default. A list replaces a lower level's list. A switch
-set to 0 in the environment turns caravan.toml's off. Package indexes are the
+set to `0` in the environment turns caravan.toml's off. Package indexes are the
 exception: all the levels' join one list.
 
 To use a setting across several commands, export it:
@@ -324,7 +324,7 @@ pub(crate) fn toml_doc() -> RefPage {
                 body.push_str(&format!(" Default: {}.", s.default));
             }
             if let Some(e) = s.env {
-                body.push_str(&format!(" Environment: {e}."));
+                body.push_str(&format!(" Environment: `{e}`."));
             }
             if !s.flags.is_empty() {
                 body.push_str(&format!(" Command line: {}.", s.flags));
@@ -357,8 +357,8 @@ CI, the same defaults for the main CLI's settings. Commit it with the project.
   [sources]
   \"Corp::Util\" = { index = \"corp\" }
 
-To replace public CPAN with a mirror, add default = true to its [[index]]. To
-use an index only for the modules [sources] names, add explicit = true.
+To replace public CPAN with a mirror, add `default = true` to its `[[index]]`.
+To use an index only for the modules `[sources]` names, add `explicit = true`.
 
   [perl]
   download = false
@@ -533,7 +533,7 @@ mod tests {
     }
 
     fn default_of(env: &str) -> &'static str {
-        SETTINGS.iter().find(|s| s.env == Some(env)).unwrap().default
+        SETTINGS.iter().find(|s| s.env == Some(env)).unwrap().default.trim_matches('`')
     }
 
     #[test]
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(default_of("CARAVAN_BUILD_TIMEOUT"), t.build.to_string());
         assert_eq!(default_of("CARAVAN_TEST_TIMEOUT"), t.test.to_string());
         assert_eq!(default_of("CARAVAN_RETRIES"), crate::settings::RETRIES.to_string());
-        assert!(SETTINGS.iter().find(|s| s.env == Some("CARAVAN_COOLDOWN")).unwrap().doc.contains(&format!("up to {}d", crate::cooldown::MAX / 86400)));
+        assert!(SETTINGS.iter().find(|s| s.env == Some("CARAVAN_COOLDOWN")).unwrap().doc.contains(&format!("up to `{}d`", crate::cooldown::MAX / 86400)));
     }
 
     #[test]

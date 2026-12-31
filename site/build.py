@@ -81,10 +81,11 @@ def code_block(text, copy=True):
     return f'<div class="block columns-kept{extra}"><div class="scroll"><pre><code>{esc(text)}</code></pre></div></div>'
 
 
-def pairs(block):
+def pairs(block, min_rows=2):
     """The rows of a two-column block (an example and what it does, a familiar command and
     Caravan's), or None. A row's columns are two or more spaces apart; an indented line
-    goes on with the row above, and a line of one column is a row of its own."""
+    goes on with the row above, and a line of one column is a row of its own. A block needs
+    min_rows two-column rows to be a table."""
     rows = []
     for line in block:
         if not line.strip():
@@ -95,7 +96,7 @@ def pairs(block):
         m = re.match(r"(\S.*?\S)\s{2,}(\S.*)$", line)
         rows.append([m.group(1), m.group(2)] if m else [line.strip(), None])
     two = [r for r in rows if r[1] is not None]
-    return rows if len(two) >= 2 and len(two) * 2 >= len(rows) and rows[0][1] is not None else None
+    return rows if len(two) >= min_rows and len(two) * 2 >= len(rows) and rows[0][1] is not None else None
 
 
 def pairs_table(rows, linker, options, head=None):
@@ -161,9 +162,9 @@ class Linker:
         return re.sub(r"<code>man (caravan(?:-[a-z0-9]+)*)</code>", ref, s)
 
 
-def text_html(text, linker, options=()):
+def text_html(text, linker, options=(), min_rows=2):
     """Help text as HTML: paragraphs reflow; indented lines (examples, lists) stay as
-    written, as the man pages show them, and two-column ones become tables"""
+    written, as the man pages show them, and two-column ones become tables (see pairs)"""
     out, para, block = [], [], []
 
     def end_para():
@@ -175,7 +176,7 @@ def text_html(text, linker, options=()):
         while block and not block[-1].strip():
             block.pop()
         if block:
-            rows = pairs(block)
+            rows = pairs(block, min_rows)
             out.append(pairs_table(rows, linker, options) if rows else code_block("\n".join(block)))
             block.clear()
 
@@ -360,7 +361,7 @@ def alias_page(a, linker, base):
 
 
 def settings_page(s, linker, base):
-    items = "\n".join(f'<dt id="{esc(k)}"><a href="#{esc(k)}"><code>{esc(k)}</code></a></dt>\n<dd>{text_html(v, linker)}</dd>' for k, v in s["entries"])
+    items = "\n".join(f'<dt id="{esc(k)}"><a href="#{esc(k)}"><code>{esc(k)}</code></a></dt>\n<dd>{text_html(v, linker, min_rows=1)}</dd>' for k, v in s["entries"])
     title = "Environment variables" if s["section"] == "7" else "caravan.toml"
     body = (
         f'      <section id="description">\n{text_html(s["intro"], linker)}\n      </section>\n\n'

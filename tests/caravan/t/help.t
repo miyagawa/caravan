@@ -87,7 +87,7 @@ unlike $app->stdout, qr/--rollout|--local-lib|^\s+-L\b/m, "and -L DIR isn't (PER
 
 # the settings pages: caravan-env(7) and caravan-toml(5) as text, with the build shortcuts
 $app->run_ok("help", "env");
-like $app->stdout, qr/\Acaravan-env - .*^  CARAVAN_DISABLE\n.*^        make-j +Caravan passes -jN/ms, "caravan help env lists CARAVAN_DISABLE's names";
+like $app->stdout, qr/\Acaravan-env - .*^  CARAVAN_DISABLE\n.*^        make-j +Caravan passes `-jN`/ms, "caravan help env lists CARAVAN_DISABLE's names";
 $app->run_ok("help", "toml");
 like $app->stdout, qr/\Acaravan-toml - .*^  install.disable\n.*^        mm-noop +If a Makefile/ms, "caravan help toml lists install.disable's";
 $app->run("help", "env", "bogus");
