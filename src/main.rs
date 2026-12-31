@@ -25,6 +25,7 @@ mod errors;
 mod event;
 #[cfg(fuzzing)]
 pub mod fuzz;
+mod hash;
 mod help;
 mod http;
 mod index;

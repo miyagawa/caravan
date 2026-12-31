@@ -722,7 +722,7 @@ impl Engine {
 /// A local cpanfile url as a path (CpanFile::load made it absolute): its real path, so two
 /// urls naming one file (through a symlinked directory) are one source, and pin the same
 /// artifact. Another url as it is.
-pub(crate) fn local_url(url: &str) -> String {
+pub(crate) fn source_url(url: &str) -> String {
     match crate::http::file_url_path(url).and_then(Result::ok) {
         Some(p) => std::fs::canonicalize(&p).unwrap_or(p).display().to_string(),
         None => url.to_string(),

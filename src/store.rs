@@ -212,7 +212,7 @@ impl Artifact {
         self.target.as_deref()
     }
 
-    /// Whether it was built from `url`, a cpanfile `url` as `engine::local_url` gives it (a
+    /// Whether it was built from `url`, a cpanfile `url` as `engine::source_url` gives it (a
     /// URL, or a file's or directory's real path): by what it was made from, whoever asked
     /// for the build and however they named it; an older caravan's build by its target
     pub fn built_from(&self, url: &str) -> bool {
@@ -245,7 +245,7 @@ impl Artifact {
         if let (true, Some(want), Some(file)) = (self.pathname.is_empty(), &self.sha256, self.source_path().filter(|t| t.is_file())) {
             static SEEN: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
             let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
-            let got = seen.entry(file.to_path_buf()).or_insert_with(|| crate::perls::sha256_file(file).ok());
+            let got = seen.entry(file.to_path_buf()).or_insert_with(|| crate::hash::sha256_file(file).ok());
             return got.as_ref().is_none_or(|g| g == want);
         }
         match (&self.source_fingerprint, self.source_path().filter(|t| t.is_dir())) {
@@ -759,7 +759,7 @@ pub fn dir_fingerprint(dir: &Path) -> String {
     for f in &files {
         h.update(f.as_bytes());
     }
-    let f: String = h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let f: String = crate::hash::hex(&h.finalize()[..16]);
     seen.lock().unwrap().insert(dir.to_path_buf(), f.clone());
     f
 }
@@ -769,7 +769,7 @@ pub fn dir_fingerprint(dir: &Path) -> String {
 /// can change. The same archive's build stays, for whoever is using it.
 pub fn import_replaces(dest: &Path, sha256: Option<&str>) -> bool {
     let Some(ours) = sha256 else { return false };
-    let theirs = std::fs::read_to_string(dest.join(INSTALL_JSON)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["sha256"].as_str().map(String::from));
+    let theirs = crate::paths::read_json(&dest.join(INSTALL_JSON)).and_then(|v| v["sha256"].as_str().map(String::from));
     theirs.is_some_and(|t| t != ours)
 }
 

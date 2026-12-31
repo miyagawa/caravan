@@ -274,7 +274,7 @@ pub fn includes(ranges: &[String], version: &str) -> bool {
 fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &str) -> Result<Value> {
     // the copy we have, kept when a download comes back empty or cut short: a bad file in
     // its place would leave every later run without the feed
-    let cached = || std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let cached = || crate::paths::read_json(file);
     let before = if fetch == Fetch::Refresh { cached() } else { None };
     if fetch == Fetch::Refresh {
         match http.mirror(url, file) {

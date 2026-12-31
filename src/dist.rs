@@ -384,6 +384,12 @@ fn token_ends(b: &[u8]) -> Vec<Option<usize>> {
     ends
 }
 
+/// A dist's name without its version, from its release name ("JSON-PP-4.19" => "JSON-PP")
+pub(crate) fn name_of(distvname: &str) -> String {
+    DistnameInfo::new(&format!("{distvname}.tar.gz")).dist
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

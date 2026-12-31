@@ -1025,7 +1025,7 @@ impl<'a> Resolver<'a> {
     /// Not another release of a dist the project holds (`caravan run --with`): only its own
     /// (a release named without a version holds nothing by name)
     fn held_release(&self, distvname: &str) -> bool {
-        self.held.is_none_or(|h| h.dists.get(&crate::context::dist_name(distvname)).is_none_or(|v| v == distvname || split_distvname(v).1.is_none()))
+        self.held.is_none_or(|h| h.dists.get(&crate::dist::name_of(distvname)).is_none_or(|v| v == distvname || split_distvname(v).1.is_none()))
     }
 
     /// Whether the release `distvname`, with `provides`, fits every requirement on what it
@@ -1035,7 +1035,7 @@ impl<'a> Resolver<'a> {
     /// package itself a dist outside the project isn't the pick at all.
     pub(crate) fn accepts(&self, root: &Requirements, module: &str, distvname: &str, provides: &BTreeMap<String, Option<String>>) -> bool {
         let Some(held) = self.held else { return accepts_all(root, provides) };
-        let dist = crate::context::dist_name(distvname);
+        let dist = crate::dist::name_of(distvname);
         let ours = held.dists.get(&dist).is_some_and(|v| v == distvname);
         if !ours && held.packages.contains_key(module) {
             return false;

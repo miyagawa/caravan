@@ -667,7 +667,7 @@ impl Picker {
                         };
                         return dist(
                             d.map(|mut d| {
-                                d.asked = Some(crate::engine::local_url(url));
+                                d.asked = Some(crate::engine::source_url(url));
                                 d
                             }),
                             tally,

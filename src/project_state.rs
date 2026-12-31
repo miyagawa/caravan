@@ -160,7 +160,7 @@ impl Project {
 
 
 fn sha(p: &Path) -> Option<String> {
-    crate::perls::sha256_file(p).ok()
+    crate::hash::sha256_file(p).ok()
 }
 
 /// What env.json's `inputs` holds: the sha256 of the cpanfile and cpanfile.snapshot (null
@@ -168,9 +168,8 @@ fn sha(p: &Path) -> Option<String> {
 /// write, or the one there.
 pub(crate) fn inputs_with(ctx: &Ctx, snapshot: Option<&[u8]>) -> serde_json::Value {
     let p = ctx.project();
-    use sha2::Digest;
     let snap = match snapshot {
-        Some(b) => Some(sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>()),
+        Some(b) => Some(crate::hash::sha256_hex(b)),
         None => sha(&p.snapshot),
     };
     serde_json::json!({"cpanfile": sha(&p.cpanfile), "snapshot": snap})

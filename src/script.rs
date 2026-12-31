@@ -204,7 +204,7 @@ fn env_dir(cpanfile: &str) -> PathBuf {
         Some(v) => h.update(v.as_bytes()),
         None => h.update(path_perl().as_bytes()),
     }
-    let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let hex: String = crate::hash::hex(&h.finalize()[..8]);
     crate::dirs::caravan_home().join("scripts").join(hex)
 }
 
@@ -304,7 +304,7 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
     let ctx = Ctx::env_at(&dir);
     // installed, and still as installed: the project check (inputs, the perl, every build
     // still in the artifact repository), else installed again
-    let recorded = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let recorded = crate::paths::read_json(&env);
     if let Some(stale) = crate::project_state::check(&ctx, recorded.as_ref(), true) {
         use crate::project_state::Stale;
         // a new environment says what --auto guessed, before installing it: a misspelled
@@ -328,7 +328,7 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
             return code;
         }
         // built for the perl that runs the script, or it doesn't run
-        let built = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let built = crate::paths::read_json(&env);
         if let Some((version, arch, p, now)) = built.as_ref().and_then(|b| crate::project::other_perl(&ctx, &b["perl"])) {
             eprintln!(
                 "error: caravan run: the script's environment was built for perl {version} ({arch}), but the script would run with perl {} ({}) at {}.",
@@ -593,7 +593,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     ctx.pin_root = Some(root.clone());
     let extras = r.with.iter().filter_map(|s| with_spec(s).ok().map(|s| s.module)).collect();
     ctx.locked = Some(std::sync::Arc::new(crate::context::Locked::new(snapshot.clone(), format!("the project's {}", p.snapshot_name()), &p.snapshot_name(), extras)));
-    let recorded = std::fs::read_to_string(&env_json).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let recorded = crate::paths::read_json(&env_json);
     if let Some(stale) = crate::project_state::check(&ctx, recorded.as_ref(), true) {
         if !matches!(stale, crate::project_state::Stale::NotInstalled) {
             eprintln!("caravan run: the environment --with adds to the project is out of date: {}; installing it again", stale.reason(&ctx));
@@ -655,7 +655,7 @@ fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_
         h.update(perl[k].as_str().unwrap_or("").as_bytes());
         h.update(b"\0");
     }
-    let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let hex: String = crate::hash::hex(&h.finalize()[..8]);
     crate::dirs::caravan_home().join("scripts").join(hex)
 }
 

@@ -61,7 +61,7 @@ impl Engine {
         // a `url` or `git` dist: a directory or a checkout has no module or dist name to go by
         // before its META is read, so the source the cpanfile gives it names it
         let from = |o: &crate::cpanfile::ModuleOptions| {
-            dist.asked.is_some() && o.url.as_deref().map(local_url) == dist.asked || dist.git.is_some() && o.git.is_some() && o.git == dist.git && o.git_ref == dist.git_ref
+            dist.asked.is_some() && o.url.as_deref().map(source_url) == dist.asked || dist.git.is_some() && o.git.is_some() && o.git == dist.git && o.git_ref == dist.git_ref
         };
         cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || crate::module_name::to_dist(m) == dist.dist || pinned(o) || from(o))).map(|(_, o)| o)
     }
@@ -308,7 +308,7 @@ impl Engine {
             Some(got) => got == want,
             // an older build: the archive it was made from, if the download cache has it
             None => match dist.uris.iter().filter_map(|u| self.cache_entry(dist, u)).find(|f| f.is_file()) {
-                Some(f) => crate::perls::sha256_file(&f).is_ok_and(|got| &got == want),
+                Some(f) => crate::hash::sha256_file(&f).is_ok_and(|got| &got == want),
                 None => !required,
             },
         }

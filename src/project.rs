@@ -301,7 +301,7 @@ impl App {
                         let pin = if let Some(g) = &o.git {
                             Pin::Git(g.clone(), o.git_ref.clone(), self.git_rev_known(m, g, o.git_ref.as_deref()))
                         } else if let Some(u) = &o.url {
-                            Pin::Url(crate::engine::local_url(u))
+                            Pin::Url(crate::engine::source_url(u))
                         } else {
                             Pin::dist(o.dist.as_ref()?)
                         };

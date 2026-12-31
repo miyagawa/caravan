@@ -96,6 +96,7 @@ errors.rs               error: lines and usage errors
 dirs.rs                 CARAVAN_HOME, CARAVAN_CACHE_DIR and CARAVAN_LOG_DIR
 paths.rs                file names, and walks over the file tree
 clock.rs                seconds since the epoch, and dates
+hash.rs                 SHA-256 in hex
 locate.rs               finds a command's project and reads its caravan.toml
 alias.rs                caravan cpanm/cpm/carton/carmel: their arguments as a main-CLI command line
 help.rs                 clap definitions for custom-parsed commands, man page generation, alias help

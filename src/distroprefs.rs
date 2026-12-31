@@ -473,7 +473,7 @@ fn applied(d: &Doc) -> Applied {
             "patches" => {
                 for name in v.as_array().map(|xs| xs.iter().filter_map(scalar).collect::<Vec<_>>()).unwrap_or_default() {
                     let path = patch_candidates(d, &name).into_iter().find(|p| p.is_file());
-                    let sha256 = path.as_ref().and_then(|p| crate::perls::sha256_file(p).ok());
+                    let sha256 = path.as_ref().and_then(|p| crate::hash::sha256_file(p).ok());
                     a.patches.push(Patch { name, path, sha256 });
                 }
             }
@@ -499,14 +499,9 @@ fn applied(d: &Doc) -> Applied {
     if a.changes_build() {
         let patches: Vec<Value> = a.patches.iter().map(|p| p.sha256.clone().map(Value::from).unwrap_or_else(|| format!("missing:{}", p.name).into())).collect();
         let json = serde_json::json!({"disabled": a.disabled, "args": a.args, "env": a.env, "skip_test": a.skip_test, "patches": patches, "depends": a.depends}).to_string();
-        a.fingerprint = sha_hex(json.as_bytes(), 32);
+        a.fingerprint = crate::hash::sha256_prefix(json.as_bytes(), 32);
     }
     a
-}
-
-fn sha_hex(b: &[u8], n: usize) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(b).iter().take(n).map(|x| format!("{x:02x}")).collect()
 }
 
 /// The artifact key of a build: the cpanfile's build options' key, or with a recipe, one
@@ -518,7 +513,7 @@ pub fn build_key(cf: Option<&ModuleOptions>, pref: Option<&Applied>) -> Option<S
         None => (None, BTreeMap::new()),
     };
     let json = serde_json::json!({"configure_args": configure_args, "env": env, "distroprefs": p.fingerprint}).to_string();
-    Some(sha_hex(json.as_bytes(), 5))
+    Some(crate::hash::sha256_prefix(json.as_bytes(), 5))
 }
 
 /// The bytes of a patch file, gunzipped or bunzipped by its name

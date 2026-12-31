@@ -194,7 +194,7 @@ impl<'a> Look<'a> {
                         continue;
                     }
                     for e in edges.iter().filter(|e| provides(&e.module)) {
-                        by.push(By { dist: Some((crate::context::dist_name(&a.distname()), a.version_str())), module: e.module.clone(), phase: Some(phase_name(e.phases)), relationship: "requires".into(), requirement: e.req.clone(), feature: None });
+                        by.push(By { dist: Some((crate::dist::name_of(&a.distname()), a.version_str())), module: e.module.clone(), phase: Some(phase_name(e.phases)), relationship: "requires".into(), requirement: e.req.clone(), feature: None });
                     }
                 }
             }

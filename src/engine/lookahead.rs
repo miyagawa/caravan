@@ -118,7 +118,7 @@ impl Engine {
         // nothing of a forged archive is unpacked, where a good one goes next. The dist's own
         // fetch gets the same answer, and reports it
         if dist.pathname.as_ref().is_some_and(|p| self.checks_archive(p, uri)) {
-            let got = crate::perls::sha256_file(&dest).ok()?;
+            let got = crate::hash::sha256_file(&dest).ok()?;
             self.check_archive(dist, uri, &got)?.ok()?;
         }
         let udir = self.unpack_dir(name);

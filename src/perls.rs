@@ -4,8 +4,6 @@
 //! picks one directly: no shims.
 
 use anyhow::{anyhow, bail, Context, Result};
-use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use crate::context::Ctx;
@@ -752,7 +750,7 @@ fn fetch_perl(rel: &Release, spec: &str, verify: bool, tmp: &Path) -> Result<Pat
     if !crate::http::Http::new().download(&rel.url, &tarball)? {
         bail!("couldn't download {}", rel.url);
     }
-    let got = sha256_file(&tarball)?;
+    let got = crate::hash::sha256_file(&tarball)?;
     // the published digest, else the one recorded the first time this download was seen
     let mut known = KnownHashes::load();
     let expected = rel.sha256.clone().map(|s| (s, "published")).or_else(|| known.get(&rel.url).map(|s| (s, "recorded on first use")));
@@ -822,20 +820,6 @@ impl KnownHashes {
         self.map.insert(url.to_string(), serde_json::Value::String(sha.to_string()));
         let _ = crate::atomic::write_atomic(&self.path, serde_json::to_string_pretty(&self.map).unwrap_or_default(), false);
     }
-}
-
-pub fn sha256_file(path: &Path) -> Result<String> {
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// What `caravan perl list` says after a perl it lists that a command wouldn't simply pick: one

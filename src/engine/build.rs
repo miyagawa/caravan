@@ -207,54 +207,12 @@ impl Engine {
         // the install would
         let want_phases: Vec<&str> = if self.opts.notest { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
 
-        let mut deps = match &b.state.cpanfile {
-            Some(cf) => {
-                let feats = self.features_from(&cf.features, depth);
-                // a conflict in the cpanfile, between a feature and the rest or between
-                // phases, fails as CPAN::Meta::Requirements croaks in cpanm
-                let prereqs = match cf.prereqs_with(&feats) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        job.fail(&format!("{e:#}"), true);
-                        return Next::Done(w, DepOutcome::Failed);
-                    }
-                };
-                let reqs = match prereqs.merged_requirements(&want_phases, "requires", Some("the cpanfile")) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        job.fail(&e, true);
-                        return Next::Done(w, DepOutcome::Failed);
-                    }
-                };
-                *self.cpanfile_requirements.lock().unwrap() = Some(reqs);
-                // the cpanfile's requires merged above; its recommends and suggests here
-                match deps_from_prereqs(&prereqs, &want_phases, &self.opts.install_types) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        job.fail(&format!("the cpanfile: {e}"), true);
-                        return Next::Done(w, DepOutcome::Failed);
-                    }
-                }
+        let mut deps = match self.build_requirements(job, dir, dist, &b, depth, &want_phases) {
+            Ok(d) => d,
+            Err(e) => {
+                job.fail(&e, true);
+                return Next::Done(w, DepOutcome::Failed);
             }
-            // a dry run's dist whose configure failed: the plan is its META's requirements,
-            // not a MYMETA the failed Makefile.PL may have left half written
-            None if self.opts.scandeps && !b.state.configured_ok && !b.skip_configure => {
-                let feats = self.features_for(&b.meta, depth);
-                match b.meta.effective_prereqs(&feats).and_then(|p| deps_from_prereqs(&p, &want_phases, &self.opts.install_types)) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        job.fail(&format!("{}: {e}", dist.distvname), true);
-                        return Next::Done(w, DepOutcome::Failed);
-                    }
-                }
-            }
-            None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases, true) {
-                Ok(d) => d,
-                Err(e) => {
-                    job.fail(&format!("{}: {e}", dist.distvname), true);
-                    return Next::Done(w, DepOutcome::Failed);
-                }
-            },
         };
         if stuff.len() > 8 && stuff.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("Bundle::")) {
             deps.extend(bundle_deps(dir, stuff));
@@ -314,6 +272,28 @@ impl Engine {
         let distname = b.distname.clone();
         w.build = Some(b);
         self.deps_await(w, &distname, deps, false, Engine::build_ready)
+    }
+
+    /// The requirements of `phases`, from the cpanfile, the META or the MYMETA; Err: why they
+    /// can't be read or don't agree
+    fn build_requirements(&self, job: &mut Job, dir: &Path, dist: &Dist, b: &Build, depth: usize, phases: &[&str]) -> std::result::Result<Vec<Dep>, String> {
+        let of_dist = |e: String| format!("{}: {e}", dist.distvname);
+        if let Some(cf) = &b.state.cpanfile {
+            // a conflict in the cpanfile, between a feature and the rest or between
+            // phases, fails as CPAN::Meta::Requirements croaks in cpanm
+            let prereqs = cf.prereqs_with(&self.features_from(&cf.features, depth)).map_err(|e| format!("{e:#}"))?;
+            let reqs = prereqs.merged_requirements(phases, "requires", Some("the cpanfile"))?;
+            *self.cpanfile_requirements.lock().unwrap() = Some(reqs);
+            // the cpanfile's requires merged above; its recommends and suggests here
+            return deps_from_prereqs(&prereqs, phases, &self.opts.install_types).map_err(|e| format!("the cpanfile: {e}"));
+        }
+        // a dry run's dist whose configure failed: the plan is its META's requirements,
+        // not a MYMETA the failed Makefile.PL may have left half written
+        if self.opts.scandeps && !b.state.configured_ok && !b.skip_configure {
+            let feats = self.features_for(&b.meta, depth);
+            return b.meta.effective_prereqs(&feats).and_then(|p| deps_from_prereqs(&p, phases, &self.opts.install_types)).map_err(of_dist);
+        }
+        self.find_prereqs(job, dir, &b.meta, depth, phases, true).map_err(of_dist)
     }
 
     /// What the build needs is there: build, with the requirements it only needs at run

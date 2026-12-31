@@ -33,8 +33,8 @@ fn keep_reached(mut candidates: Vec<&SnapshotDist>, mut wants: Vec<(String, Stri
 /// The old snapshot's dists that `snap` has no release of, by distribution name: those the
 /// passes that keep old pins may add
 fn old_candidates<'a>(old: &'a Snapshot, snap: &Snapshot) -> Vec<&'a SnapshotDist> {
-    let have: HashSet<String> = snap.dists.iter().map(|n| crate::context::dist_name(&n.name)).collect();
-    old.dists.iter().filter(|d| !have.contains(&crate::context::dist_name(&d.name))).collect()
+    let have: HashSet<String> = snap.dists.iter().map(|n| crate::dist::name_of(&n.name)).collect();
+    old.dists.iter().filter(|d| !have.contains(&crate::dist::name_of(&d.name))).collect()
 }
 
 /// After the old pins are kept: one release of each dist in the snapshot. The passes never add
@@ -42,8 +42,8 @@ fn old_candidates<'a>(old: &'a Snapshot, snap: &Snapshot) -> Vec<&'a SnapshotDis
 pub(super) fn check_kept_one_release_each(snap: &Snapshot) -> Result<()> {
     let mut by_name: HashMap<String, &str> = HashMap::new();
     for d in &snap.dists {
-        if let Some(other) = by_name.insert(crate::context::dist_name(&d.name), &d.name) {
-            bail!("cpanfile.snapshot isn't written: it would pin two releases of {}, {other} and {}. This is a bug in caravan\n", crate::context::dist_name(&d.name), d.name);
+        if let Some(other) = by_name.insert(crate::dist::name_of(&d.name), &d.name) {
+            bail!("cpanfile.snapshot isn't written: it would pin two releases of {}, {other} and {}. This is a bug in caravan\n", crate::dist::name_of(&d.name), d.name);
         }
     }
     Ok(())
@@ -114,10 +114,10 @@ impl App {
             };
             // nor one the new snapshot's pin doesn't satisfy, which would contradict it
             let fits = |m: &String, r: &str| snap.find_module(m).is_none_or(|p| p.provides.get(m).is_some_and(|v| crate::engine::satisfy_version(v.as_deref().unwrap_or("0"), r)));
-            let old_by_name: HashMap<String, &SnapshotDist> = old.dists.iter().map(|d| (crate::context::dist_name(&d.name), d)).collect();
+            let old_by_name: HashMap<String, &SnapshotDist> = old.dists.iter().map(|d| (crate::dist::name_of(&d.name), d)).collect();
             let mut carried: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
             for n in snap.dists.iter() {
-                let Some(d) = old_by_name.get(&crate::context::dist_name(&n.name)).filter(|d| d.name != n.name) else { continue };
+                let Some(d) = old_by_name.get(&crate::dist::name_of(&n.name)).filter(|d| d.name != n.name) else { continue };
                 let edges: Vec<(String, String)> = d.requirements.iter().filter(|(m, r)| *m != "perl" && !n.requirements.contains_key(*m) && fits(m, r) && !on_core(m)).map(|(m, r)| (m.clone(), r.clone())).collect();
                 if !edges.is_empty() {
                     carried.insert(n.name.clone(), edges);

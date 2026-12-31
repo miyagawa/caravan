@@ -495,9 +495,8 @@ pub fn funlock(f: &File) {
 /// nothing is to be made in it, so it's a file named for the directory's path, under
 /// caravan's home, which every caravan of this user shares.
 pub fn open_dir_lock(dir: &Path) -> std::io::Result<File> {
-    use sha2::{Digest, Sha256};
     let real = std::fs::canonicalize(dir)?;
-    let key: String = Sha256::digest(real.to_string_lossy().to_lowercase().as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let key: String = crate::hash::sha256_prefix(real.to_string_lossy().to_lowercase(), 16);
     let locks = crate::dirs::caravan_home().join("locks");
     std::fs::create_dir_all(&locks)?;
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{key}.lock")))

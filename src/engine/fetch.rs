@@ -40,7 +40,7 @@ pub(super) fn archive_sha256(file: &Path) -> Option<String> {
     if let Some(h) = seen.lock().unwrap().get(file) {
         return Some(h.clone());
     }
-    let h = crate::perls::sha256_file(file).ok()?;
+    let h = crate::hash::sha256_file(file).ok()?;
     seen.lock().unwrap().insert(file.to_path_buf(), h.clone());
     Some(h)
 }
@@ -59,7 +59,7 @@ pub(crate) fn url_archive_is(url: &str, pathname: &str, sha256: Option<&str>, va
     let file = match crate::http::file_url_path(url) {
         Some(Ok(f)) => Some(f),
         Some(Err(_)) => None,
-        // a file's url as the pin has it (`local_url`): its path
+        // a file's url as the pin has it (`source_url`): its path
         None if !url.contains("://") => Some(PathBuf::from(url)),
         None if offline() => offline_archive(url, pathname),
         None => {
@@ -228,7 +228,7 @@ impl Engine {
 
                 crate::trace::mark(|| format!("fetched {name}"));
                 // the archive's hash: recorded in the artifact, and checked against the lock
-                match crate::perls::sha256_file(&file) {
+                match crate::hash::sha256_file(&file) {
                     Ok(got) => {
                         if let Some(p) = &dist.pathname
                             && self.checks.require_hashes

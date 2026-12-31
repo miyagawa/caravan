@@ -33,9 +33,7 @@ impl ModuleOptions {
             return None;
         }
         let json = serde_json::json!({"configure_args": self.configure_args, "env": self.env}).to_string();
-        use sha2::Digest;
-        let h = sha2::Sha256::digest(json.as_bytes());
-        Some(h.iter().take(5).map(|b| format!("{b:02x}")).collect())
+        Some(crate::hash::sha256_prefix(json, 5))
     }
 
     pub fn build_options_json(&self) -> serde_json::Value {

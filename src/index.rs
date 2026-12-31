@@ -404,8 +404,7 @@ pub fn cache_path_for(cache_dir: &Path, mirror: &str) -> PathBuf {
 /// The first 12 hex digits of `s`'s sha256: names a cache directory after something that
 /// mustn't appear in it (credentials) or doesn't fit (a long URL)
 pub(crate) fn short_hash(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
+    crate::hash::sha256_prefix(s, 6)
 }
 
 /// Whether `distfile`, `source`'s answer for `package`, is a PAUSE path (check_pause_path);

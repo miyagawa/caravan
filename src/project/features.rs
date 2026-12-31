@@ -100,7 +100,7 @@ impl App {
             }
             FeatureChoice::Default => default_features(&self.ctx, &names)?,
             FeatureChoice::Keep => {
-                let env = std::fs::read_to_string(self.ctx.project().env_json()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                let env = crate::paths::read_json(&self.ctx.project().env_json());
                 match env.as_ref().map(recorded_features) {
                     Some((last, true)) => (last.into_iter().filter(|n| names.contains(n)).collect(), FEATURES_EXPLICIT, "chosen by an earlier caravan install, in env.json".to_string()),
                     _ => default_features(&self.ctx, &names)?,

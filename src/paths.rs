@@ -51,3 +51,8 @@ fn sorted_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
     entries.sort_by_key(|e| e.file_name());
     entries
 }
+
+/// A JSON file's value; None when it can't be read or isn't JSON
+pub fn read_json(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}

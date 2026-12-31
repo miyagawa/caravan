@@ -127,11 +127,6 @@ pub(crate) struct Locked {
     pub(crate) held: Held,
 }
 
-/// A dist's name without its version, from its release name ("JSON-PP-4.19" => "JSON-PP")
-pub(crate) fn dist_name(distvname: &str) -> String {
-    crate::dist::DistnameInfo::new(&format!("{distvname}.tar.gz")).dist
-}
-
 impl Locked {
     /// `name`: what a conflict calls the snapshot ("the project's cpanfile.snapshot"),
     /// `snapshot_name` its file's name
@@ -175,7 +170,7 @@ impl Locked {
     fn held(snapshot: &crate::snapshot::Snapshot) -> Held {
         let mut held = Held::default();
         for d in &snapshot.dists {
-            let dist = dist_name(&d.name);
+            let dist = crate::dist::name_of(&d.name);
             for pkg in d.provides.keys() {
                 held.packages.entry(pkg.clone()).or_insert_with(|| dist.clone());
             }

@@ -10,7 +10,7 @@ impl App {
     /// The hash of the archive `a` was built from. One built before caravan recorded hashes: of
     /// the archive its own mirrors have in the download cache.
     fn archive_hash(&self, a: &Artifact) -> Option<String> {
-        a.sha256().map(String::from).or_else(|| self.cached_archives(a.pathname()).first().and_then(|f| crate::perls::sha256_file(f).ok()))
+        a.sha256().map(String::from).or_else(|| self.cached_archives(a.pathname()).first().and_then(|f| crate::hash::sha256_file(f).ok()))
     }
 
     /// The hashes cpanfile.snapshot.sha256 locks for these artifacts, so that the same bytes

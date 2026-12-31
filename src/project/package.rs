@@ -116,7 +116,7 @@ impl App {
                 }
             }
             if let Some(want) = want {
-                let got = crate::perls::sha256_file(&tmp);
+                let got = crate::hash::sha256_file(&tmp);
                 if !got.as_ref().is_ok_and(|h| h == want) {
                     let _ = std::fs::remove_file(&tmp);
                     bail!(
@@ -231,7 +231,7 @@ impl App {
             }
             let found = self.cached_archives(pathname);
             let source = match locked.get(&crate::dist::expand_pause_path(pathname)) {
-                Some(want) if !found.is_empty() => Some(found.iter().find(|p| crate::perls::sha256_file(p).is_ok_and(|h| h == *want)).cloned().ok_or_else(|| {
+                Some(want) if !found.is_empty() => Some(found.iter().find(|p| crate::hash::sha256_file(p).is_ok_and(|h| h == *want)).cloned().ok_or_else(|| {
                     anyhow!("No cached copy of {pathname} matches its hash in {} ({want})\n", self.integrity_path().display())
                 })?),
                 _ => found.into_iter().next(),

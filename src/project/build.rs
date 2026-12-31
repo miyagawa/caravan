@@ -407,48 +407,7 @@ impl App {
                 }
             }
             if !test_deps && stalled {
-                // the causes first: a module nothing can satisfy, before the dists that didn't
-                // build (one waiting on it shows up as "failed to build" too)
-                let mut lines: Vec<String> = missing
-                    .map
-                    .iter()
-                    .map(|(m, v)| {
-                        // and why it wants an older release than the latest
-                        let why: String = constraints.iter().filter(|c| &c.module == m).map(|c| format!("  {}: {}\n", show_req(&c.req), c.why)).collect();
-                        // lock-test-deps: whose tests it's for
-                        let tests: String = self.state.test_asked.borrow().get(m).map(|dists| format!("  {m} is needed by the tests of {} (lock-test-deps = true pins what the dependencies' tests need)\n", dists.join(", "))).unwrap_or_default();
-                        let said = self.explain_missing(m, v, mirror.as_deref());
-                        if said.is_empty() { said } else { said + &why + &tests }
-                    })
-                    .collect();
-                // caravan run --with: a module the project's versions narrow, which says what to do
-                let hint = self.locked().map(|l| &l.held).filter(|h| constraints.iter().any(|c| missing.map.contains_key(&c.module) && h.is_snapshot(&c.why))).map(|h| format!("{}\n", h.hint));
-                // the releases that need a newer perl than the cpanfile's, all at once: what
-                // a dependency of them is for shows as "wasn't built" below
-                lines.retain(|l| !l.is_empty());
-                lines.extend(self.explain_perl_too_new_releases());
-                // a dependency the engine found whose archive didn't download (the walk's
-                // missing modules say only that what they need failed): its cause, once
-                lines.extend(self.unexplained_fetch_failures(&missing));
-                lines.sort_by_key(|l| {
-                    if l.contains(" wasn't built: ") {
-                        2
-                    } else if l.contains(" failed to build\n") || l.contains(" didn't install\n") || l.contains(": its tests failed") {
-                        1
-                    } else {
-                        0
-                    }
-                });
-                lines.extend(hint);
-                // --frozen and a dist that asks, when it's configured, for a module the
-                // snapshot doesn't pin (Carton #252), where no error above says so
-                for (dist, deps) in self.state.failures.borrow().bailed.iter() {
-                    let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
-                    if let Some(e) = self.explain_frozen_unpinned(dist, &deps).filter(|e| !lines.contains(e)) {
-                        lines.push(e);
-                    }
-                }
-                let said = lines.concat();
+                let said = self.explain_stalled(&missing, &constraints, mirror.as_deref());
                 bail!("{said}{}", crate::pause::install_note(&said));
             }
             asked.extend(new.map.iter().map(|(m, v)| (m.clone(), v.clone())));
@@ -463,6 +422,52 @@ impl App {
             b.engine.seed(&merged, graph.picks());
             picked = Some(self.run_builder(b, self.targets(&new)).into_iter().collect());
         }
+    }
+
+    /// Why the engine couldn't build what's `missing`
+    fn explain_stalled(&self, missing: &Requirements, constraints: &[Constraint], mirror: Option<&str>) -> String {
+        // the causes first: a module nothing can satisfy, before the dists that didn't
+        // build (one waiting on it shows up as "failed to build" too)
+        let mut lines: Vec<String> = missing
+            .map
+            .iter()
+            .map(|(m, v)| {
+                // and why it wants an older release than the latest
+                let why: String = constraints.iter().filter(|c| &c.module == m).map(|c| format!("  {}: {}\n", show_req(&c.req), c.why)).collect();
+                // lock-test-deps: whose tests it's for
+                let tests: String = self.state.test_asked.borrow().get(m).map(|dists| format!("  {m} is needed by the tests of {} (lock-test-deps = true pins what the dependencies' tests need)\n", dists.join(", "))).unwrap_or_default();
+                let said = self.explain_missing(m, v, mirror);
+                if said.is_empty() { said } else { said + &why + &tests }
+            })
+            .collect();
+        // caravan run --with: a module the project's versions narrow, which says what to do
+        let hint = self.locked().map(|l| &l.held).filter(|h| constraints.iter().any(|c| missing.map.contains_key(&c.module) && h.is_snapshot(&c.why))).map(|h| format!("{}\n", h.hint));
+        // the releases that need a newer perl than the cpanfile's, all at once: what
+        // a dependency of them is for shows as "wasn't built" below
+        lines.retain(|l| !l.is_empty());
+        lines.extend(self.explain_perl_too_new_releases());
+        // a dependency the engine found whose archive didn't download (the walk's
+        // missing modules say only that what they need failed): its cause, once
+        lines.extend(self.unexplained_fetch_failures(missing));
+        lines.sort_by_key(|l| {
+            if l.contains(" wasn't built: ") {
+                2
+            } else if l.contains(" failed to build\n") || l.contains(" didn't install\n") || l.contains(": its tests failed") {
+                1
+            } else {
+                0
+            }
+        });
+        lines.extend(hint);
+        // --frozen and a dist that asks, when it's configured, for a module the
+        // snapshot doesn't pin (Carton #252), where no error above says so
+        for (dist, deps) in self.state.failures.borrow().bailed.iter() {
+            let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
+            if let Some(e) = self.explain_frozen_unpinned(dist, &deps).filter(|e| !lines.contains(e)) {
+                lines.push(e);
+            }
+        }
+        lines.concat()
     }
 }
 

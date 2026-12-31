@@ -89,7 +89,7 @@ impl App {
     /// A dist left to core: its module (the one named after it, else its first) and core's
     /// version of it
     pub(super) fn core_in_place(&self, d: &SnapshotDist) -> (String, String) {
-        let main = crate::module_name::from_dist(&crate::context::dist_name(&d.name));
+        let main = crate::module_name::from_dist(&crate::dist::name_of(&d.name));
         let module = if d.provides.contains_key(&main) { main } else { d.provides.keys().next().cloned().unwrap_or_default() };
         let core_v = self.running_core().get(&module).cloned().unwrap_or_default();
         (module, core_v)
