@@ -1355,6 +1355,7 @@ pub(crate) const RUN_EXAMPLES: &str = "Examples:
   caravan run --with Try::Tiny script.pl
   caravan run --auto script.pl                Guess the modules from script.pl's use lines
   caravan run --auto --dry-run script.pl      Print the guess only
+  caravan run --auto --write script.pl        Write the guess into script.pl
   caravan run --with Foo@../Foo -e 'use Foo'  A module from a local checkout
   #!/usr/bin/env -S caravan run --script      A script's first line";
 

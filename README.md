@@ -123,7 +123,7 @@ Installed 5 dists in 457ms (built 5)
 +------+---------+
 ```
 
-Caravan stops reading the list at a blank line or at `=cut`. If your list has blank lines or comments, use `=begin cpanfile` … `=end cpanfile`. When you run the script again, Caravan installs nothing and uses the same versions. If you want to run the script on its own, start it with `#!/usr/bin/env -S caravan run --script`. See [`caravan run`](https://caravan.cpanmin.us/commands/run).
+Caravan stops reading the list at a blank line or at `=cut`. If your list has blank lines or comments, use `=begin cpanfile` … `=end cpanfile`. To start the list from the script's `use` lines, run `caravan run --auto --write hello.pl`, then check what it wrote: it's a best guess. When you run the script again, Caravan installs nothing and uses the same versions. If you want to run the script on its own, start it with `#!/usr/bin/env -S caravan run --script`. See [`caravan run`](https://caravan.cpanmin.us/commands/run).
 
 ### Start a project
 
