@@ -305,7 +305,7 @@ Each command links to its page in the [command reference](https://caravan.cpanmi
 - [`caravan tree`](https://caravan.cpanmin.us/commands/tree): Show the dependency tree. Add `--invert` to see why a module is included.
 - [`caravan info`](https://caravan.cpanmin.us/commands/info): Show a module's pinned version, its requirements, and what requires it.
 - [`caravan look`](https://caravan.cpanmin.us/commands/look): Open a shell in a module's build directory.
-- [`caravan audit`](https://caravan.cpanmin.us/commands/audit): Check the snapshot for security advisories. Add `--fix` to fix them.
+- [`caravan audit`](https://caravan.cpanmin.us/commands/audit): Check the snapshot for security advisories. `caravan audit fix` upgrades what it can, and `caravan audit ack` acknowledges an advisory that doesn't affect your application.
 - [`caravan test-deps`](https://caravan.cpanmin.us/commands/test-deps): Run the test suites for your dependencies.
 - [`caravan package`](https://caravan.cpanmin.us/commands/package): Copy CPAN archives into `vendor/cache` for offline installs.
 
