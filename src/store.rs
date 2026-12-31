@@ -724,7 +724,7 @@ pub fn clean_source_copy(from: &Path, to: &Path) -> Result<()> {
         } else if t.is_symlink() {
             let _ = crate::platform::symlink(std::fs::read_link(&src)?, &dst);
         } else {
-            std::fs::copy(&src, &dst).with_context(|| format!("copying {}", src.display()))?;
+            copy_file(&src, &dst)?;
         }
     }
     Ok(())
@@ -915,7 +915,19 @@ fn copy_tree_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Recursive copy, keeping permissions and symlinks.
+/// A file copied with its permissions and its modification time. On Linux a copy otherwise has
+/// the time it was made: in a copied build, a Makefile could be older than its Makefile.PL, and
+/// make would then remake it and fail.
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    let context = || format!("copying {}", from.display());
+    std::fs::copy(from, to).with_context(context)?;
+    // setting it takes no write permission here; Windows' copy keeps it already
+    #[cfg(unix)]
+    std::fs::metadata(from).and_then(|m| std::fs::File::open(to)?.set_modified(m.modified()?)).with_context(context)?;
+    Ok(())
+}
+
+/// Recursive copy, keeping permissions, modification times and symlinks.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -929,7 +941,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
             let target = std::fs::read_link(&src)?;
             let _ = crate::platform::symlink(target, &dst);
         } else {
-            std::fs::copy(&src, &dst).with_context(|| format!("copying {}", src.display()))?;
+            copy_file(&src, &dst)?;
         }
     }
     Ok(())
@@ -1180,6 +1192,30 @@ mod import_tests {
         assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "fourth");
         let left: Vec<_> = std::fs::read_dir(store.join("AU")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, vec![std::ffi::OsString::from("Foo-1")]);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn copies_keep_file_times() {
+        let t = std::env::temp_dir().join(format!("caravan-copy-times-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let from = t.join("from");
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (f, secs) in [("Makefile.PL", 1_000_000_000), ("Makefile", 1_000_000_001), ("sub/Makefile", 1_000_000_002)] {
+            std::fs::write(from.join(f), f).unwrap();
+            std::fs::File::options().write(true).open(from.join(f)).unwrap().set_modified(at(secs)).unwrap();
+        }
+        // a release's files can be read-only
+        let mut perm = std::fs::metadata(from.join("Makefile.PL")).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(from.join("Makefile.PL"), perm).unwrap();
+        super::copy_tree(&from, &t.join("tree")).unwrap();
+        // this one leaves the top directory's Makefile out, as a build made it
+        super::clean_source_copy(&from, &t.join("source")).unwrap();
+        for (f, secs) in [("tree/Makefile.PL", 1_000_000_000), ("tree/Makefile", 1_000_000_001), ("tree/sub/Makefile", 1_000_000_002), ("source/Makefile.PL", 1_000_000_000)] {
+            assert_eq!(std::fs::metadata(t.join(f)).unwrap().modified().unwrap(), at(secs), "{f}");
+        }
         let _ = std::fs::remove_dir_all(&t);
     }
 
