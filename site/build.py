@@ -32,7 +32,7 @@ GROUPS = [
     ("Modules outside a project", ["lib"]),
     ("CPAN commands on your PATH", ["tool"]),
     ("Perls", ["perl"]),
-    ("Other", ["version"]),
+    ("Other", ["make", "version"]),
 ]
 
 # The README's sections that become pages: (page, title, lead, the H2 sections)

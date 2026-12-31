@@ -30,6 +30,7 @@ mod lib_info;
 mod lib_install;
 mod libs;
 mod log;
+mod make;
 mod meta;
 mod module_name;
 mod netrc;
@@ -263,6 +264,13 @@ enum Command {
     /// List, download and choose perl versions
     #[command(disable_help_flag = true)]
     Perl {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run a Makefile that ExtUtils::MakeMaker wrote, as make does
+    #[command(long_about = help::MAKE_LONG)]
+    Make {
+        /// Targets, NAME=value and make's options (-f FILE, -C DIR, -jN, -n, -s, -i)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -1310,6 +1318,15 @@ pub(crate) fn print_error(msg: impl std::fmt::Display) {
 
 fn main() -> ExitCode {
     platform::init();
+    // `caravan make`: make's own command line, run as it's given
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "make") {
+        let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+        // its help is caravan's
+        if !matches!(args.as_slice(), [a] if a == "--help" || a == "-h") {
+            return ExitCode::from(make::main(args) as u8);
+        }
+    }
     absolute_home_vars();
     trace::start();
     let code = platform::with_main_stack(real_main);
@@ -1745,6 +1762,7 @@ fn real_main() -> ExitCode {
         },
         // translated before the arguments are parsed (alias::translate)
         Command::Cpanm { .. } | Command::Carmel { .. } | Command::Carton { .. } | Command::Cpm { .. } => unreachable!("the front ends are aliases"),
+        Command::Make { args } => ExitCode::from(make::main(args) as u8),
         Command::Version => {
             print!("{}", help::command().render_version());
             ExitCode::SUCCESS

@@ -19,6 +19,7 @@ struct Inner {
     /// the project's caravan.toml; None: the command line and the environment alone
     file: Option<Arc<Config>>,
     disable: OnceLock<Vec<String>>,
+    enable: OnceLock<Vec<String>>,
     perl_download: OnceLock<(bool, String)>,
     cooldown: OnceLock<crate::cooldown::Policy>,
     timeouts: OnceLock<Result<Timeouts, String>>,
@@ -34,16 +35,18 @@ fn warn_unknown_names(list: &[String], from: &str) {
     for name in unknown_names(list) {
         let key = format!("{from}\0{name}");
         if !warned.contains(&key) {
-            let page = if from == "CARAVAN_DISABLE" { "caravan-env" } else { "caravan-toml" };
+            let page = if from.starts_with("CARAVAN_") { "caravan-env" } else { "caravan-toml" };
             crate::event::warn(&format!("warning: Caravan ignores `{name}` in {from}: it isn't a build shortcut (man {page} lists them)"));
             warned.push(key);
         }
     }
 }
 
-/// The names in a disable list that are neither `all` nor in `reference::DISABLE`
+/// The names in a disable or enable list that are neither `all` nor a build shortcut's
+/// (`reference::DISABLE` and `reference::ENABLE`: either list takes the names of both, so a
+/// shortcut can be named whichever way it is by default)
 fn unknown_names(list: &[String]) -> impl Iterator<Item = &str> {
-    list.iter().map(String::as_str).filter(|n| *n != "all" && !crate::reference::DISABLE.iter().any(|(k, _)| k == n))
+    list.iter().map(String::as_str).filter(|n| *n != "all" && !crate::reference::DISABLE.iter().chain(crate::reference::ENABLE).any(|(k, _)| k == n))
 }
 
 /// How many more times a download that failed in a way that can pass (a 5xx or 429, a
@@ -92,7 +95,7 @@ impl Settings {
     }
 
     fn new(file: Option<Arc<Config>>) -> Settings {
-        Settings(Arc::new(Inner { file, disable: OnceLock::new(), perl_download: OnceLock::new(), cooldown: OnceLock::new(), timeouts: OnceLock::new(), retries: OnceLock::new(), index_max_age: OnceLock::new() }))
+        Settings(Arc::new(Inner { file, disable: OnceLock::new(), enable: OnceLock::new(), perl_download: OnceLock::new(), cooldown: OnceLock::new(), timeouts: OnceLock::new(), retries: OnceLock::new(), index_max_age: OnceLock::new() }))
     }
 
     fn file(&self) -> Option<&Config> {
@@ -116,6 +119,28 @@ impl Settings {
             }
             list
         })
+    }
+
+    /// CARAVAN_ENABLE, else caravan.toml's `enable`, else none
+    pub fn enable(&self) -> &[String] {
+        self.0.enable.get_or_init(|| {
+            let env = env_list("CARAVAN_ENABLE").map(|l| (l, "CARAVAN_ENABLE".to_string()));
+            let file = self.file().and_then(|c| c.layer(&c.enable));
+            let from = env.as_ref().or(file.as_ref()).map(|(_, from)| from.clone());
+            let list = pick("install.enable", self.traced(), [env, file], vec![], |l| show_list(l));
+            if let Some(from) = from {
+                warn_unknown_names(&list, &from);
+            }
+            list
+        })
+    }
+
+    /// One of the names in `reference::ENABLE` (or all) is in CARAVAN_ENABLE or caravan.toml's
+    /// `enable`: a build shortcut that's off unless asked for. `disable` wins when it names
+    /// it too, or all.
+    pub fn enabled(&self, name: &str) -> bool {
+        debug_assert!(crate::reference::ENABLE.iter().any(|(n, _)| *n == name), "{name} isn't in reference::ENABLE");
+        self.enable().iter().any(|s| s == name || s == "all") && !self.disable().iter().any(|s| s == name || s == "all")
     }
 
     /// One of the names in `reference::DISABLE` (or all) is in CARAVAN_DISABLE or caravan.toml's
@@ -246,6 +271,7 @@ impl Settings {
     pub fn trace(&self) {
         crate::trace::mark(|| self.cooldown().describe());
         self.disable();
+        self.enable();
         self.perl_download();
         let _ = self.timeouts_checked();
         let _ = self.retries_checked();

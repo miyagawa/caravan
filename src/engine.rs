@@ -388,6 +388,8 @@ pub struct Engine {
     make: String,
     /// another name for `make` that tells MakeMaker it's GNU make, by where the makes are
     gnu_makes: Mutex<HashMap<[Option<PathBuf>; 3], Option<&'static str>>>,
+    /// the target perl's `%Config`, shared with the makes run in this process
+    make_perl_config: OnceLock<std::sync::Arc<HashMap<String, String>>>,
     state: Mutex<State>,
     /// the run's main thread waits here for its targets
     cv: Condvar,
@@ -691,6 +693,7 @@ impl Engine {
             env: vec![],
             make,
             gnu_makes: Mutex::new(HashMap::new()),
+            make_perl_config: OnceLock::new(),
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
             built_dists: AtomicUsize::new(0),

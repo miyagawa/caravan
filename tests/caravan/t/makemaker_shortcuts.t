@@ -3,6 +3,8 @@
 # of times per dist. Only when the Makefile says exactly what MakeMaker writes: one with a
 # blib rule of its own, or that uses $(NOOP) inside a command, is left to make. Either way
 # the build's blib tree is the same, file for file, as with both turned off.
+# All of this is for the system make, which runs unless CARAVAN_ENABLE has caravan-make: see
+# caravan_make.t.
 use strict;
 use Test::More;
 use Config;
@@ -134,6 +136,7 @@ sub build {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires '$dist->{module}', url => 'file://$dist->{tarball}';\n");
     $ran->remove;
+    # these are what the system make is given: Caravan's own make needs none of them
     local $ENV{CARAVAN_DISABLE} = $disable if defined $disable;
     $app->run('install');
     is $app->exit_code, 0, "$dist->{name} builds" . (defined $disable ? " with CARAVAN_DISABLE=$disable" : "") or diag $app->stderr;

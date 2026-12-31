@@ -64,6 +64,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     // building
     user(Some("CARAVAN_DISTROPREFS"), Some("install.distroprefs"), "", "vendor/prefs only", "More directories of CPAN.pm distroprefs, read after the project's vendor/prefs: colon-separated in the environment (such as ~/.cpan/prefs), a list relative to caravan.toml's directory in caravan.toml."),
     user(Some("CARAVAN_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, to find out whether one of them breaks a build: comma-separated in the environment, a list in caravan.toml. all turns them all off. If the variable is set but empty, it clears caravan.toml's list. If a name isn't one of the names below, Caravan warns and ignores it."),
+    user(Some("CARAVAN_ENABLE"), Some("install.enable"), "", "none", "Build shortcuts to turn on that are off by default, because they are new: comma-separated in the environment, a list in caravan.toml. all turns them all on. If the variable is set but empty, it clears caravan.toml's list. If CARAVAN_DISABLE (install.disable) names a shortcut too, or all, it stays off. If a name isn't one of the names below, Caravan warns and ignores it."),
     user(Some("CARAVAN_SHOW_LOGS"), Some("install.show-logs"), "--show-logs, --no-show-logs", "on when stderr isn't a terminal, and for the main CLI", "1 (true) shows the end of a failed build's log, 0 (false) hides it. caravan cpanm shows it only when this is 1, and otherwise says where build.log is, as cpanm does."),
     user(Some("CARAVAN_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "", "300", "Seconds a configure step may go without output before Caravan stops it; 0 means no limit."),
     user(Some("CARAVAN_BUILD_TIMEOUT"), Some("install.build-timeout"), "", "3600", "Seconds a build step may go without output before Caravan stops it; 0 means no limit."),
@@ -93,6 +94,10 @@ pub(crate) const SETTINGS: &[Setting] = &[
     internal("CARAVAN_TRACE", "1 prints a timeline of each build on stderr, and each caravan.toml setting in effect with where it came from."),
     internal("CARAVAN_EVENTS", "json prints progress as one JSON object per line instead of the usual output; json:FILE also appends it to FILE."),
     internal("CARAVAN_STATS", "Prints counters at exit."),
+    internal("CARAVAN_MAKE_STATS", "Prints how many of a Makefile's commands caravan make ran itself, started without a shell, and gave to the shell. 2 also lists the ones it started."),
+    internal("CARAVAN_SYSTEM_MAKE", "Set by Caravan for a Makefile's own $(MAKE): the make that caravan make runs when it can't run a Makefile itself."),
+    internal("CARAVAN_MAKE_NO_FALLBACK", "Test hook: caravan make never goes to the system make. It fails on a Makefile it would leave to it (at once, or part-way under -j), and runs a Makefile from any ExtUtils::MakeMaker version."),
+    internal("CARAVAN_MAKE_WHOLE_SECONDS", "Test hook: caravan make compares file times by the second, as a make without sub-second times does."),
     internal("CARAVAN_HIDE_INC", "Set by Caravan for the perls it runs: the @INC directories Caravan::Isolate hides."),
     internal("CARAVAN_SERIAL_ROOTS", "Test hook: resolves the roots one at a time."),
     internal("CARAVAN_NO_SPLIT_DEPS", "Test hook: no split of a dist's dependencies into early and late ones."),
@@ -128,7 +133,7 @@ pub(crate) const DISABLE: &[(&str, &str)] = &[
     ("static-early", "If a distribution's META says dynamic_config: 0, Caravan starts its dependencies as soon as it unpacks it."),
     ("lookahead", "While builds run, Caravan fetches and unpacks, on 8 threads, the distributions that META files list as requirements."),
     ("cc-probe", "Caravan caches whether a C compiler works, for each perl and compiler."),
-    ("mm-shell", "Caravan has MakeMaker make directories with mkdir -p instead of perl. If you turn it off, mm-dirs and mm-noop are off too. Unix only, as are mm-dirs and mm-noop."),
+    ("mm-shell", "Caravan has MakeMaker make directories with mkdir -p instead of perl. If you turn it off, mm-dirs and mm-noop are off too. Unix only, as are mm-dirs and mm-noop. All three are for the system make: they do nothing unless caravan-make is off."),
     ("mm-dirs", "If a Makefile's rules for the blib directories are exactly MakeMaker's, Caravan makes the directories and their .exists files before make."),
     ("mm-noop", "If a Makefile uses $(NOOP) only as a recipe line of its own, Caravan passes NOOP= to make."),
     ("mm-perl", "Caravan tells MakeMaker which perl runs Makefile.PL (PERL= in PERL_MM_OPT), so that it doesn't start that perl again to check it."),
@@ -140,13 +145,22 @@ pub(crate) const DISABLE: &[(&str, &str)] = &[
     ("plenv-shim", "If perl on PATH is a plenv shim, caravan exec and caravan run put the bin directory of the perl plenv would pick ahead of it."),
 ];
 
+/// The names CARAVAN_ENABLE (install.enable) takes besides `all`, and what Caravan does when
+/// the name turns it on: listed, warned about and checked as `DISABLE` is
+pub(crate) const ENABLE: &[(&str, &str)] = &[
+    ("caravan-make", "Caravan runs a Makefile that ExtUtils::MakeMaker wrote with its own make (caravan make), in the same process, instead of the system make. If its make can't run a Makefile, or the Makefile is from an ExtUtils::MakeMaker version it isn't checked with, Caravan runs the system make. Unix only."),
+];
+
 /// The setting's list of names, for its page: indented "name  description" lines, which the
 /// man pages and the website show as a two-column list
 fn names_list(s: &Setting) -> Option<String> {
-    (s.env == Some("CARAVAN_DISABLE")).then(|| {
-        let w = DISABLE.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
-        DISABLE.iter().map(|(n, d)| format!("  {n:w$}  {d}\n")).collect()
-    })
+    let names = match s.env {
+        Some("CARAVAN_DISABLE") => DISABLE,
+        Some("CARAVAN_ENABLE") => ENABLE,
+        _ => return None,
+    };
+    let w = names.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+    Some(names.iter().map(|(n, d)| format!("  {n:w$}  {d}\n")).collect())
 }
 
 /// The settings a man page shows
@@ -404,7 +418,7 @@ mod tests {
 
     /// The names the code asks `Settings::disabled` about (`disabled("make-j")`, and
     /// `off("mm-dirs")` in the MakeMaker shortcuts), outside the tests
-    fn code_disable_names() -> BTreeSet<String> {
+    fn code_names(calls: &str) -> BTreeSet<String> {
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(d).unwrap().flatten() {
                 let p = e.path();
@@ -417,7 +431,7 @@ mod tests {
         }
         let mut files = vec![];
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let re = regex::Regex::new(r#"\b(?:disabled|off)\("([^"]*)"\)"#).unwrap();
+        let re = regex::Regex::new(&format!(r#"\b(?:{calls})\("([^"]*)"\)"#)).unwrap();
         let mut names = BTreeSet::new();
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
@@ -444,11 +458,25 @@ mod tests {
     fn disable_names_match_the_code() {
         let table: BTreeSet<String> = DISABLE.iter().map(|(n, _)| n.to_string()).collect();
         assert_eq!(table.len(), DISABLE.len(), "a name twice in reference::DISABLE");
-        let code = code_disable_names();
+        let code = code_names("disabled|off");
         let missing: Vec<_> = code.difference(&table).collect();
         assert!(missing.is_empty(), "asked for by the code but not in reference::DISABLE: {missing:?}");
         let unread: Vec<_> = table.difference(&code).collect();
         assert!(unread.is_empty(), "in reference::DISABLE but nothing asks for it: {unread:?}");
+    }
+
+    #[test]
+    fn enable_names_match_the_code() {
+        let table: BTreeSet<String> = ENABLE.iter().map(|(n, _)| n.to_string()).collect();
+        assert_eq!(table.len(), ENABLE.len(), "a name twice in reference::ENABLE");
+        assert!(ENABLE.iter().all(|(n, _)| !DISABLE.iter().any(|(d, _)| d == n)), "a name in both tables");
+        assert_eq!(code_names(r"settings\.enabled"), table, "the code's enabled(..) names and reference::ENABLE");
+        for page in [env_doc(), toml_doc()] {
+            let (_, body) = page.entries.iter().find(|(k, _)| k == "CARAVAN_ENABLE" || k == "install.enable").unwrap();
+            for (n, d) in ENABLE {
+                assert!(body.lines().any(|l| l.starts_with(&format!("  {n} ")) && l.ends_with(d)), "{n} in {}", page.name);
+            }
+        }
     }
 
     #[test]
