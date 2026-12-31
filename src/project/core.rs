@@ -27,12 +27,12 @@ impl App {
     /// (`perl::core_count`, with the same list as its floor, or self-contained on this perl's).
     /// Cached per perl.
     pub(super) fn core(&self) -> &HashMap<String, String> {
-        self.core.get_or_init(|| self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl())).satisfying())
+        self.state.core.get_or_init(|| self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl())).satisfying())
     }
 
     /// This perl's own core modules and their versions (`core` without the floor), cached
     pub(super) fn running_core(&self) -> &HashMap<String, String> {
-        self.running_core.get_or_init(|| crate::perl::CoreList::load(self.perl()).satisfying())
+        self.state.running_core.get_or_init(|| crate::perl::CoreList::load(self.perl()).satisfying())
     }
 
     /// The module names whose files keep a vendor directory on a project's @INC
@@ -78,17 +78,12 @@ impl App {
 
     /// `subst` without the dists caravan update re-picks (`repick`)
     pub(super) fn repickable(&self, mut subst: BTreeMap<String, BTreeMap<String, String>>, snap: &Snapshot) -> BTreeMap<String, BTreeMap<String, String>> {
-        match self.repick.borrow().as_deref() {
-            None => subst,
-            Some(names) => {
-                for m in names {
-                    if let Some(d) = snap.find_module(m) {
-                        subst.remove(&d.name);
-                    }
-                }
-                subst
+        for m in self.state.update.repick.borrow().iter() {
+            if let Some(d) = snap.find_module(m) {
+                subst.remove(&d.name);
             }
         }
+        subst
     }
 
     /// A dist left to core: its module (the one named after it, else its first) and core's
@@ -105,8 +100,8 @@ impl App {
     /// and local/, which leaves those to core. None when there's none.
     pub(super) fn core_regraph(&self, graph: &ResolvedGraph, snap: &Snapshot, mut root: Requirements) -> Result<Option<ResolvedGraph>> {
         // the update's picks are made: what goes on @INC leaves them to core like any pin
-        *self.repick.borrow_mut() = None;
-        self.repin.borrow_mut().clear();
+        self.state.update.repick.borrow_mut().clear();
+        self.state.update.repin.borrow_mut().clear();
         let subst = self.core_substitutes(snap);
         let repo = self.repo();
         if !graph.paths().iter().filter_map(|p| repo.by_path(p)).any(|a| subst.contains_key(&a.distname())) {
@@ -118,7 +113,7 @@ impl App {
         if missing {
             return Ok(None);
         }
-        *self.on_core.borrow_mut() = resolver.on_core.take();
+        *self.state.on_core.borrow_mut() = resolver.on_core.take();
         let rec = resolver.graph.into_inner();
         Ok(Some(ResolvedGraph { repo: repo.clone(), rec }))
     }

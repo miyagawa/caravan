@@ -55,7 +55,6 @@ use fetch::*;
 use named::*;
 use priority::*;
 use steps::*;
-use tasks::*;
 use sched::{Build, Cont, DepReq, DepWait, Next, ReqState, Work};
 use workdir::*;
 pub(crate) use checks::{meta_perl, perl_too_new, satisfy_version};
@@ -166,6 +165,51 @@ impl BuildReport {
     }
 }
 
+/// Why modules and dists weren't built
+#[derive(Clone, Default)]
+pub struct Failures {
+    /// dists that weren't built because their dependencies failed: name => what failed
+    pub bailed: BTreeMap<String, Vec<String>>,
+    /// dists whose requirement on perl the perl in use doesn't meet: name => that requirement
+    pub perl_needed: BTreeMap<String, String>,
+    /// modules no source could be asked about (every one failed with a network error):
+    /// module => the errors
+    pub unreachable: BTreeMap<String, Vec<String>>,
+    /// modules whose archive couldn't be downloaded, or repository cloned: module => why
+    pub fetch_failed: BTreeMap<String, String>,
+    /// releases that failed, unbuilt, for needing a newer perl than the cpanfile's
+    /// requires 'perl': distvname => (the module, its version there, the perl its META needs)
+    pub(crate) perl_too_new: BTreeMap<String, crate::resolve::TooNew>,
+}
+
+/// What a CPAN archive, and a build made from one, must pass before the run uses it
+#[derive(Default)]
+pub struct ArchiveChecks {
+    /// the hashes archives must match (cpanfile.snapshot.sha256): pathname => sha256
+    pub locked: HashMap<String, String>,
+    /// an archive `locked` doesn't list is refused before anything in it runs
+    /// (`caravan install --frozen` from more than one index)
+    pub require_hashes: bool,
+    /// an archive from public CPAN that `locked` doesn't list is checked against its author's
+    /// CHECKSUMS before anything in it runs (`pause`): for an install that records its hash
+    pub sums: bool,
+    /// the project's archives come from public CPAN alone (`pause::check_build`)
+    pub only_public: bool,
+    /// PAUSE's signature must say the CHECKSUMS are right, and those of builds in the
+    /// artifact repository are checked too, before they're used (`passes_lock`)
+    pub signatures: bool,
+    /// check a build in the artifact repository against `locked` before using it
+    /// (`passes_lock`)
+    pub cached_builds: bool,
+}
+
+impl ArchiveChecks {
+    /// The hash the archive at `pathname` must have, when the lock lists it
+    fn locked(&self, pathname: &str) -> Option<&String> {
+        self.locked.get(&crate::dist::expand_pause_path(pathname))
+    }
+}
+
 #[derive(Default)]
 struct State {
     next_id: TaskId,
@@ -266,25 +310,9 @@ pub struct Engine {
     /// tasks some dist needs before it can configure, and so everything they need: their
     /// steps take build slots first
     urgent: Mutex<HashSet<TaskId>>,
-    /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
-    scan_nodes: Mutex<Vec<ScanNode>>,
-    /// `caravan lib install --dry-run` (`--format plan`): each scanned dist's requirements (with
-    /// `Options::scan_requirements`), and the dists whose configure failed
-    scan_reqs: Mutex<HashMap<TaskId, Vec<Dep>>>,
-    scan_unconfigured: Mutex<HashSet<TaskId>>,
-    integrity: OnceLock<HashMap<String, String>>,
-    /// every CPAN archive must have its hash in `integrity`: one without is refused before
-    /// anything in it runs (`caravan install --frozen` from more than one index)
-    require_hashes: std::sync::atomic::AtomicBool,
-    /// an archive from public CPAN that `integrity` has no hash for is checked against its
-    /// author's CHECKSUMS before anything in it runs (`pause`)
-    check_sums: std::sync::atomic::AtomicBool,
-    /// the project's archives come from public CPAN alone (`pause::check_build`)
-    only_public: std::sync::atomic::AtomicBool,
-    /// and PAUSE's signature must say it's right, a build made before included
-    require_signatures: std::sync::atomic::AtomicBool,
-    /// check a build in the artifact repository against the lock before using it (`passes_lock`)
-    check_cached: std::sync::atomic::AtomicBool,
+    /// `caravan lib install --dry-run`: what the plan prints
+    scan: Mutex<plan::Scan>,
+    checks: ArchiveChecks,
     /// the builds `passes_lock` turned down, by directory, with their stamp then
     rejected: Mutex<HashMap<PathBuf, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
@@ -303,15 +331,7 @@ pub struct Engine {
     /// long builds running now (`long_build`), which the other steps make way for
     /// (`efficiency-cores`)
     long_builds: AtomicUsize,
-    /// dists that weren't built because their dependencies failed: name => what failed
-    bailed: Mutex<BTreeMap<String, Vec<String>>>,
-    /// dists whose requirement on perl the perl in use doesn't meet: name => that requirement
-    perl_needed: Mutex<BTreeMap<String, String>>,
-    /// modules no source could be asked about (every one failed with a network error):
-    /// module => the errors
-    unreachable: Mutex<BTreeMap<String, Vec<String>>>,
-    /// modules whose archive couldn't be downloaded, or repository cloned: module => why
-    fetch_failed: Mutex<BTreeMap<String, String>>,
+    failures: Mutex<Failures>,
     /// what the sources named for modules have, by build key, and the names waiting on one
     named: Mutex<NamedSources>,
     artifacts: Mutex<Vec<PathBuf>>,
@@ -447,15 +467,8 @@ impl Engine {
             core_substitutes: HashMap::new(),
             sched: sched::Sched::default(),
             urgent: Mutex::new(HashSet::new()),
-            scan_nodes: Mutex::new(vec![]),
-            scan_reqs: Mutex::new(HashMap::new()),
-            scan_unconfigured: Mutex::new(HashSet::new()),
-            integrity: OnceLock::new(),
-            require_hashes: Default::default(),
-            check_sums: Default::default(),
-            only_public: Default::default(),
-            require_signatures: Default::default(),
-            check_cached: Default::default(),
+            scan: Default::default(),
+            checks: ArchiveChecks::default(),
             rejected: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
             git_clones: Mutex::new(HashMap::new()),
@@ -487,10 +500,7 @@ impl Engine {
             cv: Condvar::new(),
             built_dists: AtomicUsize::new(0),
             long_builds: AtomicUsize::new(0),
-            bailed: Mutex::new(BTreeMap::new()),
-            perl_needed: Mutex::new(BTreeMap::new()),
-            unreachable: Mutex::new(BTreeMap::new()),
-            fetch_failed: Mutex::new(BTreeMap::new()),
+            failures: Default::default(),
             named: Mutex::new(NamedSources::default()),
             artifacts: Mutex::new(vec![]),
             closures: Mutex::new(HashMap::new()),
@@ -679,57 +689,14 @@ impl Engine {
         self.picker.set_local_index(name, index);
     }
 
-    /// Archive hashes a download must match (cpanfile.snapshot.sha256): pathname => sha256
-    pub fn set_integrity(&self, hashes: HashMap<String, String>) {
-        let _ = self.integrity.set(hashes);
+    /// What archives and cached builds must pass (none of it, until this)
+    pub fn set_checks(&mut self, checks: ArchiveChecks) {
+        self.checks = checks;
     }
 
-    /// The main CLI with package indexes: builds in the artifact repository are checked
-    /// against the lock before they're used (`passes_lock`)
-    pub fn check_cached_builds(&self) {
-        self.check_cached.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Refuse a CPAN archive `set_integrity`'s hashes don't list
-    pub fn require_hashes(&self) {
-        self.require_hashes.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Check the archives `set_integrity`'s hashes don't list against CHECKSUMS (`pause`): for an
-    /// install that records their hashes. `required`: PAUSE's signature must say they're right,
-    /// and the archives of builds in the artifact repository are checked too, before they're
-    /// used (`passes_lock`); `only_public`: the project has no private index
-    pub fn check_sums(&self, only_public: bool, required: bool) {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.only_public.store(only_public, Relaxed);
-        self.require_signatures.store(required, Relaxed);
-        self.check_sums.store(true, Relaxed);
-    }
-
-    /// the dists that stopped because their dependencies failed, not their own build
-    pub fn bailed(&self) -> BTreeMap<String, Vec<String>> {
-        self.bailed.lock().unwrap().clone()
-    }
-
-    /// the dists that need a newer perl than the one in use: name => their requirement on perl
-    pub fn perl_needed(&self) -> BTreeMap<String, String> {
-        self.perl_needed.lock().unwrap().clone()
-    }
-
-    /// the modules no source could be asked about, with the network errors
-    pub fn unreachable(&self) -> BTreeMap<String, Vec<String>> {
-        self.unreachable.lock().unwrap().clone()
-    }
-
-    /// the modules whose archive couldn't be downloaded, or repository cloned, and why
-    pub fn fetch_failures(&self) -> BTreeMap<String, String> {
-        self.fetch_failed.lock().unwrap().clone()
-    }
-
-    /// the releases that failed, unbuilt, for needing a newer perl than the cpanfile's
-    /// requires 'perl': distvname => (the module, its version there, the perl its META needs)
-    pub(crate) fn perl_too_new(&self) -> BTreeMap<String, crate::resolve::TooNew> {
-        self.picker.perl_too_new()
+    /// What the runs so far couldn't get or build
+    pub fn failures(&self) -> Failures {
+        Failures { perl_too_new: self.picker.perl_too_new(), ..self.failures.lock().unwrap().clone() }
     }
 
     /// Distributions built (not reused) in this run

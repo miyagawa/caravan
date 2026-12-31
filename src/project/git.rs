@@ -12,6 +12,22 @@ pub(super) enum GitRefresh {
     Named(HashSet<String>),
 }
 
+/// What a run knows of the cpanfile's git sources
+#[derive(Default)]
+pub(super) struct GitState {
+    /// the commit each one builds, shared with the Pickers: the snapshot's, a full commit ID
+    /// the ref is, what `git ls-remote` said the ref names (`resolve_git_pins`), or what a
+    /// clone found
+    pub(super) revs: crate::resolve::picker::GitRevs,
+    /// `caravan update`: which ones ask their repository again rather than keep the
+    /// snapshot's commit
+    pub(super) refresh: RefCell<GitRefresh>,
+    /// the ones whose repository was asked this run (`git_key`)
+    asked: RefCell<HashSet<String>>,
+    /// the snapshot's dists with no PAUSE path, read once (`snapshot_unindexed`)
+    unindexed: OnceLock<Vec<SnapshotDist>>,
+}
+
 impl App {
     /// The snapshot's dist built from git that provides `module`
     pub(super) fn snapshot_git(&self, module: &str) -> Option<&SnapshotDist> {
@@ -20,13 +36,13 @@ impl App {
 
     /// The snapshot's dist with no PAUSE path (from git or a url) that provides `module`
     fn snapshot_unindexed(&self, module: &str) -> Option<&SnapshotDist> {
-        let dists = self.snapshot_git.get_or_init(|| self.snapshot().ok().flatten().map(|s| s.dists.into_iter().filter(|d| d.pathname.is_empty()).collect()).unwrap_or_default());
+        let dists = self.state.git.unindexed.get_or_init(|| self.snapshot().ok().flatten().map(|s| s.dists.into_iter().filter(|d| d.pathname.is_empty()).collect()).unwrap_or_default());
         dists.iter().find(|d| d.provides.contains_key(module))
     }
 
     /// Does `caravan update` ask the repository of `module`'s git source again
     fn git_refreshes(&self, module: &str) -> bool {
-        match &*self.git_refresh.borrow() {
+        match &*self.state.git.refresh.borrow() {
             GitRefresh::None => false,
             GitRefresh::All => true,
             GitRefresh::Named(names) => names.contains(module) || self.snapshot_git(module).is_some_and(|d| names.contains(&d.name)),
@@ -39,7 +55,7 @@ impl App {
     /// `caravan update` asks again)
     pub(super) fn git_rev_known(&self, module: &str, url: &str, git_ref: Option<&str>) -> Option<String> {
         let key = crate::resolve::picker::git_key(url, git_ref);
-        if let Some(c) = self.git_revs.lock().unwrap().get(&key) {
+        if let Some(c) = self.state.git.revs.lock().unwrap().get(&key) {
             return Some(c.clone());
         }
         let c = match git_ref.filter(|r| crate::snapshot::is_commit_id(r)) {
@@ -53,7 +69,7 @@ impl App {
                 g.rev.clone()
             }
         };
-        self.git_revs.lock().unwrap().insert(key, c.clone());
+        self.state.git.revs.lock().unwrap().insert(key, c.clone());
         Some(c)
     }
 
@@ -72,15 +88,15 @@ impl App {
             let git_ref = o.git_ref.as_deref();
             let key = crate::resolve::picker::git_key(url, git_ref);
             let refresh = self.git_refreshes(m);
-            if git_ref.is_some_and(crate::snapshot::is_commit_id) || self.git_asked.borrow().contains(&key) || (!refresh && self.git_rev_known(m, url, git_ref).is_some()) {
+            if git_ref.is_some_and(crate::snapshot::is_commit_id) || self.state.git.asked.borrow().contains(&key) || (!refresh && self.git_rev_known(m, url, git_ref).is_some()) {
                 continue;
             }
-            self.git_asked.borrow_mut().insert(key.clone());
+            self.state.git.asked.borrow_mut().insert(key.clone());
             let shown = crate::log::redact_uri(url);
             let what = git_ref.map(|r| format!("'{r}'")).unwrap_or_else(|| "the default branch".into());
             let recorded = self.snapshot_git(m).and_then(|d| d.git.clone());
             let same_source = recorded.as_ref().is_some_and(|g| g.url == shown && g.git_ref.as_deref() == git_ref);
-            if self.frozen.get() {
+            if self.state.frozen.get() {
                 match &recorded {
                     Some(g) if !same_source => bail!(
                         "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `caravan install` to update it\n",
@@ -103,7 +119,7 @@ impl App {
                             crate::event::say(&format!("{m}: {what} of {shown} is at {} now (was {})", crate::event::short_commit(&c), crate::event::short_commit(was)));
                         }
                     }
-                    self.git_revs.lock().unwrap().insert(key, c);
+                    self.state.git.revs.lock().unwrap().insert(key, c);
                 }
                 // the clone checks the ref out and finds its commit
                 Ok(None) => {}

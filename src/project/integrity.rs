@@ -56,7 +56,7 @@ impl App {
     /// engine has checked what it downloaded; a build made before, by another project or
     /// `caravan lib install`, is checked here.
     pub(super) fn check_signatures(&self, artifacts: &[&Artifact]) -> Result<()> {
-        if self.frozen.get() || !self.requires_signatures() {
+        if self.state.frozen.get() || !self.requires_signatures() {
             return Ok(());
         }
         let old = read_integrity(&self.integrity_path())?;

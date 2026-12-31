@@ -281,13 +281,13 @@ impl Engine {
         if self.opts.scandeps {
             let name = if dist.distvname.is_empty() { b.distname.clone() } else { dist.distvname.clone() };
             let parent = self.task_parents.lock().unwrap().get(&id).copied();
-            self.scan_nodes.lock().unwrap().push((id, parent, name, dist.pathname.clone()));
+            let mut scan = self.scan.lock().unwrap();
+            scan.nodes.push((id, parent, name, dist.pathname.clone()));
             if self.opts.scan_requirements {
-                let reqs = b.config_deps.iter().chain(deps.iter()).filter(|d| d.module != "perl").cloned().collect();
-                self.scan_reqs.lock().unwrap().insert(id, reqs);
+                scan.requirements.insert(id, b.config_deps.iter().chain(deps.iter()).filter(|d| d.module != "perl").cloned().collect());
             }
             if !b.state.configured_ok && !b.skip_configure {
-                self.scan_unconfigured.lock().unwrap().insert(id);
+                scan.unconfigured.insert(id);
             }
         }
 
@@ -399,25 +399,9 @@ impl Engine {
         // more, with all of them there
         if w.build.as_ref().is_some_and(|b| b.built == Some(false)) {
             self.log.log("-> building again with the runtime requirements on @INC\n");
-            return self.build_queue_again(w);
+            return self.build_queue(w);
         }
         self.build_done(w)
-    }
-
-    fn build_queue_again(&self, w: Box<Work>) -> Next {
-        if w.build.as_ref().is_some_and(|b| b.static_install) && self.opts.notest {
-            return self.build_again(w);
-        }
-        Next::Cpu(w, StepKind::Build, Engine::build_again)
-    }
-
-    fn build_again(&self, mut w: Box<Work>) -> Next {
-        let built = self.run_build(&mut w);
-        match w.build.as_mut() {
-            Some(b) => b.built = built,
-            None => return Next::Done(w, DepOutcome::Failed),
-        }
-        Next::Go(w, Engine::build_done)
     }
 
     /// make (or ./Build, or the static build) and test; None when the dist has nothing to

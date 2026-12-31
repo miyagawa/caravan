@@ -54,7 +54,7 @@ impl App {
     /// and what they require from it in turn: the snapshot is for the perls that need them
     /// too. Returns the kept pathnames.
     pub(super) fn keep_core_pins(&self, snap: &mut Snapshot) -> Vec<String> {
-        let on_core = self.on_core.borrow();
+        let on_core = self.state.on_core.borrow();
         if on_core.is_empty() {
             return vec![];
         }
@@ -93,13 +93,13 @@ impl App {
     pub(super) fn keep_other_platform_pins(&self, snap: &mut Snapshot) -> Vec<String> {
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
         let mut wants: Vec<(String, String)> = vec![];
-        if !self.prune.get() {
+        if !self.state.prune.get() {
             // what this machine's builds require, before the union below
             let here: HashMap<String, BTreeMap<String, String>> = snap.dists.iter().map(|n| (n.name.clone(), n.requirements.clone())).collect();
             // a module this machine requires and doesn't pin is left to core: a carried edge
             // doesn't bring its pin back. The cpanfile is evaluated only for such a module.
             // (with lock-test-deps, what their tests require too)
-            let test_asked = self.test_asked.borrow();
+            let test_asked = self.state.test_asked.borrow();
             let required: HashSet<&String> = here.values().flat_map(|r| r.keys()).chain(test_asked.keys()).collect();
             let cpanfile: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
             let on_core = |m: &String| {
@@ -163,7 +163,7 @@ impl App {
 
     /// `requirements_by_os` of the cpanfile as it is now, evaluated once
     fn current_by_os(&self) -> &[OsRequirements] {
-        self.by_os.get_or_init(|| self.requirements_by_os(&self.cpanfile_path()))
+        self.state.by_os.get_or_init(|| self.requirements_by_os(&self.cpanfile_path()))
     }
 
     /// What the cpanfile at `path` requires (runtime, test and develop, every feature's) on
@@ -198,7 +198,7 @@ impl App {
     /// They all stay until `caravan prune`, which keeps no orphan: the other OS pins
     /// its own again on its next install. Returns the kept pathnames.
     pub(super) fn keep_test_orphans(&self, snap: &mut Snapshot) -> Vec<String> {
-        if !self.ctx.lock_test_deps() || self.prune.get() {
+        if !self.ctx.lock_test_deps() || self.state.prune.get() {
             return vec![];
         }
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
@@ -208,7 +208,7 @@ impl App {
         }
         // what the cpanfile reaches in the old snapshot, on any OS
         let mut todo: Vec<String> = self.current_by_os().iter().flat_map(|(_, r)| r).map(|(m, _)| m.clone()).collect();
-        todo.extend(self.cpanfile_before.borrow().iter().cloned());
+        todo.extend(self.state.cpanfile_before.borrow().iter().cloned());
         let mut reached: HashSet<&str> = HashSet::new();
         while let Some(m) = todo.pop() {
             if let Some(d) = old.find_module(&m)

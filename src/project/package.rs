@@ -77,6 +77,7 @@ impl App {
             _ if set.pins.is_empty() => None,
             Some(p) => p.iter().find_map(|p| set.pin(p).map(|i| i.url.clone())),
             None => self
+                .state
                 .archive_pins
                 .get_or_init(|| {
                     let s = self.snapshot().ok().flatten();

@@ -113,7 +113,7 @@ impl App {
         const PHASES: [&str; 3] = ["runtime", "test", "develop"];
         let required = |m: &str| PHASES.iter().any(|p| prereqs.get(p, "requires").is_some_and(|r| r.contains_key(m)));
         let repo = self.repo();
-        let on_inc = self.on_inc.borrow();
+        let on_inc = self.state.on_inc.borrow();
         let installed: Vec<&Artifact> = on_inc.iter().filter_map(|p| repo.by_path(p)).collect();
         let there = |m: &str, want: &str| {
             let fits = |v: &str| Requirement::parse(want).is_ok_and(|r| r.accepts_str(crate::version::or_zero(v)));

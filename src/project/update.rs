@@ -12,6 +12,23 @@ pub(crate) fn strip_illegal(e: &str) -> String {
     e.split_once(": ").map(|(_, r)| r.to_string()).unwrap_or_else(|| e.to_string())
 }
 
+/// `caravan update`: what its lookups found to move
+#[derive(Default)]
+pub(super) struct UpdatePicks {
+    /// the modules it re-picks, whose pins aren't left to core while it resolves, so it
+    /// takes the release the floor perl would; the install then leaves the new pin to core
+    /// if core is newer (`core_regraph`). Only the ones whose lookup asks for another release
+    /// than the pinned one: an unchanged pin stays with core.
+    pub(super) repick: RefCell<Vec<String>>,
+    /// of `repick`, the pinned modules named without a version: the walk takes a release for
+    /// them though core satisfies the update's new minimum (`Resolver::repin`), so the pin
+    /// moves forward instead of going to core
+    pub(super) repin: RefCell<HashSet<String>>,
+    /// a package of a pinned module's release, required so the release moves on (the pinned
+    /// module has no version), and pinned to the same index for the run
+    pub(super) index_pins: RefCell<BTreeMap<String, crate::indexes::Index>>,
+}
+
 impl App {
     pub(super) fn cmd_update(&self, modules: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to update yet: run `caravan install` first\n", self.snapshot_name()))?;
@@ -31,7 +48,7 @@ impl App {
     pub(super) fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
         // an update asks the git sources it updates for their ref's commit again
         if snapshot.is_some() {
-            *self.git_refresh.borrow_mut() = if args.is_empty() {
+            *self.state.git.refresh.borrow_mut() = if args.is_empty() {
                 GitRefresh::All
             } else {
                 let mut names: HashSet<String> = HashSet::new();
@@ -51,9 +68,9 @@ impl App {
 
         // caravan update: a module whose lookup asks for another release than its pin
         let repick = |module: &str, exact: bool| {
-            self.repick.borrow_mut().get_or_insert_with(Vec::new).push(module.to_string());
+            self.state.update.repick.borrow_mut().push(module.to_string());
             if !exact && snapshot.and_then(|s| s.find_module(module)).is_some() {
-                self.repin.borrow_mut().insert(module.to_string());
+                self.state.update.repin.borrow_mut().insert(module.to_string());
             }
         };
         // what the walk over the builds ended up asking of each module: the cpanfile's
@@ -151,7 +168,7 @@ impl App {
                             repick(module, false);
                             // the pinned index owns the release: the package comes from it too
                             if let Some(i) = pin {
-                                self.update_pins.borrow_mut().entry(p).or_insert(i);
+                                self.state.update.index_pins.borrow_mut().entry(p).or_insert(i);
                             }
                         }
                         None => crate::event::say(&format!("{module} stays at {}: it has no version, and no package of {found_dist} has one to update to", d.name)),

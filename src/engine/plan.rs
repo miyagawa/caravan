@@ -47,12 +47,26 @@ pub(super) fn format_dist(path: &str) -> String {
     }
 }
 
+/// A dist a dry run reached: (task, parent task, distvname, pathname)
+type ScanNode = (TaskId, Option<TaskId>, String, Option<String>);
+
+/// What a dry run found
+#[derive(Default)]
+pub(super) struct Scan {
+    /// in the order reached
+    pub(super) nodes: Vec<ScanNode>,
+    /// each dist's requirements (with `Options::scan_requirements`)
+    pub(super) requirements: HashMap<TaskId, Vec<Dep>>,
+    /// the dists whose configure failed
+    pub(super) unconfigured: HashSet<TaskId>,
+}
+
 impl Engine {
     /// `caravan lib install --dry-run`'s plan, as a tree after cpanm's dump_scandeps. A dist's parent is the nearest dist that asked for it; siblings
     /// are in name order, and the targets in command-line order, their task ids' (they're scanned
     /// in parallel, so arrival order isn't stable).
     pub(super) fn dump_scandeps(&self) {
-        let nodes = self.scan_nodes.lock().unwrap().clone();
+        let Scan { nodes, requirements, unconfigured } = std::mem::take(&mut *self.scan.lock().unwrap());
         let parents = self.task_parents.lock().unwrap().clone();
         let ids: std::collections::HashSet<TaskId> = nodes.iter().map(|n| n.0).collect();
         // a parent task that made no node (it was satisfied) can't be one; walk up past it
@@ -84,8 +98,6 @@ impl Engine {
             out(i, depth, false);
         }
         let roots = children.get(&None).cloned().unwrap_or_default();
-        let reqs = self.scan_reqs.lock().unwrap();
-        let unconfigured = self.scan_unconfigured.lock().unwrap();
         for &r in &roots {
             walk(r, 0, &nodes, &children, &mut |i, d, pre| {
                 if !pre {
@@ -93,7 +105,7 @@ impl Engine {
                 }
                 let (id, _, name, path) = &nodes[i];
                 println!("{}", plan_line(d, name, path.as_deref(), unconfigured.contains(id)));
-                for dep in reqs.get(id).map(|v| v.as_slice()).unwrap_or(&[]) {
+                for dep in requirements.get(id).map(|v| v.as_slice()).unwrap_or(&[]) {
                     println!("{}", plan_requirement(d + 1, dep));
                 }
             });

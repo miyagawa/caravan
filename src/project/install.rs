@@ -35,10 +35,10 @@ fn is_exact(req: &str) -> bool {
 
 impl App {
     pub(super) fn cmd_install(&self) -> Result<()> {
-        self.prefer_latest.set(true);
+        self.state.prefer_latest.set(true);
         // read once: the resolver, the --frozen check and the integrity check share it
         let snapshot = self.snapshot()?;
-        if self.frozen.get() && snapshot.is_none() {
+        if self.state.frozen.get() && snapshot.is_none() {
             bail!("caravan install --frozen installs cpanfile.snapshot, and there's none here. Run `caravan install` first, and commit the snapshot\n");
         }
 
@@ -55,8 +55,8 @@ impl App {
     /// leftovers kept (`prune`)
     pub(super) fn cmd_prune(&self) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to prune: run `caravan install` first\n", self.snapshot_name()))?;
-        self.prune.set(true);
-        self.prefer_latest.set(true);
+        self.state.prune.set(true);
+        self.state.prefer_latest.set(true);
         self.update_dependencies(self.requirements()?, Some(&snapshot))
     }
 
@@ -80,9 +80,9 @@ impl App {
         // the snapshot, its .sha256 and env.json are written once local/ is
         let mut publication = Publication::default();
         // --frozen lists no changes: the snapshot before is only needed without it
-        let before_snapshot = if self.frozen.get() { None } else { self.snapshot().ok().flatten() };
+        let before_snapshot = if self.state.frozen.get() { None } else { self.snapshot().ok().flatten() };
         let before = snapshot_dist_keys(before_snapshot.as_ref());
-        let after_snapshot = if self.frozen.get() {
+        let after_snapshot = if self.state.frozen.get() {
             // the lock is the input; check it, don't rewrite it
             self.check_integrity_only(&arts, snapshot)?;
             None
@@ -98,7 +98,7 @@ impl App {
         {
             let perl = crate::perl::dotted(&self.perl().version);
             if let Some(s) = after_snapshot.as_ref().or(snapshot) {
-                for d in s.dists.iter().filter(|d| self.on_core.borrow().contains(&d.name)) {
+                for d in s.dists.iter().filter(|d| self.state.on_core.borrow().contains(&d.name)) {
                     let (module, core_v) = self.core_in_place(d);
                     // core's the same version: nothing worth saying
                     let v = |s: &str| Version::parse(crate::version::or_zero(s)).unwrap_or_else(Version::zero);
@@ -112,7 +112,7 @@ impl App {
         // @INC gets only what's needed at run time; the snapshot pins everything
         let on_inc = self.runtime_set(&graph)?;
         let runtime: Vec<&Artifact> = on_inc.iter().filter_map(|p| repo.by_path(p)).collect();
-        if !self.frozen.get() {
+        if !self.state.frozen.get() {
             // what this run adds to the snapshot, or moves to another release: a pin from
             // before stays quiet, so a no-op install doesn't repeat it
             let had: HashSet<&str> = before.iter().map(|(d, _)| d.as_str()).collect();
@@ -125,7 +125,7 @@ impl App {
             self.stage_env(&runtime, &mut publication)?;
             // what the snapshot now holds (test pins kept); --frozen leaves it as it
             // was, so there's no change to list (a dist the cpanfile dropped just isn't installed)
-            let changes = if self.frozen.get() {
+            let changes = if self.state.frozen.get() {
                 vec![]
             } else {
                 let mut after = snapshot_dist_keys(after_snapshot.as_ref());
@@ -144,7 +144,7 @@ impl App {
             let built = self.built.get();
             Some((arts.len(), runtime.len(), built, changes))
         };
-        *self.on_inc.borrow_mut() = on_inc;
+        *self.state.on_inc.borrow_mut() = on_inc;
         drop(repo);
         // the main CLI copies the runtime phase only, unless --with-test / --with-develop
         let runtime = self.deploy_set(&graph)?;
@@ -165,7 +165,7 @@ impl App {
             // the rollout's time counts
             let secs = self.started.elapsed().as_secs_f64();
             let file = crate::paths::file_name(&self.snapshot_path());
-            let prune = self.prune.get().then_some(file.as_str());
+            let prune = self.state.prune.get().then_some(file.as_str());
             crate::event::report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes, pure_perl: self.ctx.pure_perl().on, prune });
         }
         self.report_copied();

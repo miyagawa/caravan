@@ -119,8 +119,8 @@ impl App {
 
     /// The perl that reads the cpanfile for an edit: the project's, found without exiting
     fn edit_perl(&self) -> Result<&Perl> {
-        if self.perl.get().is_none() {
-            let _ = self.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
+        if self.state.perl.get().is_none() {
+            let _ = self.state.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
         }
         Ok(self.perl())
     }
@@ -173,12 +173,12 @@ impl App {
         // what can exit or fail outside the install's Result is settled before the edit, so
         // a failure never leaves the edited cpanfile behind
         let _ = self.ctx.settings.cooldown().secs();
-        if self.perl.get().is_none() {
-            let _ = self.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
+        if self.state.perl.get().is_none() {
+            let _ = self.state.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
         }
         // lock-test-deps: what the cpanfile requires before the edit, read where it is
         if old.is_some() && self.ctx.lock_test_deps() {
-            *self.cpanfile_before.borrow_mut() = self.requirements_by_os(path).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m).collect();
+            *self.state.cpanfile_before.borrow_mut() = self.requirements_by_os(path).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m).collect();
         }
         // an interrupt is a failure too (the signal handler ends caravan, so it restores)
         let mut files: Vec<(&Path, Option<&[u8]>)> = vec![(path, old.as_ref().map(|o| o.bytes.as_slice()))];

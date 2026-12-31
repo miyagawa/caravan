@@ -75,7 +75,7 @@ fn execute(ctx: Ctx, cmd: ProjectCommand) -> Result<ExitCode> {
     };
     match cmd {
         ProjectCommand::Install { frozen } => {
-            app.frozen.set(frozen);
+            app.state.frozen.set(frozen);
             app.cmd_install()?;
             app.note_optional()
         }

@@ -269,8 +269,7 @@ impl Engine {
     }
 
     fn vets_builds(&self) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.check_cached.load(Relaxed) || self.require_signatures.load(Relaxed)
+        self.checks.cached_builds || self.checks.signatures
     }
 
     fn passes_signature(&self, dir: &Path, dist: &Dist) -> bool {
@@ -279,11 +278,11 @@ impl Engine {
             return true;
         }
         // the lock decides, now: the project's check comes after a build may have loaded this one
-        if let Some(want) = self.integrity.get().and_then(|l| l.get(&crate::dist::expand_pause_path(a.pathname()))) {
+        if let Some(want) = self.checks.locked(a.pathname()) {
             return a.sha256().is_none_or(|got| got == want);
         }
         let hash = a.sha256().map(String::from).or_else(|| dist.uris.iter().filter_map(|u| self.cache_entry(dist, u)).find(|f| f.is_file()).and_then(|f| archive_sha256(&f)));
-        match crate::pause::check_build(&self.http, &self.cache_dir, &a, hash.as_deref(), self.only_public.load(std::sync::atomic::Ordering::Relaxed)) {
+        match crate::pause::check_build(&self.http, &self.cache_dir, &a, hash.as_deref(), self.checks.only_public) {
             Err(e) => {
                 self.log.log(&format!("-> not using the build of {}: {}\n", a.distname(), e.why));
                 false
@@ -293,20 +292,18 @@ impl Engine {
     }
 
     fn passes_lock_now(&self, dir: &Path, dist: &Dist) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.require_signatures.load(Relaxed) && !self.passes_signature(dir, dist) {
+        if self.checks.signatures && !self.passes_signature(dir, dist) {
             return false;
         }
-        if !self.check_cached.load(Relaxed) {
+        if !self.checks.cached_builds {
             return true;
         }
-        let Some(lock) = self.integrity.get() else { return true };
-        let required = self.require_hashes.load(std::sync::atomic::Ordering::Relaxed);
+        let required = self.checks.require_hashes;
         let Ok(a) = crate::store::Artifact::load(dir) else { return false };
         if a.pathname().is_empty() {
             return true;
         }
-        let Some(want) = lock.get(&crate::dist::expand_pause_path(a.pathname())) else { return !required };
+        let Some(want) = self.checks.locked(a.pathname()) else { return !required };
         match a.sha256() {
             Some(got) => got == want,
             // an older build: the archive it was made from, if the download cache has it

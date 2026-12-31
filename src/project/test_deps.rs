@@ -51,7 +51,7 @@ impl App {
                 let name = self.snapshot_path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "cpanfile.snapshot".into());
                 let mut lock = crate::context::Locked::new(s.clone(), format!("the project's {name}"), &name, vec![]);
                 lock.held.hint = format!("caravan test-deps runs the suites with the project's versions ({name}) and doesn't change them: `caravan update {{module}}` takes a newer release, where the cpanfile allows one.");
-                let _ = self.test_lock.set(lock);
+                let _ = self.state.test_lock.set(lock);
             }
             let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), Some(&why))?.paths();
             // what the suites use that the project doesn't pin
@@ -189,8 +189,8 @@ impl App {
             let Some(snapshot) = self.snapshot()? else {
                 bail!("caravan test-deps --frozen runs with cpanfile.snapshot's versions, and there's none here. Run `caravan install` first, and commit the snapshot\n");
             };
-            self.frozen.set(true);
-            self.frozen_tests.set(true);
+            self.state.frozen.set(true);
+            self.state.frozen_tests.set(true);
             let graph = self.install(self.requirements()?, Some(&snapshot))?;
             // the lock is checked for the test-only builds too, as caravan install --frozen
             // checks it for the project's
@@ -226,7 +226,7 @@ impl App {
         if resolver.resolve(&mut root, &mut |_, _| {}, &mut |_, _, _| missing = true).is_err() {
             return Ok(None);
         }
-        *self.on_core.borrow_mut() = resolver.on_core.take();
+        *self.state.on_core.borrow_mut() = resolver.on_core.take();
         let rec = resolver.graph.into_inner();
         let graph = ResolvedGraph { repo: repo.clone(), rec };
         let pinned = !missing && graph.artifacts().all(|(a, _)| snapshot.dists.iter().any(|d| d.name == a.distname()));

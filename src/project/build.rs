@@ -56,7 +56,7 @@ impl App {
     /// mirrors, no snapshot. A resolve's own Picker (`picker`) shares
     /// its indexes.
     pub(super) fn lookups(&self) -> &crate::resolve::Picker {
-        self.lookups.get_or_init(|| self.picker(None, self.mirror().as_deref(), false, true))
+        self.state.lookups.get_or_init(|| self.picker(None, self.mirror().as_deref(), false, true))
     }
 
     /// What the run may contact: `caravan install --cached` is offline; the main
@@ -87,7 +87,7 @@ impl App {
     /// --cached (vendor/cache, offline): those take the mirrors' path. One that's
     /// wrong (a module pinned to two indexes) ends the command, as a bad cooldown does.
     pub(super) fn index_set(&self) -> Option<&crate::indexes::IndexSet> {
-        let r = self.index_set.get_or_init(|| {
+        let r = self.state.index_set.get_or_init(|| {
             let set = crate::indexes::for_run(self.cpanfile().ok().as_ref(), self.ctx.toml())?;
             if self.ctx.cached || !set.is_custom() {
                 return Ok(None);
@@ -138,7 +138,7 @@ impl App {
         let po = &self.ctx.opts;
         // the indexes, or the mirrors without them
         let indexes = self.index_set().cloned().map(|mut set| {
-            for (m, i) in self.update_pins.borrow().iter() {
+            for (m, i) in self.state.update.index_pins.borrow().iter() {
                 set.pins.entry(m.clone()).or_insert_with(|| i.clone());
             }
             set
@@ -167,7 +167,7 @@ impl App {
             mirror_index: has_snapshot.then(|| "cpanfile.snapshot".to_string()),
             offline: self.ctx.cached || self.ctx.package_cached,
             // a mirror's release that doesn't fit lets CPAN's be asked, outside --frozen
-            cascade_search: has_snapshot && !self.frozen.get(),
+            cascade_search: has_snapshot && !self.state.frozen.get(),
             artifact_repo: Some(self.builds_dir()),
             // with the artifact repository it goes with (the engine doesn't read the shell's
             // PUREPERL_ONLY over it)
@@ -197,8 +197,8 @@ impl App {
         let _ = self.sources();
         let (opts, _, _) = self.engine_options(snapshot.is_some(), mirror, rebuild);
         let mut picker = crate::resolve::Picker::from_options(&opts, cache_dir());
-        picker.share_indexes(&self.indexes);
-        picker.share_git_revs(&self.git_revs);
+        picker.share_indexes(&self.state.indexes);
+        picker.share_git_revs(&self.state.git.revs);
         if perl_ceiling && let Some(v) = self.perl_ceiling() {
             // the cpanfile's `requires 'perl'`, not the perl in use
             picker.set_perl_ceiling(v);
@@ -223,11 +223,11 @@ impl App {
         // the engine counts core as the resolver does, so it builds what the snapshot pins
         if let Some(c) = self.core_floor() {
             engine.set_core_floor(c);
-        } else if !self.repin.borrow().is_empty() {
+        } else if !self.state.update.repin.borrow().is_empty() {
             // caravan update's re-picks with no floor: core doesn't count for them, so the
             // release the walk took is built though this perl's core satisfies it
             let mut c = crate::perl::CoreList::load(self.perl());
-            for m in self.repin.borrow().iter() {
+            for m in self.state.update.repin.borrow().iter() {
                 c.versions.remove(m);
             }
             engine.set_core_floor(c);
@@ -237,25 +237,29 @@ impl App {
             engine.set_core_substitutes(self.core_substitutes(s).into_values().flatten().collect());
         }
         if integrity_enabled() {
+            let mut checks = crate::engine::ArchiveChecks::default();
             // --frozen from more than one index: an archive is checked before its
             // Makefile.PL runs, so one without its hash never gets that far
-            if self.frozen.get() && self.index_set().is_some_and(|s| s.has_others()) {
+            if self.state.frozen.get() && self.index_set().is_some_and(|s| s.has_others()) {
                 if !self.integrity_path().exists() {
                     bail!(
                         "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `caravan install` without --frozen to write it, and commit it\n",
                         self.integrity_path().display()
                     );
                 }
-                engine.require_hashes();
+                checks.require_hashes = true;
                 // and a cached build is checked before a build uses it, so its code doesn't
                 // run unless it's from the locked archive. Otherwise the project's check
                 // after the resolve compares the builds with the lock.
-                engine.check_cached_builds();
+                checks.cached_builds = true;
             }
-            engine.set_integrity(read_integrity(&self.integrity_path())?);
-            if integrity_enabled() && !self.frozen.get() {
-                engine.check_sums(self.only_public(), self.requires_signatures());
+            checks.locked = read_integrity(&self.integrity_path())?;
+            if !self.state.frozen.get() {
+                checks.sums = true;
+                checks.only_public = self.only_public();
+                checks.signatures = self.requires_signatures();
             }
+            engine.set_checks(checks);
         }
         Ok(Builder { engine, tmp, counted: 0 })
     }
@@ -276,7 +280,7 @@ impl App {
     }
 
     /// Have `b` build `targets`; what it built or reused so far. A failure is reported
-    /// here and remembered (`build_failure`, `bailed`, `perl_too_new`), not returned: the
+    /// here and remembered (`failures`, `build_failure`), not returned: the
     /// walk that follows says what's still missing, and why.
     fn run_builder(&self, b: &mut Builder, targets: Vec<crate::engine::Target>) -> Vec<PathBuf> {
         let ok = b.engine.build_targets(targets).ok();
@@ -286,15 +290,11 @@ impl App {
         if !ok {
             crate::log::print_failures(self.ctx.show_logs(), &self.ctx.settings);
         }
-        *self.bailed.borrow_mut() = b.engine.bailed();
-        *self.perl_needed.borrow_mut() = b.engine.perl_needed();
-        *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
-        *self.unreachable.borrow_mut() = b.engine.unreachable();
-        *self.perl_too_new.borrow_mut() = b.engine.perl_too_new();
+        *self.state.failures.borrow_mut() = b.engine.failures();
         self.reload_repo();
         // remembered so that a resulting "Can't find an artifact" points at the real failure
         if !ok {
-            *self.build_failure.borrow_mut() = Some(BuildFailure { run: b.engine.log_path(), dists: b.engine.failed_logs() });
+            *self.state.build_failure.borrow_mut() = Some(BuildFailure { run: b.engine.log_path(), dists: b.engine.failed_logs() });
         }
         b.engine.artifacts()
     }
@@ -305,7 +305,7 @@ impl App {
     /// newest and fail. Not with --frozen (the snapshot decides) or --cached (offline:
     /// vendor/cache has what it has)
     fn perl_ceiling(&self) -> Option<Version> {
-        self.min_perl().filter(|_| !self.frozen.get() && !self.ctx.cached)
+        self.min_perl().filter(|_| !self.state.frozen.get() && !self.ctx.cached)
     }
 
     pub(super) fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
@@ -366,15 +366,15 @@ impl App {
                     self.walk_test_edges(&mut resolver)?;
                 }
                 resolver.picker = &picker;
-                resolver.latest = self.prefer_latest.get() && !self.frozen.get() && !test_deps;
+                resolver.latest = self.state.prefer_latest.get() && !self.state.frozen.get() && !test_deps;
                 resolver.resolve(
                     &mut merged,
                     &mut |a, _| artifacts.push(a.path.clone()),
                     &mut |m, v, _| missing.add(m, v),
                 )?;
                 let pins = resolver.unbuilt_pins.take();
-                *self.test_asked.borrow_mut() = resolver.test_asked.take();
-                *self.on_core.borrow_mut() = resolver.on_core.take();
+                *self.state.test_asked.borrow_mut() = resolver.test_asked.take();
+                *self.state.on_core.borrow_mut() = resolver.on_core.take();
                 let rec = resolver.graph.into_inner();
                 (artifacts, missing, ResolvedGraph { repo: repo.clone(), rec }, merged, pins)
             };
@@ -383,7 +383,7 @@ impl App {
             if let Some(min) = self.perl_ceiling().filter(|_| !test_deps) {
                 let repo = self.repo();
                 let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.by_path(p)).collect();
-                *self.walk_too_new.borrow_mut() = too_new_for_perl(&arts, &min).into_iter().map(|(a, want)| (a.distname(), self.artifact_too_new(a, want))).collect();
+                *self.state.walk_too_new.borrow_mut() = too_new_for_perl(&arts, &min).into_iter().map(|(a, want)| (a.distname(), self.artifact_too_new(a, want))).collect();
             }
             if missing.map.is_empty() {
                 return Ok(graph);
@@ -398,7 +398,7 @@ impl App {
                     bail!("! Couldn't build test dependencies: {}\n{}", keys.join(", "), self.unexplained_fetch_failures(&Requirements::default()).concat());
                 }
                 println!("Building test dependencies: {}", keys.join(", "));
-            } else if self.frozen.get()
+            } else if self.state.frozen.get()
                 && let Some(s) = snapshot
             {
                 let new: Vec<&str> = keys.iter().map(String::as_str).filter(|m| s.find_module(m).is_none()).collect();
@@ -416,7 +416,7 @@ impl App {
                         // and why it wants an older release than the latest
                         let why: String = constraints.iter().filter(|c| &c.module == m).map(|c| format!("  {}: {}\n", show_req(&c.req), c.why)).collect();
                         // lock-test-deps: whose tests it's for
-                        let tests: String = self.test_asked.borrow().get(m).map(|dists| format!("  {m} is needed by the tests of {} (lock-test-deps = true pins what the dependencies' tests need)\n", dists.join(", "))).unwrap_or_default();
+                        let tests: String = self.state.test_asked.borrow().get(m).map(|dists| format!("  {m} is needed by the tests of {} (lock-test-deps = true pins what the dependencies' tests need)\n", dists.join(", "))).unwrap_or_default();
                         let said = self.explain_missing(m, v, mirror.as_deref());
                         if said.is_empty() { said } else { said + &why + &tests }
                     })
@@ -442,7 +442,7 @@ impl App {
                 lines.extend(hint);
                 // --frozen and a dist that asks, when it's configured, for a module the
                 // snapshot doesn't pin (Carton #252), where no error above says so
-                for (dist, deps) in self.bailed.borrow().iter() {
+                for (dist, deps) in self.state.failures.borrow().bailed.iter() {
                     let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
                     if let Some(e) = self.explain_frozen_unpinned(dist, &deps).filter(|e| !lines.contains(e)) {
                         lines.push(e);

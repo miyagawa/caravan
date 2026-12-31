@@ -153,7 +153,7 @@ impl Engine {
                 if dep.is_requirement() && !self.check_perl_version(&dep.version) {
                     job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl.version), false);
                     fail.push("perl".to_string());
-                    self.perl_needed.lock().unwrap().insert(target.to_string(), dep.version.clone());
+                    self.failures.lock().unwrap().perl_needed.insert(target.to_string(), dep.version.clone());
                 }
             } else if self.should_install(job, &dep.module, &dep.version) {
                 install.push(dep);
@@ -209,7 +209,7 @@ impl Engine {
         if !ok {
             job.fail(&format!("Installing the dependencies failed: {}", fail.join(", ")), true);
             job.fail(&format!("Bailing out the installation for {}.", dw.target), true);
-            self.bailed.lock().unwrap().insert(dw.target.clone(), fail);
+            self.failures.lock().unwrap().bailed.insert(dw.target.clone(), fail);
         }
         // what was installed for another job of the task (the requirements that install
         // alongside its build) is the task's

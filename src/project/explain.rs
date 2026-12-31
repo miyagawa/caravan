@@ -22,7 +22,7 @@ impl App {
     /// source for it, or an index to say what's latest didn't download. Not a source the
     /// run may not ask (mirror-only, --cached): that's not asked at all.
     pub(super) fn lookup_failure(&self, module: &str) -> Option<Vec<String>> {
-        if let Some(e) = self.unreachable.borrow().get(module) {
+        if let Some(e) = self.state.failures.borrow().unreachable.get(module) {
             return Some(e.clone());
         }
         let lookups = self.lookups();
@@ -76,8 +76,8 @@ impl App {
             return format!("error: {hint}");
         }
         // its archive or repository didn't download: that's why, not its build
-        if let Some(why) = self.fetch_failed.borrow().get(module) {
-            let src = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone())));
+        if let Some(why) = self.state.failures.borrow().fetch_failed.get(module) {
+            let src = self.cpanfile_source(module);
             let from = src.map(|s| format!(" (from {})", crate::log::redact_uri(&s))).unwrap_or_default();
             // it arrived, but cpanfile.snapshot.sha256 doesn't let it in
             if let Some(why) = why.strip_prefix(crate::engine::REFUSED) {
@@ -88,51 +88,34 @@ impl App {
         }
         // the cpanfile names where it comes from (dist, url, git): CPAN's index isn't the
         // question, its build is
-        if let Some(src) = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone()))) {
+        if let Some(src) = self.cpanfile_source(module) {
             let base = src.trim_end_matches('/').rsplit('/').next().unwrap_or(&src).to_string();
             let name = [".tar.gz", ".tgz", ".tar.bz2", ".zip", ".git"].iter().find_map(|x| base.strip_suffix(x)).unwrap_or(&base).to_string();
-            if let Some(deps) = self.bailed.borrow().get(&name) {
-                let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
-                if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
-                    return e;
-                }
-                return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
+            if let Some(e) = self.explain_bailed(&name, module, None) {
+                return e;
             }
             let src = crate::log::redact_uri(&src);
-            return match self.build_failure.borrow().as_ref() {
+            return match self.state.build_failure.borrow().as_ref() {
                 Some(f) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", f.log(&[&name]).display()),
                 // what's there now isn't the dist the snapshot pins (a directory that moved
                 // on to another version)
-                None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `caravan install` without --frozen to update the snapshot, and commit it\n"),
+                None if self.state.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `caravan install` without --frozen to update the snapshot, and commit it\n"),
                 None => format!("error: {module} (from {src}) didn't install\n"),
             };
         }
         // its release needs a newer perl: the list of those says so (`perl_too_new_error`)
-        if self.perl_too_new.borrow().values().any(|t| t.module == module) {
+        if self.state.failures.borrow().perl_too_new.values().any(|t| t.module == module) {
             return String::new();
         }
         let req = Requirement::parse(req).unwrap_or_default();
         // the main CLI's --frozen: the snapshot says which release it is; no index is asked
         // to explain it, and its latest release and the cooldown don't matter
-        if self.frozen.get() {
+        if self.state.frozen.get() {
             // the module's version in the pinned release, for the `< V` that skips it
             let Some((name, version)) = self.snapshot().ok().flatten().and_then(|s| s.find_module(module).map(|d| (d.name.clone(), d.provides.get(module).cloned().flatten().unwrap_or_else(|| d.info().version)))) else {
                 return format!("error: {module} isn't in cpanfile.snapshot, and --frozen installs only what it pins\n");
             };
-            if let Some(deps) = self.bailed.borrow().get(&name) {
-                let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
-                if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
-                    return e;
-                }
-                if let Some(e) = self.explain_perl_too_new(&name, module, &version) {
-                    return e;
-                }
-                return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
-            }
-            return match self.build_failure.borrow().as_ref() {
-                Some(f) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", f.log(&[&name]).display()),
-                None => format!("error: {name} (for {module}) didn't install\n"),
-            };
+            return self.explain_bailed(&name, module, Some(&version)).unwrap_or_else(|| self.explain_failed_build(&name, module));
         }
         // --cached and mirror-only: the mirror is the only source the Picker lists;
         // explaining must not go elsewhere
@@ -168,20 +151,7 @@ impl App {
                         );
                     }
                     // it wasn't built because what it needs failed: that's above, not its own build
-                    if let Some(deps) = self.bailed.borrow().get(&name) {
-                        let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
-                        if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
-                            return e;
-                        }
-                        if let Some(e) = self.explain_perl_too_new(&name, module, &v) {
-                            return e;
-                        }
-                        return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
-                    }
-                    match self.build_failure.borrow().as_ref() {
-                        Some(f) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", f.log(&[&name]).display()),
-                        None => format!("error: {name} (for {module}) didn't install\n"),
-                    }
+                    self.explain_bailed(&name, module, Some(&v)).unwrap_or_else(|| self.explain_failed_build(&name, module))
                 } else if self.ctx.cached {
                     // vendor/cache has only what `caravan package` copied: not CPAN's latest
                     format!(
@@ -210,11 +180,35 @@ impl App {
         }
     }
 
+    /// The url, git repository or dist the cpanfile takes `module` from
+    fn cpanfile_source(&self, module: &str) -> Option<String> {
+        let cf = self.cpanfile().ok()?;
+        let o = cf.options.get(module)?;
+        o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone())
+    }
+
+    /// Why `name` (`module`'s dist, at `version`) wasn't built, when what it needs failed
+    fn explain_bailed(&self, name: &str, module: &str, version: Option<&str>) -> Option<String> {
+        let failures = self.state.failures.borrow();
+        let deps: Vec<&str> = failures.bailed.get(name)?.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
+        self.explain_frozen_unpinned(name, &deps)
+            .or_else(|| self.explain_perl_too_new(name, module, version?))
+            .or_else(|| Some(format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "))))
+    }
+
+    /// `name` (`module`'s dist) isn't there after a build of its own
+    fn explain_failed_build(&self, name: &str, module: &str) -> String {
+        match self.state.build_failure.borrow().as_ref() {
+            Some(f) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", f.log(&[name]).display()),
+            None => format!("error: {name} (for {module}) didn't install\n"),
+        }
+    }
+
     /// The modules of `deps` that --frozen couldn't install because cpanfile.snapshot doesn't
     /// pin them (Carton #252): a dist asked for them only when it was configured (a dynamic
     /// prerequisite), so the snapshot made without that never got them
     pub(super) fn frozen_unpinned(&self, deps: &[&str]) -> Vec<String> {
-        if !self.frozen.get() {
+        if !self.state.frozen.get() {
             return vec![];
         }
         let Ok(Some(snapshot)) = self.snapshot() else { return vec![] };
@@ -240,18 +234,18 @@ impl App {
         if self.min_perl().is_some() {
             return None;
         }
-        let want = self.perl_needed.borrow().get(dist)?.clone();
+        let want = self.state.failures.borrow().perl_needed.get(dist)?.clone();
         let running = Version::parse(&self.perl().version)?;
         Some(format!("error: {dist} (for {module}) needs perl {want}, and the perl in use is {}. To skip it, add requires '{module}', '< {version}' to the cpanfile (an older release may need a newer perl too)\n", crate::perl::dotted(&running.canonical())))
     }
 
     /// The main CLI: the releases whose META needs a newer perl than the cpanfile's
-    /// requires 'perl' (`Engine::perl_too_new`), all of them, and what to do
+    /// requires 'perl' (`Failures::perl_too_new`), all of them, and what to do
     /// the builds the walk took that need one too (`walk_too_new`)
     pub(super) fn explain_perl_too_new_releases(&self) -> Option<String> {
         let min = self.min_perl()?;
-        let mut found = self.walk_too_new.borrow().clone();
-        found.extend(self.perl_too_new.borrow().clone());
+        let mut found = self.state.walk_too_new.borrow().clone();
+        found.extend(self.state.failures.borrow().perl_too_new.clone());
         if found.is_empty() {
             return None;
         }
@@ -261,7 +255,7 @@ impl App {
     /// Whether the cpanfile takes `module` from a dist, url or git repository: a `< V`
     /// can't skip a release of it
     pub(super) fn source_pinned(&self, module: &str) -> bool {
-        self.cpanfile().ok().and_then(|cf| cf.options.get(module).map(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some())).unwrap_or(false)
+        self.cpanfile_source(module).is_some()
     }
 
     /// `a`, a build that needs perl `want`, for the error that lists such releases
@@ -287,7 +281,7 @@ impl App {
     /// `missing`'s (whose errors say it), couldn't be fetched: the engine's fetch warning
     /// leaves the reason to these errors
     pub(super) fn unexplained_fetch_failures(&self, missing: &Requirements) -> Vec<String> {
-        let failed: Vec<String> = self.fetch_failed.borrow().keys().filter(|m| !missing.map.contains_key(*m)).cloned().collect();
+        let failed: Vec<String> = self.state.failures.borrow().fetch_failed.keys().filter(|m| !missing.map.contains_key(*m)).cloned().collect();
         failed.iter().map(|m| self.explain_missing(m, "0", None)).collect()
     }
 }

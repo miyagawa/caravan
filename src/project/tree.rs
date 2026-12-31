@@ -28,7 +28,7 @@ impl App {
         }
         // a pin this perl's core is used in place of
         if let Some(s) = self.snapshot()? {
-            for d in s.dists.iter().filter(|d| self.on_core.borrow().contains(&d.name)) {
+            for d in s.dists.iter().filter(|d| self.state.on_core.borrow().contains(&d.name)) {
                 let (module, core_v) = self.core_in_place(d);
                 println!("{module} ({core_v}, core; cpanfile.snapshot pins {})", d.name);
             }

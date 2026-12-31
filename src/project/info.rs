@@ -41,7 +41,7 @@ impl App {
         // a snapshot says what the project has: a build the walk found for a module it
         // doesn't pin (another project's, in the shared repository) isn't the project's
         let node = graph.as_ref().and_then(|g| g.find(module)).filter(|_| pinned.is_some() || snapshot.is_none());
-        let on_core = |name: &str| self.on_core.borrow().contains(name);
+        let on_core = |name: &str| self.state.on_core.borrow().contains(name);
         let root = self.requirements().ok();
         let in_cpanfile = root.as_ref().is_some_and(|r| r.get(module).is_some());
         // every requirement on the module: the cpanfile's and the snapshot's dists'

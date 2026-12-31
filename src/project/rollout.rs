@@ -294,7 +294,7 @@ pub(super) fn foreign_files(dir: &Path, names: &[String]) -> Vec<String> {
 impl App {
     /// The main CLI's "Copied N dists into local/" a rollout held back
     pub(super) fn report_copied(&self) {
-        if let Some((into, done)) = self.copied.borrow_mut().take() {
+        if let Some((into, done)) = self.state.copied.borrow_mut().take() {
             crate::event::report(&crate::event::Event::RolledOut { into: &into, dists: &done, lines: crate::event::RolloutLines::Count });
         }
     }
@@ -380,7 +380,7 @@ impl App {
             std::fs::write(tmp.join(ROLLOUT_OWNER), format!("{o}\n"))?;
         }
         if lines == RolloutLines::Count {
-            *self.copied.borrow_mut() = Some((base.clone(), done));
+            *self.state.copied.borrow_mut() = Some((base.clone(), done));
         } else {
             crate::event::report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
         }
