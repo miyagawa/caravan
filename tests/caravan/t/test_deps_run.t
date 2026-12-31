@@ -57,6 +57,8 @@ subtest 'the timeout' => sub {
     like $app->stdout, qr/^Testing Caravan-TestSlow-0\.01 \.\.\. TIMEOUT /m or diag $app->stdout, $app->stderr;
     $app->run_ok("test-deps", "--timeout", "60");
     like $app->stdout, qr/^Testing Caravan-TestSlow-0\.01 \.\.\. OK/m, "--timeout wins";
+    $app->run_ok("test-deps", "--timeout", "0");
+    like $app->stdout, qr/^Testing Caravan-TestSlow-0\.01 \.\.\. OK/m, "--timeout 0 is no limit";
 };
 
 done_testing;

@@ -28,7 +28,7 @@ impl TestDepsArgs {
             if a == "--timeout" {
                 let v = it.next().ok_or_else(|| crate::UsageError::missing_value("--timeout <SECONDS>"))?;
                 let secs: u64 = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--timeout <SECONDS>", "it's a number of seconds"))?;
-                timeout = Some(std::time::Duration::from_secs(secs.max(1)));
+                timeout = Some(secs).filter(|s| *s > 0).map(std::time::Duration::from_secs);
             } else if a == "-j" || a == "--jobs" {
                 let v = it.next().ok_or_else(|| crate::UsageError::missing_value("--jobs <JOBS>"))?;
                 jobs = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
