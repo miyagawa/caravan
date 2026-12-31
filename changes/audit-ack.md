@@ -1,1 +1,1 @@
-- Added `caravan audit --ack ID --reason TEXT` to acknowledge an advisory in caravan.toml, with an optional `--until DATE`. If you give it a CVE, Caravan writes the advisory's own id.
+- Added `caravan audit --ack ID --reason TEXT` to acknowledge an advisory in caravan.toml, with an optional `--until DATE`. If you give it a CVE that only one advisory has, Caravan writes that advisory's id.

@@ -97,4 +97,20 @@ my $j = decode_json($app->stdout);
 is_deeply [sort map { $_->{id} } @{$j->{acknowledged}}], ["CPANSA-Try-Tiny-9001", "CPANSA-Try-Tiny-9002", "CVE-2026-7001"], "acknowledged by CVE";
 is $app->stderr, "", "no stale warning";
 
+
+# a CVE two dists' advisories share: --ack writes the one no entry names yet
+$feeds->child('release.json')->spew(<<'JSON');
+{"meta": {"date": "2026-01-02"}, "dists": {
+  "Try-Tiny": {"advisories": [{"id": "CPANSA-Try-Tiny-9003", "cves": ["CVE-2026-5000"], "affected_versions": [">0"], "severity": "high", "description": "bundled library"}]},
+  "Test-Fatal": {"advisories": [{"id": "CPANSA-Test-Fatal-9100", "cves": ["CVE-2026-5000"], "affected_versions": [">0"], "severity": "high", "description": "bundled library"}]}
+}}
+JSON
+$feeds->child('live.json')->spew("{}\n");
+$toml->spew(qq{[[audit.ignore]]\nid = "CPANSA-Try-Tiny-9003"\nreason = "r"\n});
+$app->run("audit", "--ack", "CVE-2026-5000", "--reason", "not built with it");
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr/^Acknowledged CPANSA-Test-Fatal-9100 \(CVE-2026-5000, Test-Fatal [\d.]+\) in caravan\.toml\n\z/, "the advisory still open";
+$app->run("audit", "--ack", "CVE-2026-5000", "--reason", "again");
+like $app->stderr, qr/^error: CPANSA-Try-Tiny-9003 is acknowledged already/m, "then all are";
+
 done_testing;

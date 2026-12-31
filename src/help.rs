@@ -1234,8 +1234,9 @@ caravan update and caravan list --outdated check advisories too, and caravan
 diff reads the cached copy. Set CARAVAN_NO_AUDIT=1 to turn those checks off;
 caravan audit still runs. An [[audit.ignore]] entry in caravan.toml (id, reason,
 until) acknowledges one advisory (see caravan-toml(5)). --ack ID --reason TEXT
-adds one for an advisory affecting the snapshot. If you give it a CVE, Caravan
-writes the advisory's own id.";
+adds one for an advisory affecting the snapshot, and exits 0 once it's written.
+If you give it a CVE that only one advisory has, Caravan writes that advisory's
+own id. --until DATE must be after today (UTC).";
 
 pub(crate) const AUDIT_EXAMPLES: &str = "Examples:
   caravan audit

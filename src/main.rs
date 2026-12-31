@@ -177,7 +177,7 @@ enum Command {
         /// With --ack, why the advisory doesn't apply (required)
         #[arg(long, value_name = "TEXT", requires = "ack")]
         reason: Option<String>,
-        /// With --ack, the date (YYYY-MM-DD) to report the advisory again from
+        /// With --ack, the date (YYYY-MM-DD, after today) to report the advisory again from
         #[arg(long, value_name = "DATE", requires = "ack")]
         until: Option<String>,
         /// Not taken: caravan audit --fix doesn't run dependencies' tests (caravan test-deps does)

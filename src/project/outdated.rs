@@ -287,12 +287,16 @@ impl App {
             let maybe = if data.partial || !data.missing.is_empty() { " (an advisory feed couldn't be read, so it may be in that one)" } else { "" };
             bail!("{id} isn't an advisory affecting cpanfile.snapshot, so there's nothing to acknowledge{maybe}\n");
         }
-        let ids: std::collections::BTreeSet<&str> = named.iter().map(|(a, _, _)| a.id.as_str()).collect();
-        let written = if ids.len() == 1 { ids.first().copied().unwrap_or(id) } else { id };
-        if let Some(k) = data.acks.iter().find(|k| k.id == written || named.iter().any(|(a, _, _)| k.names(a))) {
+        // a CVE of a bundled library can name advisories of several dists: the ones no entry
+        // names yet
+        let open: Vec<_> = named.iter().filter(|(a, _, _)| !data.acks.iter().any(|k| k.names(a))).collect();
+        if open.is_empty() {
+            let k = data.acks.iter().find(|k| named.iter().any(|(a, _, _)| k.names(a))).expect("an entry names it");
             let expired = k.until.as_deref().filter(|u| *u <= today.as_str()).map(|u| format!(", and it expired on {u}: change its until there")).unwrap_or_default();
             bail!("{} is acknowledged already, at {}{expired}\n", k.id, k.at);
         }
+        let ids: std::collections::BTreeSet<&str> = open.iter().map(|(a, _, _)| a.id.as_str()).collect();
+        let written = if ids.len() == 1 { ids.first().copied().unwrap_or(id) } else { id };
         let Some(config) = self.ctx.toml() else { bail!("caravan audit --ack needs a project\n") };
         let path = config.path.clone();
         let old = match std::fs::read(&path) {
@@ -307,7 +311,7 @@ impl App {
         if written != id {
             what.push(id.to_string());
         }
-        for (_, dist, version) in &named {
+        for (_, dist, version) in &open {
             let d = format!("{dist} {version}");
             if !what.contains(&d) {
                 what.push(d);

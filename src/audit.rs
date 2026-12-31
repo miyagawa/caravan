@@ -185,6 +185,14 @@ pub fn merge(release: Vec<Advisory>, live: Vec<Advisory>) -> Vec<Advisory> {
     let ids: HashSet<String> = live.iter().map(|a| a.id.clone()).collect();
     let cves: HashSet<(String, String)> = live.iter().flat_map(|a| a.cves.iter().map(|c| (a.dist.clone(), c.clone()))).collect();
     let mut out = live;
+    // the release file's CVEs for the same id stay: caravan.toml may name the advisory by one
+    for a in out.iter_mut() {
+        for c in release.iter().filter(|r| r.id == a.id).flat_map(|r| &r.cves) {
+            if !a.cves.contains(c) {
+                a.cves.push(c.clone());
+            }
+        }
+    }
     for a in out.iter_mut().filter(|a| a.fixed.is_empty()) {
         let same = |r: &&Advisory| r.id == a.id || r.dist == a.dist && r.cves.iter().any(|c| a.cves.contains(c));
         if let Some(r) = release.iter().filter(same).find(|r| r.affected == a.affected) {
@@ -459,7 +467,8 @@ impl Data {
         if self.acknowledged(a).is_some() {
             return None;
         }
-        self.acks.iter().find(|k| k.names(a) && k.until.as_ref().is_some_and(|u| self.today >= *u))
+        // the one that ended last: the advisory reports from then on
+        self.acks.iter().filter(|k| k.names(a) && k.until.as_ref().is_some_and(|u| self.today >= *u)).max_by(|x, y| x.until.cmp(&y.until))
     }
 
     /// The advisories affecting a snapshot dist that `id` names (an advisory id or a CVE),
@@ -937,6 +946,25 @@ mod tests {
         // the expired CVE entry isn't reported while the CPANSA one is in effect
         assert_eq!(data.acknowledged(foo2).map(|k| k.id.as_str()), Some("CPANSA-Foo-2"));
         assert!(data.expired(foo2).is_none());
+    }
+
+    #[test]
+    fn merge_keeps_release_cves() {
+        let adv = |id: &str, cves: &[&str], source: &'static str| Advisory {
+            id: id.into(),
+            dist: "Foo".into(),
+            cves: cves.iter().map(|c| c.to_string()).collect(),
+            severity: None,
+            description: String::new(),
+            reported: None,
+            affected: vec!["<2".into()],
+            fixed: vec![],
+            references: vec![],
+            source,
+        };
+        let m = merge(vec![adv("CPANSA-Foo-1", &["CVE-2026-1", "CVE-2026-2"], "release")], vec![adv("CPANSA-Foo-1", &["CVE-2026-2"], "live")]);
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].source, m[0].cves.clone()), ("live", vec!["CVE-2026-2".to_string(), "CVE-2026-1".to_string()]));
     }
 
     #[test]
