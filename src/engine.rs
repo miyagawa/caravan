@@ -2145,7 +2145,22 @@ impl Engine {
 
         let cpanfile_root = self.opts.scandeps && dir.join("cpanfile").exists();
         // configure_args go to a Makefile.PL, which a static install doesn't run
-        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && !self.opts.settings.disabled("static") && has_meta && !cpanfile_root && !self.opts.scandeps && crate::platform::unsupported("static install").is_none() && crate::static_install::opts_in(dir, &meta);
+        let can_static = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && !self.opts.settings.disabled("static") && has_meta && !cpanfile_root && !self.opts.scandeps && crate::platform::unsupported("static install").is_none();
+        let static_install = can_static && crate::static_install::opts_in(dir, &meta);
+        // the experiment: a dist whose Makefile.PL/Build.PL could only copy files, unless
+        // PERL_MM_OPT/PERL_MB_OPT or --configure-args would change what they build
+        let guess = if can_static && !static_install && crate::static_guess::enabled() && cfg!(unix) && crate::static_guess::install_opts_only(self.env_get("PERL_MM_OPT").as_deref(), self.env_get("PERL_MB_OPT").as_deref()) && job.configure_args.is_none() {
+            match crate::static_guess::guess(dir, &meta) {
+                Ok(g) => Some(g),
+                Err(why) => {
+                    job.chat(&format!("No static guess: {why}\n"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let static_install = static_install || guess.is_some();
         let mut config_deps = if has_meta {
             match meta.effective_prereqs(&features).and_then(|p| deps_from_prereqs(&p, &["configure"], &self.opts.install_types)) {
                 Ok(d) => d,
@@ -2187,6 +2202,7 @@ impl Engine {
         w.build = Some(Box::new(Build {
             meta,
             static_install,
+            guess,
             skip_configure,
             config_deps: config_deps.clone(),
             target: target.clone(),
@@ -2217,9 +2233,21 @@ impl Engine {
         if !b.static_install {
             return Next::Cpu(w, StepKind::Configure, Engine::build_configure_run);
         }
-        w.job.chat("Distribution opts in x_static_install: 1\n");
         w.job.start(Step::Configure(b.target.clone()));
-        let ok = crate::static_install::write_mymeta(&dir);
+        let ok = match &b.guess {
+            None => {
+                w.job.chat("Distribution opts in x_static_install: 1\n");
+                crate::static_install::write_mymeta(&dir)
+            }
+            Some(crate::static_guess::Guess::Mbt) => {
+                w.job.chat("Installing statically (guess): a plain Module::Build::Tiny Build.PL\n");
+                crate::static_guess::write_mymeta_mbt(&dir)
+            }
+            Some(crate::static_guess::Guess::MakeMaker(plan)) => {
+                w.job.chat("Installing statically (guess): Dist::Zilla's [MakeMaker] Makefile.PL\n");
+                crate::static_guess::write_mymeta_mm(&dir, plan)
+            }
+        };
         w.job.ok(if ok { "OK" } else { "N/A" });
         b.state = ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None };
         self.build_deps(w)
@@ -2513,7 +2541,7 @@ impl Engine {
         let building = Step::Build { dist: distname.to_string(), test: !self.opts.notest };
         Some(if b.static_install {
             job.start(building);
-            self.static_build(job, dir, meta, distname)
+            self.static_build(job, dir, meta, distname, b.guess.as_ref())
         } else if b.state.use_module_build && dir.join("Build").is_file() {
             job.start(building);
             self.build(job, dir, meta, vec![perl.clone(), "./Build".into()])

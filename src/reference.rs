@@ -91,6 +91,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     user(Some("SSL_CERT_FILE"), None, "", "the system's certificates", "A PEM file of CA certificates to trust besides Caravan's built-in ones (a company's, a TLS-inspecting proxy's). With it or SSL_CERT_DIR set, Caravan doesn't read the system's certificate store."),
     user(Some("SSL_CERT_DIR"), None, "", "the system's certificates", "Directories of PEM CA certificates, colon-separated, trusted as SSL_CERT_FILE's are."),
     // Caravan's own debugging and tests: docs/DESIGN.md
+    internal("CARAVAN_STATIC_GUESS", "1 (experimental) installs a pure-Perl distribution without running its Makefile.PL or Build.PL when it is exactly Dist::Zilla's [MakeMaker] template or a plain Module::Build::Tiny Build.PL."),
     internal("CARAVAN_TRACE", "1 prints a timeline of each build on stderr, and each caravan.toml setting in effect with where it came from."),
     internal("CARAVAN_EVENTS", "json prints progress as one JSON object per line instead of the usual output; json:FILE also appends it to FILE."),
     internal("CARAVAN_STATS", "Prints counters at exit."),

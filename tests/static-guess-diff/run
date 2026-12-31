@@ -1,0 +1,91 @@
+#!/usr/bin/env perl
+# Build each dist the guess takes (CARAVAN_STATIC_GUESS=1) twice: with its own Makefile.PL or
+# Build.PL and make/Build, as caravan runs them (man pages off), and with
+# `caravan debug static-guess-build`, and compare what each leaves: every file under blib
+# (path, mode, contents, and for blib/lib the modification time pm_to_blib copies; .exists
+# left out, as the artifact's manifest leaves it out) and MYMETA.json (less generated_by and
+# x_serialization_backend).
+#   tests/static-guess-diff/run [--caravan PATH] [--jobs N] [--keep DIR] DIST_DIR...  (or on stdin)
+# Each dir is copied to a temp dir; the originals are left alone. A dist the guess doesn't
+# take is counted as skipped.
+use strict; use warnings;
+use File::Temp qw(tempdir); use File::Find; use Cwd qw(abs_path); use Getopt::Long; use JSON::PP; use Digest::MD5;
+my ($caravan, $jobs, $keep) = ('target/release/caravan', 4, undef);
+GetOptions('caravan=s' => \$caravan, 'jobs=i' => \$jobs, 'keep=s' => \$keep) or die;
+$caravan = abs_path($caravan) or die "no caravan\n";
+my @dirs = map { abs_path($_) } (@ARGV ? @ARGV : map { chomp; $_ } <STDIN>);
+delete @ENV{qw(MAKEFLAGS MFLAGS MAKELEVEL PERL_MM_OPT PERL_MB_OPT PERL5OPT PERL_LOCAL_LIB_ROOT PERL5LIB)};
+chomp(my $perl = `sh -c 'command -v perl'`);
+$perl = abs_path($perl);
+sub tree {
+  my ($root) = @_; my %t;
+  find({ no_chdir => 1, wanted => sub {
+    return if -d $_; return if m{/\.exists$};
+    (my $r = $_) =~ s{^\Q$root\E/}{};
+    open my $fh, '<:raw', $_ or return; my $md5 = Digest::MD5->new->addfile($fh)->hexdigest;
+    my @st = lstat $_;
+    $t{$r} = sprintf("%04o %s", $st[2] & 07777, $md5) . ($r =~ m{^lib/} ? " t=$st[9]" : "");
+  } }, $root) if -d $root;
+  \%t;
+}
+sub mymeta {
+  my $f = shift; open my $fh, '<', $f or return "none"; local $/; my $j = eval { decode_json(<$fh>) } or return "broken";
+  delete @$j{qw(generated_by x_serialization_backend)};
+  my $s; $s = sub { my $v = shift; ref $v eq 'HASH' ? { map { $_ => $s->($v->{$_}) } keys %$v } : ref $v eq 'ARRAY' ? [ map $s->($_), @$v ] : defined $v ? "$v" : undef };
+  JSON::PP->new->canonical->pretty->encode($s->($j));
+}
+sub one {
+  my $d = shift;
+  my $tmp = tempdir(CLEANUP => 1);
+  my $name = (split m{/}, $d)[-1];
+  system('cp', '-Rp', $d, "$tmp/guess") == 0 && system('cp', '-Rp', $d, "$tmp/real") == 0 or return "error\tcopy";
+  my $g = `cd '$tmp/guess' && CARAVAN_STATIC_GUESS=1 '$caravan' debug static-guess-build . 2>&1`;
+  return "skip\t$g" if $g =~ /no guess/;
+  return "guess-failed\t$g" if $?;
+  local $ENV{PERL_MM_USE_DEFAULT} = 1;
+  local $ENV{PERL_MM_OPT} = "PERL=$perl INSTALLMAN1DIR=none INSTALLMAN3DIR=none";
+  local $ENV{PERL_MB_OPT} = "--config installman1dir= --config installsiteman1dir= --config installman3dir= --config installsiteman3dir=";
+  my $log;
+  if (-e "$tmp/real/Build.PL") {
+    $log = `cd '$tmp/real' && '$perl' Build.PL 2>&1 && '$perl' Build 2>&1`;
+  } else {
+    $log = `cd '$tmp/real' && '$perl' Makefile.PL 2>&1 && make 2>&1`;
+  }
+  return "real-failed\t" . substr($log, -300) if $?;
+  my ($a, $b) = (tree("$tmp/real/blib"), tree("$tmp/guess/blib"));
+  my @d;
+  for my $k (sort keys %{{ %$a, %$b }}) {
+    next if $k =~ m{^(?:libdoc|bindoc|man\d)/};
+    if (!exists $b->{$k}) { push @d, "only real: $k" }
+    elsif (!exists $a->{$k}) { push @d, "only guess: $k" }
+    elsif ($a->{$k} ne $b->{$k}) { push @d, "differs: $k ($a->{$k} vs $b->{$k})" }
+  }
+  my ($ma, $mb) = (mymeta("$tmp/real/MYMETA.json"), mymeta("$tmp/guess/MYMETA.json"));
+  if ($ma ne $mb) {
+    require File::Temp;
+    my ($fa, $fb) = ("$tmp/a.json", "$tmp/b.json");
+    open my $x, '>', $fa; print $x $ma; close $x; open $x, '>', $fb; print $x $mb; close $x;
+    push @d, "MYMETA.json:\n" . `diff -u '$fa' '$fb' | tail -n +3`;
+  }
+  if (@d && $keep) { system('mkdir', '-p', "$keep/$name"); system('cp', '-Rp', "$tmp/real", "$tmp/guess", "$keep/$name/") }
+  return @d ? "diff\t" . join("\n  ", @d) : "same\t";
+}
+# a simple fork pool: each dist's result goes to a file, printed at the end
+my %count; my @queue = map { [$_, $dirs[$_]] } 0..$#dirs; my %kids;
+my $res = tempdir(CLEANUP => 1);
+while (@queue || %kids) {
+  while (@queue && keys %kids < $jobs) {
+    my ($n, $d) = @{ shift @queue };
+    my $pid = fork // die;
+    if (!$pid) { my $r = one($d); open my $o, '>', "$res/$n" or die; print $o "$d\t$r"; close $o; exit 0 }
+    $kids{$pid} = 1;
+  }
+  my $pid = wait; delete $kids{$pid};
+}
+for my $n (0..$#dirs) {
+  open my $i, '<', "$res/$n" or do { $count{lost}++; next }; local $/; my $l = <$i>;
+  my ($d, $st, $msg) = split /\t/, $l, 3;
+  $count{$st}++;
+  print "$st $d\n  $msg\n" if $st ne 'same' && $st ne 'skip';
+}
+print join(" ", map { "$_=$count{$_}" } sort keys %count), "\n";

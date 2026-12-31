@@ -520,13 +520,44 @@ impl Engine {
     }
 
     /// Build blib for a dist that opts in to static install (x_static_install: 1)
-    pub(super) fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str) -> bool {
-        if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path, &Some(self.perl.cfg("startperl").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#!{}", self.perl.path.display()))) {
+    pub(super) fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str, guess: Option<&crate::static_guess::Guess>) -> bool {
+        let r = match guess {
+            Some(crate::static_guess::Guess::MakeMaker(plan)) => {
+                let fixin = crate::static_guess::Fixin { startperl: self.perl.cfg("startperl"), sharpbang: self.perl.cfg("sharpbang"), perlpath: self.perl.cfg("perlpath") };
+                let perl = self.perl.path.to_string_lossy().into_owned();
+                let mut real_fixin = |files: &[std::path::PathBuf]| -> std::io::Result<()> {
+                    // MakeMaker's FIXIN, with the build step's PATH, which it searches
+                    let mut argv = vec![perl.clone(), "-MExtUtils::MY".into(), "-e".into(), "MY->fixin(@ARGV)".into()];
+                    argv.extend(files.iter().map(|f| f.display().to_string()));
+                    let env = self.base_env(job, meta, false);
+                    let spec = self.spec(job, dir, argv, env, None);
+                    match runner::run(&self.log, &spec, None) {
+                        Outcome::Ok => Ok(()),
+                        _ => Err(std::io::Error::other("fixin failed")),
+                    }
+                };
+                crate::static_guess::build_mm(dir, plan, &fixin, &mut real_fixin)
+            }
+            _ => crate::static_install::build(dir, meta, &self.perl.path, &Some(self.perl.cfg("startperl").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#!{}", self.perl.path.display())))
+                .and_then(|_| if guess.is_some() { crate::static_guess::mbt_modes(dir) } else { Ok(()) }),
+        };
+        if let Err(e) = r {
             job.fail(&format!("Static build failed: {e}"), true);
             return false;
         }
         self.log.log("Built blib statically\n");
-        let files = crate::static_install::test_files(dir, true);
+        let files = match guess {
+            Some(crate::static_guess::Guess::MakeMaker(plan)) => match plan.tests.as_deref() {
+                None | Some("t/*.t") => crate::static_install::test_files(dir, false),
+                Some(globs) => {
+                    let mut v: Vec<String> = globs.split_whitespace().flat_map(|g| crate::static_guess::glob(dir, g)).collect();
+                    v.sort();
+                    v.dedup();
+                    v
+                }
+            },
+            _ => crate::static_install::test_files(dir, true),
+        };
         if !files.is_empty() {
             let mut cmd = vec![
                 self.perl.path.to_string_lossy().into_owned(),

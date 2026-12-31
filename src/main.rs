@@ -54,6 +54,7 @@ mod settings;
 mod snapshot;
 mod sources;
 mod static_install;
+mod static_guess;
 mod store;
 mod sync;
 mod target;
@@ -1922,9 +1923,45 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
+        // caravan debug static-guess-build DIR...: build blib and MYMETA.json in each dist
+        // dir as CARAVAN_STATIC_GUESS=1 would, with the perl on $PATH (tests/static-guess-diff)
+        Some("static-guess-build") => {
+            let Ok(perl) = perl::Perl::detect_cached(std::path::Path::new("perl")) else { return ExitCode::from(1) };
+            let mut ok = true;
+            for d in &args[1..] {
+                let dir = std::path::Path::new(d);
+                let meta = meta::Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
+                let r = match static_guess::guess(dir, &meta) {
+                    Err(e) => Err(std::io::Error::other(format!("no guess: {e}"))),
+                    Ok(static_guess::Guess::Mbt) => {
+                        static_guess::write_mymeta_mbt(dir);
+                        static_install::build(dir, &meta, &perl.path, perl.cfg("startperl")).and_then(|_| static_guess::mbt_modes(dir))
+                    }
+                    Ok(static_guess::Guess::MakeMaker(plan)) => {
+                        static_guess::write_mymeta_mm(dir, &plan);
+                        let fixin = static_guess::Fixin { startperl: perl.cfg("startperl"), sharpbang: perl.cfg("sharpbang"), perlpath: perl.cfg("perlpath") };
+                        let mut real = |files: &[std::path::PathBuf]| -> std::io::Result<()> {
+                            let st = std::process::Command::new(&perl.path).args(["-MExtUtils::MY", "-e", "MY->fixin(@ARGV)"]).args(files).current_dir(dir).status()?;
+                            if st.success() { Ok(()) } else { Err(std::io::Error::other("fixin failed")) }
+                        };
+                        static_guess::build_mm(dir, &plan, &fixin, &mut real)
+                    }
+                };
+                if let Err(e) = r {
+                    eprintln!("{d}: {e}");
+                    ok = false;
+                }
+            }
+            if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
         Some("static") => {
             for d in &args[1..] {
-                println!("{}\t{}", d, static_install::explain(std::path::Path::new(d)));
+                let dir = std::path::Path::new(d);
+                if static_guess::enabled() {
+                    println!("{}\t{}\t{}", d, static_install::explain(dir), static_guess::explain(dir));
+                } else {
+                    println!("{}\t{}", d, static_install::explain(dir));
+                }
             }
             ExitCode::SUCCESS
         }
