@@ -970,6 +970,16 @@ for it, keeps a separate install, and shares the build cache. Pass the same
   caravan install --cpanfile cpanfile.worker
   caravan exec --cpanfile cpanfile.worker -- perl worker.pl
 
+To use one for every project command in a shell or a CI job, such as a
+cpanfile for each OS, export CARAVAN_CPANFILE instead. If you pass --cpanfile,
+it wins. When the cpanfile comes from the variable, Caravan says which one it
+uses when it installs or changes the project. Export an absolute path, so that
+commands work from a subdirectory too (see caravan-env(7)):
+
+  export CARAVAN_CPANFILE=\"$PWD/cpanfile.worker\"
+  caravan install
+  caravan exec -- perl worker.pl
+
 To give one distribution build flags, add configure_args or env to its requires
 line in the cpanfile. Caravan also applies CPAN.pm distroprefs (YAML) from
 vendor/prefs and from CARAVAN_DISTROPREFS. If a build fails with Caravan but
