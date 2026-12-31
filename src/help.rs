@@ -1222,7 +1222,8 @@ Caravan checks the CPAN Security Group's advisories, downloading them again when
 they've changed. It exits with status 1 if any issues remain. --short prints one
 line for each affected distribution: how many advisories it has, by severity.
 caravan audit fix installs the releases that fix them, and caravan audit ack
-acknowledges the ones that don't apply.
+acknowledges the ones that don't apply. The index and cooldown options are for
+caravan audit fix.
 
 If caravan.toml has verify-pause-signatures = true, Caravan also checks the
 checksums in cpanfile.snapshot.sha256 against PAUSE's signed CHECKSUMS files. It

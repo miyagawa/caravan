@@ -942,9 +942,10 @@ fn takes_cooldown(argv: &[String]) -> bool {
     argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "list" | "info" | "lib" | "test-deps" | "audit")) && !audit_ack(argv)
 }
 
-/// `caravan audit ack`, which picks no versions: clap refuses an index or cooldown option
+/// `caravan audit ack`, which picks no versions: the pre-parsers leave an index or cooldown
+/// option to clap, which refuses it, before `ack` or after
 fn audit_ack(argv: &[String]) -> bool {
-    argv.get(1).is_some_and(|c| c == "audit") && argv.get(2).is_some_and(|c| c == "ack")
+    argv.get(1).is_some_and(|c| c == "audit") && argv[2..].iter().take_while(|a| *a != "--").any(|a| a == "ack")
 }
 
 /// Whether the command may pick versions, so the cooldown in effect is checked at startup:
@@ -1293,7 +1294,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     };
     // the cooldown in effect, caravan.toml's included, before anything runs; not for the
     // commands that never pick a version
-    if !matches!(cmd, "exec" | "tree" | "diff")
+    if !matches!(cmd, "exec" | "tree" | "diff" | "audit ack")
         && let Err(e) = ctx.settings.check()
     {
         print_error(&e);
@@ -1600,7 +1601,7 @@ fn real_main() -> ExitCode {
         }
         // the project side takes them as arguments: --ack ID --reason TEXT [--until DATE]
         // first, or --fix [--force]
-        Command::Audit { cmd: Some(AuditCommand::Ack { id, reason, until, offline, .. }), .. } => in_project("audit", true, |c| {
+        Command::Audit { cmd: Some(AuditCommand::Ack { id, reason, until, offline, .. }), .. } => in_project("audit ack", true, |c| {
             let mut a: Vec<String> = ["audit", "--ack", &id, "--reason", &reason].map(String::from).to_vec();
             if let Some(u) = until {
                 a.extend(["--until".to_string(), u]);

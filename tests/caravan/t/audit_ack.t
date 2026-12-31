@@ -69,11 +69,20 @@ for my $case (
 
 # usage errors: --reason is required, and ack takes only its own options
 for my $args (["ack", "CPANSA-Try-Tiny-9002"], ["ack", "--reason", "r"], (map { ["ack", "CPANSA-Try-Tiny-9002", "--reason", "r", @$_] } ["--json"], ["--short"], ["--force"], ["--cooldown", "3d"], ["-i", "/tmp"]),
-              ["--json", "ack", "CPANSA-Try-Tiny-9002", "--reason", "r"], ["--offline", "ack", "CPANSA-Try-Tiny-9002", "--reason", "r"], ["--reason", "r"], ["fix", "--json"], ["--json", "fix"]) {
+              ["--json", "ack", "CPANSA-Try-Tiny-9002", "--reason", "r"], ["--offline", "ack", "CPANSA-Try-Tiny-9002", "--reason", "r"],
+              ["--cooldown", "3d", "ack", "CPANSA-Try-Tiny-9002", "--reason", "r"], ["-i", "/tmp", "ack", "CPANSA-Try-Tiny-9002", "--reason", "r"],
+              ["--reason", "r"], ["fix", "--json"], ["--json", "fix"]) {
     $app->run("audit", @$args);
     is $app->exit_code, 2, "usage error: audit @$args";
 }
 is $toml->slurp, $before, "caravan.toml is left as it is";
+
+# ack picks no versions: a cooldown setting it can't use doesn't stop it
+{
+    local $ENV{CARAVAN_COOLDOWN} = "14d";
+    $app->run("audit", "ack", "CPANSA-Nope-1", "--reason", "r", "--offline");
+    like $app->stderr, qr/^error: CPANSA-Nope-1 isn't a known advisory$/m, "CARAVAN_COOLDOWN=14d" or diag $app->stderr;
+}
 
 # an existing file keeps its text; --until is written; --offline reads the cache, not the
 # feeds (gone now)

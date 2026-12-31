@@ -34,6 +34,10 @@ is $app->exit_code, 1, "still open";
 like $app->stdout, qr/^No fix to take now$/m;
 like $app->stdout, qr/Plack 1\.0030: .* held back by the cpanfile's Plack == 1\.0030; `caravan add 'Plack>=\S+'` to take it/, "the caravan add line";
 is $app->dir->child('cpanfile')->slurp, "requires 'Plack', '== 1.0030';\n", "the cpanfile is left alone";
+# 1.0's spelling: the same fix, ignoring --json as it did
+$app->run("audit", "--fix", "--json");
+is $app->exit_code, 1, "audit --fix --json: still open";
+like $app->stdout, qr/^No fix to take now$/m, "audit --fix --json prints the fix's report, not JSON";
 
 $app->run("audit", "fix", "--force");
 is $app->exit_code, 0, "--force" or diag $app->stdout . $app->stderr;
