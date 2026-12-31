@@ -1,0 +1,1 @@
+- Fixed a bug where `caravan lib install --use-install-command` could fail with "make install failed" for a local directory on Linux. The saved build's `Makefile` could look older than its `Makefile.PL`, so `make` tried to rebuild it and stopped. Caravan now keeps the files' modification times when it copies a build.
