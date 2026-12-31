@@ -532,8 +532,9 @@ Main CLI project commands search upward from the working directory for `cpanfile
   - a module whose requirements give different sources, or different values of any other option;
   - `mirror` with more than one URL;
   - an `osname` with names as separate arguments, an empty array, or names with and without `!` mixed.
+  - a `feature` inside an `osname` block (an `osname` inside a `feature` is fine).
 - **Options per module**: If one requirement on a module gives an option, the option applies to every requirement on it. (Module::CPANfile's `options_for_module` returns the first declaration's options, even when it has none.)
-- **`osname`**: A block runs when `$^O` is one of its names, or, when every name starts with `!`, none of them. Pin keeping for other OSes still evaluates the whole cpanfile with `$^O` set to each.
+- **`osname`**: A block runs when `$^O` is one of its names, or, when every name starts with `!`, none of them. Another platform's block runs too, into a throwaway feature, so its mistakes are found on every platform, as Module::CPANfile (which reads every block) finds them. Pin keeping for other OSes still evaluates the whole cpanfile with `$^O` set to each.
 - **`mirror` blocks**: Each requirement in the block gets the block's URL as its `mirror` option. The URL isn't added to the cpanfile's mirrors.
 - **`path`**: `ModuleOptions::path` keeps the cpanfile's spelling, and `load` puts the file URL it names in `url`, so it builds as a local `url` does. `caravan add` and `caravan run --with` write local sources as `path =>`, with `/` on every OS. Carton and cpm don't read `path` yet: they install such a module from CPAN.
 - **One evaluation**: Each `cpanfile` is cached per `(real path, mtime, size, perl dev/ino)`. Perl selection and the install read the same evaluation; `add` and `remove` drop it when they rewrite the file. `exec` and `run` don't evaluate it while `env.json` is current.

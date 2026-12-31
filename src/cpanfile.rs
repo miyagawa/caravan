@@ -300,7 +300,7 @@ use JSON::PP ();
 my $lines = @ARGV && $ARGV[0] eq '--lines' ? shift @ARGV : 0;
 my($file, @os) = @ARGV;
 my %r;
-our($phase, $feature, $in_on, $mirror_block, $scoped) = ('runtime', undef, 0, undef, 0);
+our($phase, $feature, $in_on, $mirror_block, $scoped, $in_osname) = ('runtime', undef, 0, undef, 0, 0);
 our(@decls, @ons);
 my $canon = JSON::PP->new->canonical->allow_nonref;
 # a URL as an error says it: without a password or token in it
@@ -406,6 +406,7 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     unless (ref $desc eq '' && ref $code eq 'CODE') {
         die "Usage: feature 'identifier', 'Description' => sub { ... }" . main::_at(0);
     }
+    die "feature can't be declared inside an osname block: write osname inside the feature" . main::_at(0) if $in_osname;
     my($f) = grep { $_->{name} eq $id } @{$r{features}};
     push @{$r{features}}, $f = { name => $id, prereqs => {} } unless $f;
     $f->{description} = defined $desc ? $desc : $id;
@@ -438,7 +439,15 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     die "osname [ " . join(', ', map { "'$_'" } @n) . " ]: names with and without ! can't be mixed$at" if $not && $not != @n;
     my $here = $not ? !grep({ substr($_, 1) eq $^O } @n) : grep({ $_ eq $^O } @n);
     local $scoped = 1;
-    $code->() if $here;
+    local $in_osname = 1;
+    return $code->() if $here;
+    # another platform's block: run into a throwaway feature, with options of its own, so its
+    # mistakes are found on every platform (as Module::CPANfile, which reads every block, finds
+    # them) and nothing is recorded
+    local $r{options} = {};
+    local $r{option_at} = {};
+    local $feature = { prereqs => {} };
+    $code->();
     return;
 };
 package main;
@@ -805,6 +814,7 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
             ("osname [] => sub { requires 'A' };", "osname needs a platform name"),
             ("osname '!' => sub { requires 'A' };", "osname needs a platform name"),
             ("osname 'darwin';", "osname takes a name"),
+            ("osname 'NoSuchOS' => sub { feature 'f' => sub { requires 'A' } };", "feature can't be declared inside an osname block: write osname inside the feature"),
         ] {
             let e = eval(&format!("\n{text}\n")).unwrap_err().to_string();
             assert!(e.contains(want) && e.contains("cpanfile line 2."), "{text}: {e}");
