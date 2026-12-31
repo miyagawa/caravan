@@ -1,2 +1,2 @@
-- Added `caravan audit --short`, which prints one line for each affected distribution with its advisory count by severity, such as `Net-Server 2.018: 18 advisories (5 critical, 7 high, 6 medium)`. Use it in CI logs and pull request bodies, where the full report can run to hundreds of lines.
+- Added `caravan audit --short`, which prints one line for each affected distribution with its advisory count by severity, such as `- Net-Server 2.018: 18 advisories (5 critical, 7 high, 6 medium)`. Use it in CI logs and pull request bodies, where the full report can run to hundreds of lines.
   - With `--short`, the acknowledged advisories show as a count, not a list of IDs.

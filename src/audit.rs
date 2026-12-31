@@ -76,6 +76,16 @@ pub struct Advisory {
 }
 
 impl Advisory {
+    /// 0 for critical up to 3 for low; 4 for none or one Caravan doesn't know
+    fn rank(&self) -> usize {
+        severity_rank(self.severity.as_deref())
+    }
+
+    /// "critical", "high", "medium", "low" or "unrated"
+    fn severity_label(&self) -> String {
+        if self.rank() < 4 { self.severity.as_deref().unwrap_or_default().to_ascii_lowercase() } else { "unrated".into() }
+    }
+
     pub fn affects(&self, version: &str) -> bool {
         includes(&self.affected, version) && !includes(&self.fixed, version)
     }
@@ -516,21 +526,47 @@ pub fn affected<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) -> (Ve
 
 /// "12 advisories (2 critical, 4 high, 6 medium)", most severe first
 pub fn count(advisories: &[&Advisory]) -> String {
+    count_with(advisories, &|_, t| t.to_string())
+}
+
+/// count, with each "2 critical" passed through paint with its severity's rank
+fn count_with(advisories: &[&Advisory], paint: &dyn Fn(usize, &str) -> String) -> String {
     let n = advisories.len();
     let mut by: BTreeMap<usize, (String, usize)> = BTreeMap::new();
     for a in advisories {
-        let s = a.severity.as_deref().map(str::to_ascii_lowercase).filter(|s| severity_rank(Some(s)) < 4);
-        let e = by.entry(severity_rank(s.as_deref())).or_insert_with(|| (s.unwrap_or_else(|| "unrated".into()), 0));
+        let e = by.entry(a.rank()).or_insert_with(|| (a.severity_label(), 0));
         e.1 += 1;
     }
-    let parts: Vec<String> = by.values().map(|(s, k)| format!("{k} {s}")).collect();
+    let parts: Vec<String> = by.iter().map(|(r, (s, k))| paint(*r, &format!("{k} {s}"))).collect();
     format!("{n} advisor{} ({})", if n == 1 { "y" } else { "ies" }, parts.join(", "))
 }
 
-/// `caravan audit --short`'s line for a dist: its advisories by severity. Whether a newer
-/// release fixes them takes the newest release, which caravan list --outdated looks up
-pub fn short_line(dist: &str, version: &str, advisories: &[&Advisory]) -> String {
-    format!("{dist} {version}: {}", count(advisories))
+/// The terminal colours of `caravan audit`'s report, when stdout is a terminal that takes
+/// them (see event::color_ok)
+struct Paint(bool);
+
+impl Paint {
+    fn sgr(&self, code: &str, t: &str) -> String {
+        if self.0 { format!("\x1b[{code}m{t}\x1b[0m") } else { t.to_string() }
+    }
+
+    /// critical bold red, high red, medium yellow; low and unrated as they are
+    fn severity(&self, rank: usize, t: &str) -> String {
+        match rank {
+            0 => self.sgr("1;31", t),
+            1 => self.sgr("31", t),
+            2 => self.sgr("33", t),
+            _ => t.to_string(),
+        }
+    }
+
+    fn bold(&self, t: &str) -> String {
+        self.sgr("1", t)
+    }
+
+    fn dim(&self, t: &str) -> String {
+        self.sgr("2", t)
+    }
 }
 
 /// `caravan audit [--json | --short] [--offline]`: Ok(true) when a dist is affected
@@ -563,39 +599,48 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(!hits.is_empty() || forged);
     }
-    for (dist, ver, _, adv) in &hits {
-        if short {
-            println!("{}", short_line(dist, ver, adv));
-            continue;
-        }
-        println!("{dist} {ver}");
-        for a in adv {
-            let mut tags: Vec<String> = a.cves.clone();
-            if let Some(s) = &a.severity {
-                tags.push(s.clone());
-            }
-            let tags = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
-            println!("  {}{tags}{}", a.id, a.reported.as_ref().map(|r| format!(", reported {r}")).unwrap_or_default());
-            println!("    {}", a.summary());
-            let fixed = if a.fixed.is_empty() { String::new() } else { format!("; fixed: {}", a.fixed.join(" or ")) };
-            println!("    affected: {}{fixed}", a.affected.join(" or "));
-            if let Some(r) = a.references.first() {
-                println!("    {r}");
-            }
-            if let Some(k) = data.expired(&a.id) {
-                println!("    its acknowledgement in caravan.toml expired on {}", k.until.as_deref().unwrap_or_default());
-            }
-        }
+    let paint = Paint(crate::event::color_ok(std::io::IsTerminal::is_terminal(&std::io::stdout())));
+    // the worst first: by each dist's most severe advisory, then by name; within a dist by
+    // severity, then the newest report first
+    let mut hits = hits;
+    for h in &mut hits {
+        h.3.sort_by(|a, b| a.rank().cmp(&b.rank()).then_with(|| b.reported.cmp(&a.reported)).then_with(|| a.id.cmp(&b.id)));
     }
+    hits.sort_by(|a, b| a.3.first().map(|x| x.rank()).cmp(&b.3.first().map(|x| x.rank())).then_with(|| a.0.cmp(&b.0)));
     let n: usize = hits.iter().map(|h| h.3.len()).sum();
     let acked = acknowledged_report(data, snapshot, !short);
     if hits.is_empty() {
         println!("No {} advisories for the {}", if acked.is_some() { "open" } else { "known" }, dists(checked));
     } else {
-        println!("{n} advisor{} for {} of the {}", if n == 1 { "y" } else { "ies" }, hits.len(), dists(checked));
+        println!("{n} advisor{} for {} of the {}{}", if n == 1 { "y" } else { "ies" }, hits.len(), dists(checked), if short { ":" } else { "" });
     }
     if let Some(l) = acked {
         println!("{l}");
+    }
+    let heading = |dist: &str, ver: &str, adv: &[&Advisory]| format!("{}: {}", paint.bold(&format!("{dist} {ver}")), count_with(adv, &|r, t| paint.severity(r, t)));
+    for (i, (dist, ver, _, adv)) in hits.iter().enumerate() {
+        // a blank line before each dist; with --short, before the list
+        if !short || i == 0 {
+            println!();
+        }
+        if short {
+            println!("- {}", heading(dist, ver, adv));
+            continue;
+        }
+        println!("{}", heading(dist, ver, adv));
+        for a in adv {
+            let cves = if a.cves.is_empty() { String::new() } else { format!(" ({})", a.cves.join(", ")) };
+            let badge = paint.severity(a.rank(), &format!("[{}]", a.severity_label()));
+            println!("- {badge} {}{cves}{}", a.id, a.reported.as_ref().map(|r| format!(", reported {r}")).unwrap_or_default());
+            println!("  {}", a.summary());
+            let fixed = if a.fixed.is_empty() { String::new() } else { format!("; fixed: {}", a.fixed.join(" or ")) };
+            println!("  affected: {}{fixed}", a.affected.join(" or "));
+            // no reference URL: an advisory's first one is often a source file, and its IDs
+            // find it; --json has them all
+            if let Some(k) = data.expired(&a.id) {
+                println!("  its acknowledgement in caravan.toml expired on {}", k.until.as_deref().unwrap_or_default());
+            }
+        }
     }
     let mut src = vec![];
     if let Some(d) = &data.release_date {
@@ -605,7 +650,10 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
         src.push(format!("live feed to {d}"));
     }
     if !src.is_empty() {
-        println!("(CPAN Security Group advisories: {})", src.join(", "));
+        if !hits.is_empty() {
+            println!();
+        }
+        println!("{}", paint.dim(&format!("(CPAN Security Group advisories: {})", src.join(", "))));
     }
     if let Some(a) = archives {
         a.print();
@@ -768,22 +816,24 @@ mod tests {
     }
 
     #[test]
-    fn short_lines() {
-        let adv = |sev: &str, fixed: &[&str]| Advisory {
+    fn severity_labels_and_counts() {
+        let adv = |sev: Option<&str>| Advisory {
             id: "X".into(),
             dist: "Foo".into(),
             cves: vec![],
-            severity: Some(sev.into()),
+            severity: sev.map(String::from),
             description: String::new(),
             reported: None,
             affected: vec!["<2".into()],
-            fixed: fixed.iter().map(|s| s.to_string()).collect(),
+            fixed: vec![],
             references: vec![],
             source: "release",
         };
-        let (a, b) = (adv("high", &[">=2"]), adv("critical", &[]));
-        assert_eq!(short_line("Foo", "1.0", &[&b, &a]), "Foo 1.0: 2 advisories (1 critical, 1 high)");
-        assert_eq!(short_line("Foo", "1.0", &[&b]), "Foo 1.0: 1 advisory (1 critical)");
+        let (a, b, c) = (adv(Some("High")), adv(Some("critical")), adv(None));
+        assert_eq!((a.severity_label(), c.severity_label(), adv(Some("unknown")).severity_label()), ("high".into(), "unrated".into(), "unrated".into()));
+        assert_eq!(count(&[&a, &c, &b]), "3 advisories (1 critical, 1 high, 1 unrated)");
+        let p = Paint(true);
+        assert_eq!(count_with(&[&b, &c], &|r, t| p.severity(r, t)), "2 advisories (\x1b[1;31m1 critical\x1b[0m, 1 unrated)");
     }
 
     #[test]
