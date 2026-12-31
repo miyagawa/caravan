@@ -832,6 +832,14 @@ impl Engine {
         self.staging_arch = Path::new(base).join("lib/perl5").join(&self.perl.archname);
     }
 
+    /// For CARAVAN_STATIC_GUESS: the ExtUtils::MakeMaker a Makefile.PL would run with is
+    /// one the guess follows (PERL5LIB's directories first, then the perl's @INC)
+    fn guess_eumm_ok(&self, required: &Option<String>) -> bool {
+        let mut dirs: Vec<PathBuf> = self.env_get("PERL5LIB").unwrap_or_default().split(path_sep()).filter(|s| !s.is_empty()).map(PathBuf::from).collect();
+        dirs.extend(self.perl.inc.iter().map(PathBuf::from));
+        crate::static_guess::eumm_ok(crate::static_guess::eumm_version(&dirs).as_deref(), required.as_deref())
+    }
+
     fn env_get(&self, key: &str) -> Option<String> {
         self.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok())
     }
@@ -2151,6 +2159,10 @@ impl Engine {
         // PERL_MM_OPT/PERL_MB_OPT or --configure-args would change what they build
         let guess = if can_static && !static_install && crate::static_guess::enabled() && cfg!(unix) && crate::static_guess::install_opts_only(self.env_get("PERL_MM_OPT").as_deref(), self.env_get("PERL_MB_OPT").as_deref()) && job.configure_args.is_none() {
             match crate::static_guess::guess(dir, &meta) {
+                Ok(crate::static_guess::Guess::MakeMaker(_)) if !self.guess_eumm_ok(&config_deps_for_guess(&meta, &features, &self.opts.install_types)) => {
+                    job.chat("No static guess: ExtUtils::MakeMaker older than the guess follows\n");
+                    None
+                }
                 Ok(g) => Some(g),
                 Err(why) => {
                     job.chat(&format!("No static guess: {why}\n"));
@@ -3044,6 +3056,12 @@ fn unsatisfy_how(ver: &str, want: &str) -> String {
 }
 
 /// M::B 0.38 and EUMM 6.58 for MYMETA, EU::Install 1.46 for local::lib
+/// The dist's configure requirement on ExtUtils::MakeMaker, for the static guess
+fn config_deps_for_guess(meta: &Meta, features: &[String], types: &[String]) -> Option<String> {
+    let p = meta.effective_prereqs(features).ok()?;
+    deps_from_prereqs(&p, &["configure"], types).ok()?.into_iter().find(|d| d.module == "ExtUtils::MakeMaker").map(|d| d.version)
+}
+
 fn upgrade_toolchain(deps: &mut Vec<Dep>) {
     let mut reqs = Requirements::default();
     reqs.add("Module::Build", "0.38");

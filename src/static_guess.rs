@@ -58,6 +58,40 @@ pub fn install_opts_only(mm: Option<&str>, mb: Option<&str>) -> bool {
     mm_ok && mb_ok
 }
 
+/// The oldest ExtUtils::MakeMaker the MakeMaker guess follows. 7.10 (perl 5.24) still
+/// installs a top-level README.pod and leaves custom resource keys as they are; 7.44 (perl
+/// 5.32) is the oldest checked to agree.
+const MIN_EUMM: &str = "7.44";
+
+/// The $VERSION of the first ExtUtils/MakeMaker.pm in `dirs` (@INC order)
+pub fn eumm_version(dirs: &[PathBuf]) -> Option<String> {
+    for d in dirs {
+        let Ok(text) = std::fs::read_to_string(d.join("ExtUtils/MakeMaker.pm")) else { continue };
+        for line in text.lines() {
+            // our $VERSION = '7.70';
+            if let Some(rest) = line.trim_start().strip_prefix("our $VERSION") {
+                let v: String = rest.chars().skip_while(|c| *c != '\'' && *c != '"').skip(1).take_while(|c| *c != '\'' && *c != '"').collect();
+                return Some(v.replace('_', ""));
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// Whether the MakeMaker that would run this Makefile.PL is one the guess follows: the
+/// installed one, or, if the configure requirements want a newer one than that, the newest
+/// on CPAN, which caravan would install first
+pub fn eumm_ok(installed: Option<&str>, required: Option<&str>) -> bool {
+    use crate::version::Version;
+    let min = Version::parse(MIN_EUMM).unwrap();
+    let Some(have) = installed.and_then(Version::parse) else { return false };
+    if have >= min {
+        return true;
+    }
+    required.and_then(Version::parse).is_some_and(|r| r > have)
+}
+
 #[derive(Debug, Clone)]
 pub enum Guess {
     /// a plain Module::Build::Tiny Build.PL
@@ -1123,6 +1157,10 @@ WriteMakefile(%WriteMakefileArgs);
         assert_eq!(dotted_normal("v1.02.3").as_deref(), Some("v1.2.3"));
         assert_eq!(dotted_normal("1.2"), None);
         assert_eq!(dotted_normal("1.2_3"), None);
+        assert!(eumm_ok(Some("7.70"), None));
+        assert!(!eumm_ok(Some("7.1002"), Some("6.58")));
+        assert!(eumm_ok(Some("7.1002"), Some("7.64")));
+        assert!(!eumm_ok(None, Some("7.64")));
     }
 
     #[test]
