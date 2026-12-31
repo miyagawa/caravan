@@ -699,6 +699,7 @@ impl Http {
                         let _ = std::fs::remove_file(&tmp);
                         return Err(Fail::Fatal(Unreachable(format!("{} sent something else: {why}", crate::log::redact_uri(&sans_login(&at)))).into()));
                     }
+                    // the copy and its validators change together, so two refreshes at once don't mix them
                     let _both = dest.parent().and_then(|d| crate::atomic::FileLock::lock_dir(d).ok());
                     crate::platform::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
                     // without validators the next request fetches it whole

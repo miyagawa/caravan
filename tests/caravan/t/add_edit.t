@@ -181,4 +181,13 @@ subtest 'add arguments' => sub {
     like $app->stderr . $app->stdout, qr/doesn't install it: build requirements are for a dist's own build/, "--build says it installs nothing";
 };
 
+subtest 'add takes no --version, whatever comes before it' => sub {
+    my $app = cli();
+    $app->write_cpanfile("");
+    for my $opt ("-v", "-q", "--pure-perl") {
+        $app->run("add", $opt, "Plack", "--version", "1.005");
+        like $app->stderr, qr/unexpected argument '--version' found/, "$opt isn't the one named" or diag $app->stderr;
+    }
+};
+
 done_testing;

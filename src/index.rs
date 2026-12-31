@@ -301,6 +301,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
     if offline && remote {
         return cached().map(|i| i.named(mirror)).ok_or_else(|| anyhow::anyhow!("{url} isn't in the cache, and nothing is downloaded"));
     }
+    // Err is a time still to come (a clock set back, a restored cache): not fresh
     let fresh = remote && crate::http::checked_at(&local).is_some_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age < max_age));
     // a status ("401 Unauthorized") doesn't say which url; a connection error does
     let named = |e: anyhow::Error| {

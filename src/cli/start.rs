@@ -4,7 +4,6 @@ use super::argv::{absolute_sources, refuse_test, take_pure_perl};
 use super::in_project_with;
 use crate::context::Ctx;
 use crate::errors::exit_with;
-use crate::event::Verbosity;
 use crate::locate::{find_project, parent_project};
 use crate::{event, perls, project, project_state, runner};
 use std::process::ExitCode;
@@ -157,7 +156,8 @@ impl Started {
 pub(super) fn add_main(args: Vec<String>) -> Result<ExitCode, ExitCode> {
     refuse_test("add", &args, false)?;
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
-        return Ok(project::run_at(Ctx::default(), Verbosity::Normal, project::parse_add(&Ctx::default(), &args)));
+        let (own, level) = project::take_level(take_pure_perl(args).0);
+        return Ok(project::run_at(Ctx::default(), level, project::parse_add(&Ctx::default(), &own)));
     }
     // a relative SOURCE is from where caravan was started; the add runs from the project's root
     let args = absolute_sources(args);
