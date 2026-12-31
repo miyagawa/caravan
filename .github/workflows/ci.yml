@@ -7,17 +7,10 @@ on:
   # also by hand: Actions > CI > Run workflow
   workflow_dispatch:
 
-# the perl that cpanm's site-lib tests install into: a skaji/relocatable-perl release
-# (tests/bin/build-scratch-perl)
-env:
-  SCRATCH_PERL_VERSION: "5.36.0.1"
-
 # A newer push to the same branch or PR cancels the run it supersedes.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-
-# The test job runs on Linux and macOS, the windows job beside it.
 
 jobs:
   # Each file in changes/ holds one changelog entry (changes/README.md).
@@ -35,115 +28,23 @@ jobs:
           done
           exit $bad
 
-  # One job: build, clippy,
-  # unit tests and the five integration suites one after another, on one runner with one build.
-  # Each suite step runs even when an earlier one fails.
-  test:
-    name: build, clippy, unit tests, integration suites (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      # ~/.cargo (registry, git deps) and target/, keyed on Cargo.lock and the toolchain;
-      # saved from master runs, and kept even when a later step fails
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - uses: shogo82148/actions-setup-perl@v1
-        with:
-          perl-version: "5.42"
-      - uses: actions/cache@v4
-        with:
-          path: tests/.deps
-          key: test-deps-${{ matrix.os }}-${{ hashFiles('tests/bin/setup-deps') }}
-      # downloaded CPAN archives, kept across runs: a run then needs the network only for
-      # archives no earlier run fetched (a CDN edge has served 404s for single files)
-      - uses: actions/cache/restore@v4
-        with:
-          path: tests/.tmp/cache
-          key: test-downloads-${{ github.run_id }}-${{ strategy.job-index }}
-          restore-keys: test-downloads-
-      - name: system libraries some CPAN dists need (DB_File)
-        if: runner.os == 'Linux'
-        run: sudo apt-get install -y libdb-dev
-      - run: cargo build --release
-      # for the perls job, which runs suites on other perls with this build
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: caravan-linux
-          path: target/release/caravan
-          retention-days: 1
-      - run: cargo clippy --release --all-targets -- -D warnings
-      - run: cargo test --release
-      # cpanm's site-lib tests install into a throwaway perl, tests/.scratch-perl, a prebuilt
-      # relocatable-perl. It's cached by runner image, release and the setup script, and saved
-      # right after it's set up (before the tests install into it).
-      - name: runner image
-        id: image
-        run: echo "os=${ImageOS:-${{ runner.os }}}" >> "$GITHUB_OUTPUT"
-      - name: restore the scratch perl
-        id: scratch-perl
-        uses: actions/cache/restore@v4
-        with:
-          path: tests/.scratch-perl
-          key: scratch-perl-${{ steps.image.outputs.os }}-${{ env.SCRATCH_PERL_VERSION }}-${{ hashFiles('tests/bin/build-scratch-perl') }}
-      - name: tests/bin/build-scratch-perl
-        if: steps.scratch-perl.outputs.cache-hit != 'true'
-        run: tests/bin/build-scratch-perl "$SCRATCH_PERL_VERSION"
-      - name: save the scratch perl
-        if: steps.scratch-perl.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: tests/.scratch-perl
-          key: scratch-perl-${{ steps.image.outputs.os }}-${{ env.SCRATCH_PERL_VERSION }}-${{ hashFiles('tests/bin/build-scratch-perl') }}
-      - name: tests/bin/prove cpanm
-        if: ${{ !cancelled() }}
-        run: tests/bin/prove cpanm -- -j4 -r t
-        env:
-          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
-          # a site-lib test with no scratch perl fails instead of skipping
-          CARAVAN_TEST_REQUIRE_SCRATCH_PERL: 1
-      - name: tests/bin/prove carmel
-        if: ${{ !cancelled() }}
-        run: tests/bin/prove carmel -- -j4 -r t
-        env:
-          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
-      - name: tests/bin/prove carton
-        if: ${{ !cancelled() }}
-        run: tests/bin/prove carton -- -j4 -r t
-        env:
-          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
-      - name: tests/bin/prove cpm
-        if: ${{ !cancelled() }}
-        run: tests/bin/prove cpm -- -j4 -r t
-        env:
-          # caravan perl install asks GitHub's API for relocatable-perl releases
-          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
-      - name: tests/bin/prove caravan
-        if: ${{ !cancelled() }}
-        run: tests/bin/prove caravan -- -j4 -r t
-        env:
-          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
-      - name: build logs of failed installs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs-${{ matrix.os }}
-          path: tests/.tmp/**/work/*/*.log
-          if-no-files-found: ignore
-          include-hidden-files: true
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: tests/.tmp/cache
-          key: test-downloads-${{ github.run_id }}-${{ strategy.job-index }}
+  # The build, clippy, the unit tests and the five integration suites (suites.yml), for each OS.
+  # One OS doesn't wait for the other: each has its own build and its own suite jobs.
+  linux:
+    name: ubuntu
+    uses: ./.github/workflows/suites.yml
+    with:
+      os: ubuntu-latest
+      # the oldest supported perl and the newest, beside the main one
+      perls: '["5.42", "5.24", "latest"]'
+      parts: 3
+  macos:
+    name: macos
+    uses: ./.github/workflows/suites.yml
+    with:
+      os: macos-latest
+      perls: '["5.42"]'
+      parts: 3
 
   # The Windows port's first checks: the build, clippy, the unit tests, and one install (Moo) with the image's own perl
   # (Strawberry Perl, C:\Strawberry, with its gcc and gmake). The integration suites don't
@@ -186,63 +87,5 @@ jobs:
         with:
           name: build-logs-windows
           path: ~/.caravan/work/*/*.log
-          if-no-files-found: ignore
-          include-hidden-files: true
-
-  # The carmel, cpm and caravan suites on the oldest supported perl and the newest, with the
-  # test job's build (no Rust toolchain here). It runs when that job's suites fail too.
-  perls:
-    name: carmel, cpm and caravan suites on perl ${{ matrix.perl }}
-    needs: test
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        perl: ["5.24", "latest"]
-    steps:
-      - uses: actions/checkout@v4
-      # where tests/lib/Caravan/Test.pm looks for it
-      - uses: actions/download-artifact@v4
-        with:
-          name: caravan-linux
-          path: target/release
-      - run: chmod +x target/release/caravan
-      - uses: shogo82148/actions-setup-perl@v1
-        id: perl
-        with:
-          perl-version: ${{ matrix.perl }}
-      - uses: actions/cache@v4
-        with:
-          path: tests/.deps
-          key: test-deps-perl-${{ steps.perl.outputs.perl-version }}-${{ hashFiles('tests/bin/setup-deps') }}
-      - uses: actions/cache/restore@v4
-        with:
-          path: tests/.tmp/cache
-          key: test-downloads-${{ github.run_id }}-perl-${{ matrix.perl }}
-          restore-keys: test-downloads-
-      - name: system libraries some CPAN dists need (DB_File)
-        run: sudo apt-get install -y libdb-dev
-      - name: tests/bin/prove carmel
-        if: ${{ !cancelled() }}
-        run: tests/bin/prove carmel -- -j4 -r t
-        env:
-          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
-      - name: tests/bin/prove cpm
-        if: ${{ !cancelled() }}
-        run: tests/bin/prove cpm -- -j4 -r t
-        env:
-          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
-      - name: tests/bin/prove caravan
-        if: ${{ !cancelled() }}
-        run: tests/bin/prove caravan -- -j4 -r t
-        env:
-          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
-      - name: build logs of failed installs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs-perl-${{ matrix.perl }}
-          path: tests/.tmp/**/work/*/*.log
           if-no-files-found: ignore
           include-hidden-files: true

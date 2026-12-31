@@ -1,0 +1,182 @@
+name: Suites
+
+# One OS's part of CI (ci.yml): one build, clippy and the unit tests beside it, and the
+# integration suites with that build, on each perl and in parts that run at the same time.
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: the runner image
+        required: true
+        type: string
+      perls:
+        description: the perls to run the suites on, as a JSON list
+        required: true
+        type: string
+      parts:
+        description: how many parts to split the suites into (1 to 4)
+        required: true
+        type: number
+
+# the perl that cpanm's site-lib tests install into: a skaji/relocatable-perl release
+# (tests/bin/build-scratch-perl)
+env:
+  SCRATCH_PERL_VERSION: "5.36.0.1"
+
+jobs:
+  build:
+    name: build
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # ~/.cargo (registry, git deps) and target/, keyed on Cargo.lock and the toolchain,
+      # and kept even when a later step fails
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caravan-${{ inputs.os }}
+          path: target/release/caravan
+          retention-days: 1
+
+  # not needed by the suites: they start as soon as the build is done
+  check:
+    name: clippy, unit tests
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # some unit tests run perl
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: "5.42"
+      - run: cargo clippy --release --all-targets -- -D warnings
+      - run: cargo test --release
+        if: ${{ !cancelled() }}
+
+  # All five suites on perl 5.42; carmel, cpm and caravan on the others. Each job runs one part
+  # of every suite (CARAVAN_TEST_SHARD, tests/bin/prove). Each suite step runs even when an
+  # earlier one fails.
+  suites:
+    name: suites on perl ${{ matrix.perl }} (part ${{ matrix.part }})
+    needs: build
+    runs-on: ${{ inputs.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        perl: ${{ fromJSON(inputs.perls) }}
+        part: ${{ fromJSON(inputs.parts == 1 && '[1]' || inputs.parts == 2 && '[1,2]' || inputs.parts == 3 && '[1,2,3]' || '[1,2,3,4]') }}
+    env:
+      CARAVAN_TEST_SHARD: ${{ matrix.part }}/${{ inputs.parts }}
+      # caravan perl install asks GitHub's API for relocatable-perl releases
+      CARAVAN_GITHUB_TOKEN: ${{ github.token }}
+      DOWNLOADS: test-downloads-${{ inputs.os }}-${{ matrix.perl }}-${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+      # where tests/lib/Caravan/Test.pm looks for it
+      - uses: actions/download-artifact@v4
+        with:
+          name: caravan-${{ inputs.os }}
+          path: target/release
+      - run: chmod +x target/release/caravan
+      - uses: shogo82148/actions-setup-perl@v1
+        id: perl
+        with:
+          perl-version: ${{ matrix.perl }}
+      - uses: actions/cache@v4
+        with:
+          path: tests/.deps
+          key: test-deps-${{ inputs.os }}-${{ steps.perl.outputs.perl-version }}-${{ hashFiles('tests/bin/setup-deps') }}
+      # downloaded CPAN archives, kept across runs: a run then needs the network only for
+      # archives no earlier run fetched (a CDN edge has served 404s for single files)
+      - name: restore the downloads
+        id: downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tests/.tmp/cache
+            tests/.tmp/cpan-archives
+          key: ${{ env.DOWNLOADS }}-
+          restore-keys: |
+            ${{ env.DOWNLOADS }}-
+            test-downloads-
+      - name: system libraries some CPAN dists need (DB_File)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y libdb-dev
+      # cpanm's site-lib tests install into a throwaway perl, tests/.scratch-perl, a prebuilt
+      # relocatable-perl. It's cached by runner image, release and the setup script, and saved
+      # right after it's set up (before the tests install into it).
+      - name: runner image
+        if: matrix.perl == '5.42'
+        id: image
+        run: echo "os=${ImageOS:-${{ runner.os }}}" >> "$GITHUB_OUTPUT"
+      - name: restore the scratch perl
+        if: matrix.perl == '5.42'
+        id: scratch-perl
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/.scratch-perl
+          key: scratch-perl-${{ steps.image.outputs.os }}-${{ env.SCRATCH_PERL_VERSION }}-${{ hashFiles('tests/bin/build-scratch-perl') }}
+      - name: tests/bin/build-scratch-perl
+        if: matrix.perl == '5.42' && steps.scratch-perl.outputs.cache-hit != 'true'
+        run: tests/bin/build-scratch-perl "$SCRATCH_PERL_VERSION"
+      - name: save the scratch perl
+        if: matrix.perl == '5.42' && steps.scratch-perl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tests/.scratch-perl
+          key: scratch-perl-${{ steps.image.outputs.os }}-${{ env.SCRATCH_PERL_VERSION }}-${{ hashFiles('tests/bin/build-scratch-perl') }}
+      - name: tests/bin/prove cpanm
+        if: ${{ !cancelled() && matrix.perl == '5.42' }}
+        run: tests/bin/prove cpanm -- -j4 -r t
+        env:
+          # a site-lib test with no scratch perl fails instead of skipping
+          CARAVAN_TEST_REQUIRE_SCRATCH_PERL: 1
+      - name: tests/bin/prove carmel
+        if: ${{ !cancelled() }}
+        run: tests/bin/prove carmel -- -j4 -r t
+      - name: tests/bin/prove carton
+        if: ${{ !cancelled() && matrix.perl == '5.42' }}
+        run: tests/bin/prove carton -- -j4 -r t
+      - name: tests/bin/prove cpm
+        if: ${{ !cancelled() }}
+        run: tests/bin/prove cpm -- -j4 -r t
+      - name: tests/bin/prove caravan
+        if: ${{ !cancelled() }}
+        run: tests/bin/prove caravan -- -j4 -r t
+      - name: build logs of failed installs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ inputs.os }}-${{ matrix.perl }}-${{ matrix.part }}
+          path: tests/.tmp/**/work/*/*.log
+          if-no-files-found: ignore
+          include-hidden-files: true
+      # saved only when there are archives the restored cache didn't have, and once a week for
+      # the indexes and advisories: the repository's caches share 10 GB
+      - name: list the downloads
+        if: always()
+        id: list
+        run: |
+          mkdir -p tests/.tmp/cpan-archives tests/.tmp/cache/sources tests/.tmp/cache/dists
+          cd tests/.tmp
+          # the copies of file: mirrors in the tests' temp dirs, which no later run reads
+          rm -rf cache/*/file%*
+          sum=$(find cpan-archives cache/sources cache/dists -type f | LC_ALL=C sort | shasum | cut -c1-16)
+          echo "key=$DOWNLOADS-$(date +%G%V)-$sum" >> "$GITHUB_OUTPUT"
+      - name: save the downloads
+        if: always() && steps.list.outputs.key != steps.downloads.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tests/.tmp/cache
+            tests/.tmp/cpan-archives
+          key: ${{ steps.list.outputs.key }}

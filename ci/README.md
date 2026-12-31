@@ -1,6 +1,6 @@
 # ci/run-remote
 
-`ci/run-remote` runs the checks in `.github/workflows/ci.yml` for one commit on a Linux
+`ci/run-remote` runs CI's checks (`.github/workflows/ci.yml`, `suites.yml`) for one commit on a Linux
 host over ssh, in a fresh Docker container per run.
 
 ```sh
@@ -13,8 +13,8 @@ CARAVAN_GITHUB_TOKEN=... ci/run-remote HEAD # pass a GitHub token to the tests, 
 A run sends `git archive <commit>` to the host and runs, in order: `cargo build
 --release`, `cargo clippy --release -- -D warnings`, `cargo test --release`,
 `tests/bin/build-scratch-perl`, the five suites (`tests/bin/prove <suite> -- -j4 -r t`) on
-perl 5.42, then the carmel, cpm and Caravan suites on perl 5.24 with the same build (the
-`perls` job; its `latest` perl isn't run). Every step prints `=== PASS <step>` or
+perl 5.42, then the carmel, cpm and Caravan suites on perl 5.24 with the same build
+(CI's `latest` perl isn't run). Every step prints `=== PASS <step>` or
 `=== FAIL <step>`. A failed build stops the run; any other failure doesn't. The output
 directory gets `ci.log`, `summary.txt` (status and seconds per step) and, when something
 failed, `build-logs.tar`. The exit status is 0 only when every step passed.
@@ -24,7 +24,7 @@ actions-setup-perl installs, rustup stable with clippy) and is tagged by the fil
 so a change to it rebuilds the image on the next run. Each run gets a new container and
 a new `target/`; only the cargo registry (volume `caravan-ci-cargo-registry`) and
 `tests/.deps` and the CPAN download cache (volume `caravan-ci-cache`) carry over, as
-ci.yml's caches do. Runs on one host take turns (a lock on the host).
+CI's caches do. Runs on one host take turns (a lock on the host).
 
 ## Configuration
 

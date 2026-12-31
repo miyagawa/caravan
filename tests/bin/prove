@@ -21,6 +21,9 @@
 # (TMPDIR, CARAVAN_TEST_TMPDIR) on a RAM disk made for the run and ejected after it. Creating
 # and removing files in parallel is slow on the system volume, and the tests do a lot of it:
 # the caravan suite takes about 15% less time, and scales to more jobs (-j18).
+#
+# CARAVAN_TEST_SHARD=2/3 runs the second of three parts of each whole suite: every third test
+# file in name order, from the second. CI runs the parts on separate machines.
 set -e
 for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
   case $v in
@@ -88,9 +91,32 @@ for a in "$@"; do
     *.t|--state*) whole=0 ;;
   esac
 done
+all=$whole
 # --statefile came with Test::Harness 3.42 (perl 5.28): an older prove runs in name order
 prove -h 2>&1 | grep -q -- --statefile || whole=0
 mkdir -p "$here/.tmp"
+shard=${CARAVAN_TEST_SHARD:-}
+if [ -n "$shard" ]; then
+  k=${shard%%/*} n=${shard#*/}
+  case $shard in
+    */*) case "$k:$n" in *[!0-9:]*|:*|*:) k=0 n=0 ;; esac ;;
+    *) k=0 n=0 ;;
+  esac
+  if [ "$k" -lt 1 ] || [ "$k" -gt "$n" ]; then
+    echo "CARAVAN_TEST_SHARD: '$shard' isn't a part like 2/3" >&2
+    exit 1
+  fi
+  if [ $all = 0 ]; then
+    echo "CARAVAN_TEST_SHARD: only for a whole suite (-r t), not single files or --state" >&2
+    exit 1
+  fi
+  # the part's files take the place of t among prove's arguments
+  i=$#
+  while [ "$i" -gt 0 ]; do
+    a=$1; shift; i=$((i - 1))
+    case $a in t|t/) ;; *) set -- "$@" "$a" ;; esac
+  done
+fi
 status=0
 for s in $suites; do
   if [ "$s" = caravan ] && [ "${CARAVAN_TEST_IMPL:-caravan}" = orig ]; then
@@ -98,7 +124,17 @@ for s in $suites; do
     continue
   fi
   echo "# suite: $s (impl: ${CARAVAN_TEST_IMPL:-caravan})"
-  if [ $whole = 1 ]; then
+  if [ -n "$shard" ]; then
+    # found first, on its own: a pipeline would hide find's failure
+    files=$(cd "$here/$s" && find t -name '*.t')
+    [ -n "$files" ] || { echo "$here/$s/t has no test files" >&2; exit 1; }
+    files=$(echo "$files" | LC_ALL=C sort | awk -v k="$k" -v n="$n" 'NR % n == k % n')
+    echo "# shard $shard: $(echo "$files" | grep -c .) test files"
+    [ -n "$files" ] || continue
+    # test file names have no spaces
+    # shellcheck disable=SC2086
+    (cd "$here/$s" && prove "$@" $files) || status=1
+  elif [ $whole = 1 ]; then
     (cd "$here/$s" && prove --state=slow,save "--statefile=$here/.tmp/$s.prove" "$@") || status=1
   else
     (cd "$here/$s" && prove "$@") || status=1
