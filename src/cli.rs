@@ -48,21 +48,21 @@ pub(crate) fn no_install_tests(cmd: &str) -> String {
 /// out of the arguments before clap sees them (`take_indexes`, `take_cooldown`), so one
 /// left is in a form those don't read, such as `-vi URL`
 fn stripped_left(cmd: &Command) -> Option<UsageError> {
-    let (path, index, cooldown): (&[&str], Option<&help::IndexOpts>, Option<&help::CooldownOpts>) = match cmd {
-        Command::Install(a) => (&["install"], Some(&a.index), Some(&a.cooldown)),
-        Command::List { index, cooldown, .. } => (&["list"], Some(index), Some(cooldown)),
-        Command::Audit { cmd: Some(AuditCommand::Fix { index, cooldown, .. }), .. } => (&["audit", "fix"], Some(index), Some(cooldown)),
-        Command::Audit { index, cooldown, .. } => (&["audit"], Some(index), Some(cooldown)),
-        Command::Info { index, cooldown, .. } => (&["info"], Some(index), Some(cooldown)),
-        Command::Lib { cmd: libs::LibCommand::Info(a) } => (&["lib", "info"], Some(a.index()), Some(a.cooldown())),
-        Command::Package { index, .. } => (&["package"], Some(index), None),
-        Command::Lib { cmd: libs::LibCommand::Install(a) } => (&["lib", "install"], Some(a.index()), Some(a.cooldown())),
-        Command::Lib { cmd: libs::LibCommand::Look(a) } => (&["lib", "look"], Some(a.index()), Some(a.cooldown())),
-        Command::Tool { cmd: tool::ToolCommand::Install { index, .. } } => (&["tool", "install"], Some(index), None),
-        Command::Tool { cmd: tool::ToolCommand::Upgrade { index, .. } } => (&["tool", "upgrade"], Some(index), None),
+    let (path, opt): (&[&str], Option<&'static str>) = match cmd {
+        Command::Install(a) => (&["install"], a.lookup.given()),
+        Command::List { lookup, .. } => (&["list"], lookup.given()),
+        Command::Audit { cmd: Some(AuditCommand::Fix { lookup, .. }), .. } => (&["audit", "fix"], lookup.given()),
+        Command::Audit { lookup, .. } => (&["audit"], lookup.given()),
+        Command::Info { lookup, .. } => (&["info"], lookup.given()),
+        Command::Package { index, .. } => (&["package"], index.given()),
+        Command::Lib { cmd: libs::LibCommand::Install(a) } => (&["lib", "install"], a.lookup.given()),
+        Command::Lib { cmd: libs::LibCommand::Info(a) } => (&["lib", "info"], a.lookup.given()),
+        Command::Lib { cmd: libs::LibCommand::Look(a) } => (&["lib", "look"], a.lookup.given()),
+        Command::Tool { cmd: tool::ToolCommand::Install { index, .. } } => (&["tool", "install"], index.given()),
+        Command::Tool { cmd: tool::ToolCommand::Upgrade { index, .. } } => (&["tool", "upgrade"], index.given()),
         _ => return None,
     };
-    let opt = index.and_then(|i| i.given()).or_else(|| cooldown.and_then(|c| c.given()))?;
+    let opt = opt?;
     Some(UsageError(format!("error: give {opt} as an argument of its own ({opt} VALUE or {opt}=VALUE), not in a cluster of short options\n\n{}\n\nFor more information, try '--help'.\n", help::usage(path))))
 }
 

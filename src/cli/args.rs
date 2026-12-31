@@ -77,9 +77,7 @@ pub(super) enum Command {
         #[arg(long, requires = "outdated")]
         dev: bool,
         #[command(flatten)]
-        cooldown: help::CooldownOpts,
-        #[command(flatten)]
-        index: help::IndexOpts,
+        lookup: help::LookupOpts,
         #[command(flatten)]
         cf: CpanfileArg,
     },
@@ -109,9 +107,7 @@ pub(super) enum Command {
         #[arg(long, hide = true)]
         no_test: bool,
         #[command(flatten)]
-        cooldown: help::CooldownOpts,
-        #[command(flatten)]
-        index: help::IndexOpts,
+        lookup: help::LookupOpts,
         #[command(flatten)]
         cf: CpanfileArg,
     },
@@ -147,9 +143,7 @@ pub(super) enum Command {
         #[arg(long)]
         json: bool,
         #[command(flatten)]
-        cooldown: help::CooldownOpts,
-        #[command(flatten)]
-        index: help::IndexOpts,
+        lookup: help::LookupOpts,
         #[command(flatten)]
         cf: CpanfileArg,
     },
@@ -274,18 +268,8 @@ pub(crate) struct ProjectInstallArgs {
     /// Not taken: it only meant installing despite failed tests
     #[arg(short = 'f', long, hide = true)]
     pub(super) force: bool,
-    /// Print the end of the build log on failure
-    #[arg(long, overrides_with = "no_show_logs", hide_short_help = true)]
-    pub(super) show_logs: bool,
-    /// Omit the build log on failure
-    #[arg(long, hide_short_help = true)]
-    pub(super) no_show_logs: bool,
-    /// Show each dist's steps; -vv also shows the build commands' output
-    #[arg(short, long, action = clap::ArgAction::Count)]
-    pub(super) verbose: u8,
-    /// Print only errors
-    #[arg(short, long)]
-    pub(super) quiet: bool,
+    #[command(flatten)]
+    pub(super) output: help::InstallOutputOpts,
     /// Include this cpanfile feature (repeat for more)
     #[arg(long = "feature", value_name = "NAME")]
     pub(super) features: Vec<String>,
@@ -308,9 +292,7 @@ pub(crate) struct ProjectInstallArgs {
     #[arg(long, hide_short_help = true)]
     pub(super) no_pure_perl: bool,
     #[command(flatten)]
-    pub(super) cooldown: help::CooldownOpts,
-    #[command(flatten)]
-    pub(super) index: help::IndexOpts,
+    pub(super) lookup: help::LookupOpts,
     #[command(flatten)]
     pub(super) cf: CpanfileArg,
 }
@@ -330,9 +312,7 @@ pub(super) enum AuditCommand {
         #[arg(long, hide = true)]
         no_test: bool,
         #[command(flatten)]
-        cooldown: help::CooldownOpts,
-        #[command(flatten)]
-        index: help::IndexOpts,
+        lookup: help::LookupOpts,
         #[command(flatten)]
         cf: CpanfileArg,
     },

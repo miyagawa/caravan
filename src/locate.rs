@@ -9,10 +9,17 @@ use std::process::ExitCode;
 /// The project a directory above this one is (as `find_project` finds it from here, a
 /// cpanfile up to the Git root, not $HOME's), whatever --cpanfile names
 pub(crate) fn parent_project() -> Option<PathBuf> {
+    nearest_cpanfile(false)
+}
+
+/// The nearest directory with a cpanfile, from the current one (`here`) or its parent up,
+/// stopping at a git checkout's root. $HOME's counts only as the current directory's.
+fn nearest_cpanfile(here: bool) -> Option<PathBuf> {
     let start = std::env::current_dir().ok()?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     for dir in start.ancestors() {
-        if dir != start && dir.join("cpanfile").is_file() && home.as_deref() != Some(dir) {
+        let counts = if dir == start { here } else { home.as_deref() != Some(dir) };
+        if counts && dir.join("cpanfile").is_file() {
             return Some(dir.to_path_buf());
         }
         if dir.join(".git").exists() {
@@ -30,17 +37,7 @@ pub(crate) fn find_project() -> Option<PathBuf> {
     if let Some(p) = project_state::named() {
         return p.is_file().then(|| p.parent().map(PathBuf::from)).flatten();
     }
-    let start = std::env::current_dir().ok()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    for dir in start.ancestors() {
-        if dir.join("cpanfile").is_file() && (dir == start || home.as_deref() != Some(dir)) {
-            return Some(dir.to_path_buf());
-        }
-        if dir.join(".git").exists() {
-            return None;
-        }
-    }
-    None
+    nearest_cpanfile(true)
 }
 
 /// Find the project for a main CLI command, or say there's none. `chdir`: run from its root,

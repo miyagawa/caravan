@@ -3,7 +3,7 @@
 use super::args::ProjectInstallArgs;
 use super::no_install_tests;
 use crate::errors::exit_with;
-use crate::event::Verbosity;
+use crate::help;
 use crate::locate::enter_project;
 use crate::project::{self, ProjectCommand};
 use crate::sources;
@@ -25,11 +25,11 @@ pub(super) fn install_main(a: ProjectInstallArgs) -> Result<ExitCode, ExitCode> 
     };
     ctx.opts = project::ProjectOpts {
         jobs: a.jobs,
-        show_logs: switch(a.show_logs, a.no_show_logs),
+        show_logs: a.output.show_logs(),
         features,
         with_test: a.with_test,
         with_develop: a.with_develop,
-        pure_perl: switch(a.pure_perl, a.no_pure_perl),
+        pure_perl: help::switch(a.pure_perl, a.no_pure_perl),
         choose_pure_perl: true,
     };
     if a.cached {
@@ -40,12 +40,7 @@ pub(super) fn install_main(a: ProjectInstallArgs) -> Result<ExitCode, ExitCode> 
         sources::restrict(&sources::Sources::new(sources::Mode::Offline, None));
     }
     ctx.rollout_local = a.local;
-    Ok(project::run_at(ctx, Verbosity::from_flags(a.quiet, a.verbose), Ok(ProjectCommand::Install { frozen: a.frozen })))
-}
-
-/// A pair of options, `--x` and `--no-x`: which was given
-pub(crate) fn switch(on: bool, off: bool) -> Option<bool> {
-    if on { Some(true) } else { off.then_some(false) }
+    Ok(project::run_at(ctx, a.output.verbosity(), Ok(ProjectCommand::Install { frozen: a.frozen })))
 }
 
 /// What `caravan install` doesn't take, with the command that does it

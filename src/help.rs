@@ -48,7 +48,7 @@ impl IndexOpts {
 
 impl CooldownOpts {
     /// The option, when clap parsed one (the pre-parser missed it)
-    pub(crate) fn given(&self) -> Option<&'static str> {
+    fn given(&self) -> Option<&'static str> {
         if self.cooldown.is_some() {
             Some("--cooldown")
         } else if self.cooldown_exempt.is_some() {
@@ -61,13 +61,67 @@ impl CooldownOpts {
 
 // `--cooldown` and `--cooldown-exempt` (taken out before clap parses: `take_cooldown`)
 #[derive(Args, Default)]
-pub(crate) struct CooldownOpts {
+struct CooldownOpts {
     /// Skip releases younger than TIME, such as 12h or 3d (up to 7d)
     #[arg(long, value_name = "TIME", long_help = "Skip releases younger than TIME, such as 12h or 3d (up to 7d). 0 turns a cooldown from CARAVAN_COOLDOWN or caravan.toml off.")]
     cooldown: Option<String>,
     /// Allow newer releases of these modules or distributions
     #[arg(long, value_name = "LIST", hide_short_help = true, long_help = "Allow newer releases of these modules or distributions, comma-separated (Foo,Bar), whatever the cooldown.")]
     cooldown_exempt: Option<String>,
+}
+
+/// A pair of options, `--x` and `--no-x`: which was given
+pub(crate) fn switch(on: bool, off: bool) -> Option<bool> {
+    if on { Some(true) } else { off.then_some(false) }
+}
+
+// what the commands that pick versions take
+#[derive(Args, Default)]
+pub(crate) struct LookupOpts {
+    #[command(flatten)]
+    cooldown: CooldownOpts,
+    #[command(flatten)]
+    index: IndexOpts,
+}
+
+impl LookupOpts {
+    /// The option, when clap parsed one (the pre-parsers missed it)
+    pub(crate) fn given(&self) -> Option<&'static str> {
+        self.index.given().or_else(|| self.cooldown.given())
+    }
+}
+
+// how much an install that clap parses prints
+#[derive(Args, Default)]
+pub(crate) struct InstallOutputOpts {
+    /// Print the end of the build log on failure
+    #[arg(long, overrides_with = "no_show_logs", hide_short_help = true)]
+    show_logs: bool,
+    /// Omit the build log on failure
+    #[arg(long, hide_short_help = true)]
+    no_show_logs: bool,
+    /// Show each dist's steps; -vv also shows the build commands' output
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
+    /// Print only errors
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+impl InstallOutputOpts {
+    /// --show-logs or --no-show-logs
+    pub(crate) fn show_logs(&self) -> Option<bool> {
+        switch(self.show_logs, self.no_show_logs)
+    }
+
+    pub(crate) fn verbosity(&self) -> crate::event::Verbosity {
+        crate::event::Verbosity::from_flags(self.quiet, self.verbose)
+    }
+
+    /// -v was given, with -q or without
+    pub(crate) fn verbose(&self) -> bool {
+        self.verbose >= 1
+    }
 }
 
 // `-q` and `-v` (`-vv`), for the commands that parse their own arguments
@@ -97,6 +151,19 @@ struct CpanfileOpt {
     /// Use FILE instead of the project's cpanfile
     #[arg(long, value_name = "FILE")]
     cpanfile: Option<String>,
+}
+
+// what the commands that install the project after a change take
+#[derive(Args, Default)]
+struct InstallOpts {
+    #[command(flatten)]
+    pure_perl: PurePerlOpts,
+    #[command(flatten)]
+    lookup: LookupOpts,
+    #[command(flatten)]
+    cpanfile: CpanfileOpt,
+    #[command(flatten)]
+    output: OutputOpts,
 }
 
 #[derive(Args)]
@@ -143,15 +210,7 @@ struct AddHelp {
 #[command(long_about = REMOVE_LONG, after_long_help = "Examples:\n  caravan remove Plack Try::Tiny")]
 struct RemoveHelp {
     #[command(flatten)]
-    pure_perl: PurePerlOpts,
-    #[command(flatten)]
-    cooldown: CooldownOpts,
-    #[command(flatten)]
-    index: IndexOpts,
-    #[command(flatten)]
-    cpanfile: CpanfileOpt,
-    #[command(flatten)]
-    output: OutputOpts,
+    install: InstallOpts,
     /// Modules to remove from the cpanfile
     #[arg(value_name = "MODULE", required = true)]
     modules: Vec<String>,
@@ -161,15 +220,7 @@ struct RemoveHelp {
 #[command(long_about = UPDATE_LONG, after_long_help = UPDATE_EXAMPLES)]
 struct UpdateHelp {
     #[command(flatten)]
-    pure_perl: PurePerlOpts,
-    #[command(flatten)]
-    cooldown: CooldownOpts,
-    #[command(flatten)]
-    index: IndexOpts,
-    #[command(flatten)]
-    cpanfile: CpanfileOpt,
-    #[command(flatten)]
-    output: OutputOpts,
+    install: InstallOpts,
     /// Modules to update (all of them if none)
     #[arg(value_name = "MODULE")]
     modules: Vec<String>,
@@ -179,15 +230,7 @@ struct UpdateHelp {
 #[command(long_about = PRUNE_LONG, after_long_help = PRUNE_EXAMPLES)]
 struct PruneHelp {
     #[command(flatten)]
-    pure_perl: PurePerlOpts,
-    #[command(flatten)]
-    cooldown: CooldownOpts,
-    #[command(flatten)]
-    index: IndexOpts,
-    #[command(flatten)]
-    cpanfile: CpanfileOpt,
-    #[command(flatten)]
-    output: OutputOpts,
+    install: InstallOpts,
 }
 
 #[derive(Args)]
@@ -222,9 +265,7 @@ struct TestDepsHelp {
     #[arg(long)]
     frozen: bool,
     #[command(flatten)]
-    cooldown: CooldownOpts,
-    #[command(flatten)]
-    index: IndexOpts,
+    lookup: LookupOpts,
     #[command(flatten)]
     cpanfile: CpanfileOpt,
     #[command(flatten)]

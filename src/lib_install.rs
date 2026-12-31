@@ -34,10 +34,8 @@ pub(crate) struct InstallArgs {
     pub(crate) features: Vec<String>,
     /// Enable all optional features of the targets
     pub(crate) all_features: bool,
-    /// Print the failing steps' build log tails (default when stderr isn't a terminal)
-    pub(crate) show_logs: bool,
-    /// Don't print build log tails on failure
-    pub(crate) no_show_logs: bool,
+    /// Print the failing steps' build log tails or not (None: when stderr isn't a terminal)
+    pub(crate) show_logs: Option<bool>,
     /// Show each build's output
     pub(crate) verbose: bool,
     /// Print only errors
@@ -143,7 +141,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         drop(engine);
         let _ = std::fs::remove_dir_all(&staging);
         if !a.verbose {
-            log::print_failures(if a.show_logs { Some(true) } else if a.no_show_logs { Some(false) } else { None }, &settings);
+            log::print_failures(a.show_logs, &settings);
         }
         if ok {
             if !a.quiet && a.dry_run {
@@ -154,11 +152,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         let failed: Vec<&str> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.as_str()).collect();
         return exit_with(1, format!("can't {} {}", if a.look { "look at" } else { "plan" }, failed.join(", ")));
     }
-    if ok && !a.show_logs {
+    if ok && a.show_logs != Some(true) {
         // the targets installed: a failure on the way didn't matter, so its log tail isn't news
         let _ = log::take_failures();
     } else if !a.verbose {
-        log::print_failures(if a.show_logs { Some(true) } else if a.no_show_logs { Some(false) } else { None }, &settings);
+        log::print_failures(a.show_logs, &settings);
     }
     // after the steps' own lines, which targets the failure stopped
     if !ok {

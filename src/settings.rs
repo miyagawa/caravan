@@ -9,7 +9,7 @@
 //! its caravan.toml: the front ends, `caravan lib`, scripts' and tools' environments get
 //! `Settings::env()`. Each value is worked out once, when first read.
 
-use crate::caravan_toml::{env_bool, env_list, pick, show_list, Config};
+use crate::caravan_toml::{env_bool, env_list, pick, show_list, Config, Setting};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone)]
@@ -47,6 +47,24 @@ fn warn_unknown_names(list: &[String], from: &str) {
 /// shortcut can be named whichever way it is by default)
 fn unknown_names(list: &[String]) -> impl Iterator<Item = &str> {
     list.iter().map(String::as_str).filter(|n| *n != "all" && !crate::reference::DISABLE.iter().chain(crate::reference::ENABLE).any(|(k, _)| k == n))
+}
+
+/// A setting that's wrong and that no one checked at startup (`Settings::check`) ends the command
+fn bad_setting(e: &str) -> ! {
+    eprintln!("error: {e}");
+    std::process::exit(2)
+}
+
+/// The variable's value and its name, unless it's unset or blank; an error when it isn't
+/// `what` it must be
+fn env_parsed<T>(var: &str, what: &str, parse: impl Fn(&str) -> Option<T>) -> Result<Option<(T, String)>, String> {
+    match std::env::var(var) {
+        Ok(v) if !v.trim().is_empty() => match parse(&v) {
+            Some(t) => Ok(Some((t, var.to_string()))),
+            None => Err(format!("{var} must be {what}, not {v:?}")),
+        },
+        _ => Ok(None),
+    }
 }
 
 /// How many more times a download that failed in a way that can pass (a 5xx or 429, a
@@ -109,30 +127,23 @@ impl Settings {
 
     /// CARAVAN_DISABLE, else caravan.toml's `disable`, else none
     pub fn disable(&self) -> &[String] {
-        self.0.disable.get_or_init(|| {
-            let env = env_list("CARAVAN_DISABLE").map(|l| (l, "CARAVAN_DISABLE".to_string()));
-            let file = self.file().and_then(|c| c.layer(&c.disable));
-            let from = env.as_ref().or(file.as_ref()).map(|(_, from)| from.clone());
-            let list = pick("install.disable", self.traced(), [env, file], vec![], |l| show_list(l));
-            if let Some(from) = from {
-                warn_unknown_names(&list, &from);
-            }
-            list
-        })
+        self.0.disable.get_or_init(|| self.shortcut_names("install.disable", "CARAVAN_DISABLE", |c| &c.disable))
     }
 
     /// CARAVAN_ENABLE, else caravan.toml's `enable`, else none
     pub fn enable(&self) -> &[String] {
-        self.0.enable.get_or_init(|| {
-            let env = env_list("CARAVAN_ENABLE").map(|l| (l, "CARAVAN_ENABLE".to_string()));
-            let file = self.file().and_then(|c| c.layer(&c.enable));
-            let from = env.as_ref().or(file.as_ref()).map(|(_, from)| from.clone());
-            let list = pick("install.enable", self.traced(), [env, file], vec![], |l| show_list(l));
-            if let Some(from) = from {
-                warn_unknown_names(&list, &from);
-            }
-            list
-        })
+        self.0.enable.get_or_init(|| self.shortcut_names("install.enable", "CARAVAN_ENABLE", |c| &c.enable))
+    }
+
+    fn shortcut_names(&self, key: &str, var: &str, get: fn(&Config) -> &Option<Setting<Vec<String>>>) -> Vec<String> {
+        let env = env_list(var).map(|l| (l, var.to_string()));
+        let file = self.file().and_then(|c| c.layer(get(c)));
+        let from = env.as_ref().or(file.as_ref()).map(|(_, from)| from.clone());
+        let list = pick(key, self.traced(), [env, file], vec![], |l| show_list(l));
+        if let Some(from) = from {
+            warn_unknown_names(&list, &from);
+        }
+        list
     }
 
     /// One of the names in `reference::ENABLE` (or all) is in CARAVAN_ENABLE or caravan.toml's
@@ -171,10 +182,7 @@ impl Settings {
     /// startup; this is for a caller that didn't)
     pub fn cooldown(&self) -> &crate::cooldown::Policy {
         self.0.cooldown.get_or_init(|| {
-            crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref()).unwrap_or_else(|e| {
-                eprintln!("error: {e}");
-                std::process::exit(2)
-            })
+            crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref()).unwrap_or_else(|e| bad_setting(&e))
         })
     }
 
@@ -184,7 +192,7 @@ impl Settings {
     fn timeouts_checked(&self) -> &Result<Timeouts, String> {
         self.0.timeouts.get_or_init(|| {
             let d = Timeouts::default();
-            let one = |key: &str, var: &str, get: fn(&Config) -> &Option<crate::caravan_toml::Setting<u64>>, default: u64| -> Result<u64, String> {
+            let one = |key: &str, var: &str, get: fn(&Config) -> &Option<Setting<u64>>, default: u64| -> Result<u64, String> {
                 let env = crate::caravan_toml::env_secs(var)?.map(|n| (n, var.to_string()));
                 let file = self.file().and_then(|c| c.layer(get(c)));
                 Ok(pick(key, self.traced(), [env, file], default, u64::to_string))
@@ -200,20 +208,14 @@ impl Settings {
     /// The step timeouts in effect (`timeouts_checked`); a bad variable a caller didn't
     /// `check` ends the command
     pub fn timeouts(&self) -> Timeouts {
-        self.timeouts_checked().clone().unwrap_or_else(|e| {
-            eprintln!("error: {e}");
-            std::process::exit(2)
-        })
+        self.timeouts_checked().clone().unwrap_or_else(|e| bad_setting(&e))
     }
 
     /// The download retries: CARAVAN_RETRIES, else caravan.toml's `install.retries`, else
     /// `RETRIES`. An error when the variable isn't a number (`check` says so at startup)
     fn retries_checked(&self) -> &Result<u32, String> {
         self.0.retries.get_or_init(|| {
-            let env = match std::env::var("CARAVAN_RETRIES") {
-                Ok(v) if !v.trim().is_empty() => Some((v.trim().parse::<u32>().map_err(|_| format!("CARAVAN_RETRIES must be a number of retries (0: none), not {v:?}"))?, "CARAVAN_RETRIES".to_string())),
-                _ => None,
-            };
+            let env = env_parsed("CARAVAN_RETRIES", "a number of retries (0: none)", |v| v.trim().parse().ok())?;
             let file = self.file().and_then(|c| c.layer(&c.retries));
             Ok(pick("install.retries", self.traced(), [env, file], RETRIES, u32::to_string))
         })
@@ -222,10 +224,7 @@ impl Settings {
     /// The download retries in effect (`retries_checked`); a bad CARAVAN_RETRIES a caller
     /// didn't `check` ends the command
     pub fn retries(&self) -> u32 {
-        self.retries_checked().clone().unwrap_or_else(|e| {
-            eprintln!("error: {e}");
-            std::process::exit(2)
-        })
+        self.retries_checked().clone().unwrap_or_else(|e| bad_setting(&e))
     }
 
     /// How long a package index's cached copy is used without asking its server whether
@@ -234,13 +233,7 @@ impl Settings {
     /// when the variable isn't an age (`check` says so at startup)
     fn index_max_age_checked(&self) -> &Result<u64, String> {
         self.0.index_max_age.get_or_init(|| {
-            let env = match std::env::var("CARAVAN_INDEX_MAX_AGE") {
-                Ok(v) if !v.trim().is_empty() => Some((
-                    crate::caravan_toml::parse_age(&v).map_err(|_| format!("CARAVAN_INDEX_MAX_AGE must be a time such as 1h or 30m, or a number of seconds (0: check on every run), not {v:?}"))?,
-                    "CARAVAN_INDEX_MAX_AGE".to_string(),
-                )),
-                _ => None,
-            };
+            let env = env_parsed("CARAVAN_INDEX_MAX_AGE", "a time such as 1h or 30m, or a number of seconds (0: check on every run)", |v| crate::caravan_toml::parse_age(v).ok())?;
             let file = self.file().and_then(|c| c.layer(&c.index_max_age));
             Ok(pick("install.index-max-age", self.traced(), [env, file], 0, u64::to_string))
         })
@@ -249,10 +242,7 @@ impl Settings {
     /// The index max age in effect (`index_max_age_checked`); a bad CARAVAN_INDEX_MAX_AGE a
     /// caller didn't `check` ends the command
     pub fn index_max_age(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.index_max_age_checked().clone().unwrap_or_else(|e| {
-            eprintln!("error: {e}");
-            std::process::exit(2)
-        }))
+        std::time::Duration::from_secs(self.index_max_age_checked().clone().unwrap_or_else(|e| bad_setting(&e)))
     }
 
     /// Check the settings that can be wrong, at startup: a bad CARAVAN_COOLDOWN or caravan.toml

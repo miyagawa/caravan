@@ -5,6 +5,7 @@
 //! `lib list` and `lib uninstall` read the .packlist and `.meta/<dist>/install.json` records
 //! an install leaves in the destination.
 
+use crate::event::Verbosity;
 use crate::perl::Perl;
 use crate::store::{self, Layout};
 use std::collections::BTreeMap;
@@ -90,18 +91,8 @@ pub(crate) struct LibInstallArgs {
     /// Run each distribution's own `make install` / `./Build install`, as cpanm does, instead of copying its build
     #[arg(long, hide_short_help = true)]
     use_install_command: bool,
-    /// Print the end of the build log on failure
-    #[arg(long, overrides_with = "no_show_logs", hide_short_help = true)]
-    show_logs: bool,
-    /// Omit the build log on failure
-    #[arg(long, hide_short_help = true)]
-    no_show_logs: bool,
-    /// Show each dist's steps; -vv also shows the build commands' output
-    #[arg(short, long, action = clap::ArgAction::Count)]
-    verbose: u8,
-    /// Print only errors
-    #[arg(short, long)]
-    quiet: bool,
+    #[command(flatten)]
+    output: crate::help::InstallOutputOpts,
     /// Build pure-Perl, without compiled XS where a dist can, for hosts without a compiler
     #[arg(long)]
     pure_perl: bool,
@@ -112,9 +103,7 @@ pub(crate) struct LibInstallArgs {
     #[arg(short = 'n', long)]
     dry_run: bool,
     #[command(flatten)]
-    cooldown: crate::help::CooldownOpts,
-    #[command(flatten)]
-    index: crate::help::IndexOpts,
+    pub(crate) lookup: crate::help::LookupOpts,
 }
 
 #[derive(clap::Args)]
@@ -132,9 +121,7 @@ pub(crate) struct LibLookArgs {
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
     #[command(flatten)]
-    cooldown: crate::help::CooldownOpts,
-    #[command(flatten)]
-    index: crate::help::IndexOpts,
+    pub(crate) lookup: crate::help::LookupOpts,
 }
 
 #[derive(clap::Args)]
@@ -164,39 +151,7 @@ pub(crate) struct LibInfoArgs {
     #[arg(long)]
     json: bool,
     #[command(flatten)]
-    cooldown: crate::help::CooldownOpts,
-    #[command(flatten)]
-    index: crate::help::IndexOpts,
-}
-
-impl LibInfoArgs {
-    pub(crate) fn index(&self) -> &crate::help::IndexOpts {
-        &self.index
-    }
-
-    pub(crate) fn cooldown(&self) -> &crate::help::CooldownOpts {
-        &self.cooldown
-    }
-}
-
-impl LibLookArgs {
-    pub(crate) fn index(&self) -> &crate::help::IndexOpts {
-        &self.index
-    }
-
-    pub(crate) fn cooldown(&self) -> &crate::help::CooldownOpts {
-        &self.cooldown
-    }
-}
-
-impl LibInstallArgs {
-    pub(crate) fn index(&self) -> &crate::help::IndexOpts {
-        &self.index
-    }
-
-    pub(crate) fn cooldown(&self) -> &crate::help::CooldownOpts {
-        &self.cooldown
-    }
+    pub(crate) lookup: crate::help::LookupOpts,
 }
 
 /// Where `caravan lib` puts modules, and what besides that counts as installed
@@ -337,6 +292,7 @@ fn where_(w: &LibWhere) -> anyhow::Result<(Dest, Perl)> {
 
 fn install(a: LibInstallArgs) -> ExitCode {
     let dest = Dest::of(a.local_lib.as_deref(), a.contained.as_deref());
+    let level = a.output.verbosity();
     let ia = crate::lib_install::InstallArgs {
         targets: match typed_targets(&a.targets) {
             Ok(t) => t,
@@ -351,15 +307,14 @@ fn install(a: LibInstallArgs) -> ExitCode {
         with_suggests: a.with_suggests,
         features: a.features,
         all_features: a.all_features,
-        show_logs: a.show_logs,
-        no_show_logs: a.no_show_logs,
-        verbose: a.verbose >= 2 && !a.quiet,
-        quiet: a.quiet,
+        show_logs: a.output.show_logs(),
+        verbose: level == Verbosity::Raw,
+        quiet: level == Verbosity::Quiet,
         dry_run: a.dry_run,
-        list_requirements: a.verbose >= 1,
+        list_requirements: a.output.verbose(),
         ..Default::default()
     };
-    crate::event::set_verbosity(crate::event::Verbosity::from_flags(a.quiet, a.verbose));
+    crate::event::set_verbosity(level);
     // none configured: www.cpan.org and the lookup services
     let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
     if let Some(s) = &indexes {
@@ -385,7 +340,7 @@ fn look(a: LibLookArgs) -> ExitCode {
         look: true,
         ..Default::default()
     };
-    crate::event::set_verbosity(crate::event::Verbosity::from_flags(false, a.verbose));
+    crate::event::set_verbosity(Verbosity::from_flags(false, a.verbose));
     let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
     warn_dev_unused(a.dev, indexes.as_ref());
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest: Dest::Site, use_install_command: false, indexes, pure_perl: false, dev: a.dev })

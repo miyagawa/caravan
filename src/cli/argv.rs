@@ -60,6 +60,9 @@ pub(super) fn is_help(args: &[String]) -> bool {
     matches!(args.first().map(String::as_str), Some("-h" | "--help"))
 }
 
+/// caravan run's own options that take no value
+const RUN_FLAGS: &[&str] = &["-q", "--quiet", "-v", "--verbose", "-vv", "--refresh", "--script", "--auto", "--write", "--dry-run", "--frozen", "--test", "--no-test"];
+
 /// `caravan run --help`, after caravan run's own options too (`caravan run -q --help`, `caravan -q run
 /// --help`), up to what it runs: `caravan run prog --help` runs prog
 pub(super) fn run_is_help(args: &[String]) -> bool {
@@ -70,7 +73,7 @@ pub(super) fn run_is_help(args: &[String]) -> bool {
             "--with" => {
                 it.next();
             }
-            "-q" | "--quiet" | "-v" | "--verbose" | "-vv" | "--refresh" | "--script" | "--auto" | "--write" | "--dry-run" | "--frozen" | "--test" | "--no-test" => {}
+            s if RUN_FLAGS.contains(&s) => {}
             s if s.starts_with("--with=") => {}
             _ => return false,
         }
@@ -100,7 +103,7 @@ pub(super) fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<St
             continue;
         }
         // exec: --cpanfile comes first; run: among its own options, before what it runs
-        let run_opt = cmd == "run" && (matches!(a.as_str(), "--with" | "--refresh" | "--script" | "--auto" | "--write" | "--dry-run" | "--frozen" | "--test" | "--no-test" | "-q" | "--quiet" | "-v" | "--verbose" | "-vv") || a.starts_with("--with="));
+        let run_opt = cmd == "run" && (RUN_FLAGS.contains(&a.as_str()) || a == "--with" || a.starts_with("--with="));
         let done = a == "--" || (leading && !run_opt);
         let with = a == "--with" && run_opt;
         out.push(a);
@@ -163,32 +166,37 @@ pub(super) fn take_cooldown(argv: Vec<String>) -> Result<Vec<String>, String> {
     if !takes_cooldown(&argv) {
         return Ok(argv);
     }
-    let mut out = Vec::with_capacity(argv.len());
-    let mut it = argv.into_iter();
+    take_options(argv, |a, next| {
+        if a == "--cooldown-exempt" {
+            cooldown::add_exempt(&next().ok_or("--cooldown-exempt needs module names (Foo,Bar)")?)?;
+        } else if let Some(list) = a.strip_prefix("--cooldown-exempt=") {
+            cooldown::add_exempt(list)?;
+        } else if a == "--cooldown" {
+            cooldown::set(cooldown::parse(&next().ok_or("--cooldown needs a duration (7d, 12h)")?)?);
+        } else if let Some(v) = a.strip_prefix("--cooldown=") {
+            cooldown::set(cooldown::parse(v)?);
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    })
+}
+
+/// The arguments without the options `take` knows. It's given each one before `--`, and a
+/// function that takes the argument after it (its value), and says whether it took it.
+fn take_options(args: Vec<String>, mut take: impl FnMut(&str, &mut dyn FnMut() -> Option<String>) -> Result<bool, String>) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         if a == "--" {
             out.push(a);
-            out.extend(it.by_ref());
             break;
         }
-        if a == "--cooldown-exempt" {
-            cooldown::add_exempt(&it.next().ok_or("--cooldown-exempt needs module names (Foo,Bar)")?)?;
-            continue;
-        }
-        if let Some(list) = a.strip_prefix("--cooldown-exempt=") {
-            cooldown::add_exempt(list)?;
-            continue;
-        }
-        let v = if a == "--cooldown" {
-            Some(it.next().ok_or("--cooldown needs a duration (7d, 12h)")?)
-        } else {
-            a.strip_prefix("--cooldown=").map(String::from)
-        };
-        match v {
-            Some(v) => cooldown::set(cooldown::parse(&v)?),
-            None => out.push(a),
+        if !take(&a, &mut || it.next())? {
+            out.push(a);
         }
     }
+    out.extend(it);
     Ok(out)
 }
 
@@ -214,25 +222,18 @@ pub(super) fn take_indexes(argv: Vec<String>) -> Result<Vec<String>, String> {
     // `caravan lib install`, for the messages
     let words = if argv.get(1).is_some_and(|c| c == "lib" || c == "tool") || argv.get(1).is_some_and(|c| c == "audit") && argv.get(2).is_some_and(|c| c == "fix") { 2 } else { 1 };
     let argv_cmd = std::iter::once("caravan").chain(argv.iter().skip(1).take(words).map(String::as_str)).collect::<Vec<_>>().join(" ");
-    let mut out = Vec::with_capacity(argv.len());
-    let mut it = argv.into_iter();
-    while let Some(a) = it.next() {
-        if a == "--" {
-            out.push(a);
-            out.extend(it.by_ref());
-            break;
-        }
+    let out = take_options(argv, |a, next| {
         let (name, inline) = match a.split_once('=') {
             Some((n, v)) if n.starts_with("--") || n == "-i" => (n.to_string(), Some(v.to_string())),
             // `-iURL`, as clap takes a short option's value
             _ if a.len() > 2 && a.starts_with("-i") => ("-i".to_string(), Some(a[2..].to_string())),
-            _ => (a.clone(), None),
+            _ => (a.to_string(), None),
         };
         let mut value = |what: &str| -> Result<String, String> {
             let v = match &inline {
                 Some(v) => Some(v.clone()),
                 // `-i --frozen`: the next option isn't taken for the index
-                None => match it.next() {
+                None => match next() {
                     // the option's name only: an inline value may hold a login
                     Some(v) if v.starts_with('-') => {
                         let opt = v.split('=').next().unwrap_or(&v);
@@ -256,9 +257,10 @@ pub(super) fn take_indexes(argv: Vec<String>) -> Result<Vec<String>, String> {
                     return Err(log::redact_uri(&format!("--default-index is given twice ({first}, {v}): one index replaces public CPAN; add the others with --index")));
                 }
             }
-            _ => out.push(a),
+            _ => return Ok(false),
         }
-    }
+        Ok(true)
+    })?;
     indexes::set_cli(list, default);
     Ok(out)
 }
@@ -278,20 +280,15 @@ pub(super) fn refuse_test(cmd: &str, args: &[String], test_too: bool) -> Result<
 /// looked at.
 pub(super) fn take_pure_perl(args: Vec<String>) -> (Vec<String>, Option<bool>) {
     let mut on = None;
-    let mut out = Vec::with_capacity(args.len());
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--" => {
-                out.push(a);
-                out.extend(it.by_ref());
-            }
+    let out = take_options(args, |a, _| {
+        match a {
             "--pure-perl" => on = Some(true),
             "--no-pure-perl" => on = Some(false),
-            _ => out.push(a),
+            _ => return Ok(false),
         }
-    }
-    (out, on)
+        Ok(true)
+    });
+    (out.unwrap_or_default(), on)
 }
 
 /// `caravan add --test --help`: -h or --help anywhere before `--`
