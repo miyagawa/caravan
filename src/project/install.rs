@@ -122,7 +122,7 @@ impl App {
             p.default && Path::new("local/.carmel").exists() || rolled_out_for(&p, &local)
         };
         if self.ctx.rollout_local || sync_local {
-            self.rollout_into(local, &runtime, false)?;
+            self.rollout_into(local, &runtime)?;
         }
         publication.publish()?;
         crate::trace::mark(|| "snapshot and env.json written".into());

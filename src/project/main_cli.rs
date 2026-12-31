@@ -32,6 +32,8 @@ pub(crate) fn run_at(mut ctx: Ctx, level: Verbosity, cmd: Result<ProjectCommand>
     ctx.as_installed = cmd.reads_install();
     if cmd.installs() {
         ctx.warn_caravan_test();
+    }
+    if cmd.installs() || matches!(cmd, ProjectCommand::Audit { .. } | ProjectCommand::AuditAck { .. }) {
         // CARAVAN_TRACE says how the install is made, and why, up front
         let _ = (ctx.distroprefs(), ctx.show_logs(), ctx.lock_test_deps());
     }
@@ -51,12 +53,13 @@ fn execute(ctx: Ctx, cmd: ProjectCommand) -> Result<ExitCode> {
     if let ProjectCommand::Exec { argv } = &cmd {
         return Ok(ExitCode::from(Runner::new(&ctx)?.execute(argv)?));
     }
+    let started = std::time::Instant::now();
     // before the lock, so a name no index has leaves not even .caravan/lock; by an App of its
     // own, as this one reads the cpanfile after the edit
     if let ProjectCommand::Add(add) = &cmd {
         App::new(ctx.clone()).check_add_names(&add.specs)?;
     }
-    let app = App::new(ctx);
+    let app = App { started, ..App::new(ctx) };
     let _lock = if cmd.locks() {
         let lock = crate::project_state::lock(&app.ctx).map_err(|e| anyhow!("{}: {e}\n", app.ctx.in_root(PROJECT_STATE_DIR).join("lock").display()))?;
         if !matches!(cmd, ProjectCommand::AuditAck { .. }) {

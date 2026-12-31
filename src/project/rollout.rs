@@ -271,7 +271,7 @@ impl App {
         Ok(Some(p.name.clone()))
     }
 
-    pub(super) fn rollout_into(&self, base: PathBuf, arts: &[PathBuf], force: bool) -> Result<()> {
+    pub(super) fn rollout_into(&self, base: PathBuf, arts: &[PathBuf]) -> Result<()> {
         // cpanm's install records: Carton drops every dist without one, so a project can go back to
         // `carton install` over this local/
         let mark = rollout_mark(&self.perl().archname, arts, true);
@@ -287,7 +287,7 @@ impl App {
         if lock.is_some() {
             recover_rollouts(&real)?;
         }
-        if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
+        if std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
         }
         check_rollout_target(&base)?;
