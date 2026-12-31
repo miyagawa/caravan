@@ -54,9 +54,9 @@ TOML
 
 $app->run("audit");
 is $app->exit_code, 1, "the others are still open";
-unlike $app->stdout, qr/^  CPANSA-Try-Tiny-9001/m, "the acknowledged advisory isn't listed";
-like $app->stdout, qr/^  CPANSA-Try-Tiny-9002/m, "another advisory on the same dist is";
-like $app->stdout, qr/^  CPANSA-Test-Fatal-9001.*\n(?:    .*\n)*    its acknowledgement in caravan\.toml expired on 2020-01-01$/m, "an expired one reports again, saying so";
+unlike $app->stdout, qr/^- \[\w+\] CPANSA-Try-Tiny-9001/m, "the acknowledged advisory isn't listed";
+like $app->stdout, qr/^- \[\w+\] CPANSA-Try-Tiny-9002/m, "another advisory on the same dist is";
+like $app->stdout, qr/^- \[\w+\] CPANSA-Test-Fatal-9001.*\n(?:  .*\n)*  its acknowledgement in caravan\.toml expired on 2020-01-01$/m, "an expired one reports again, saying so";
 like $app->stdout, qr/^2 advisories for 2 of the \d+ dists in cpanfile\.snapshot$/m;
 like $app->stdout, qr/^1 advisory acknowledged in caravan\.toml: CPANSA-Try-Tiny-9001 \(Try-Tiny 0\.31\)$/m, "and counted";
 like $app->stderr, qr{^! \S+/caravan\.toml:11: audit\.ignore CPANSA-Nope-1 matches no advisory affecting cpanfile\.snapshot}m, "a stale entry warns";

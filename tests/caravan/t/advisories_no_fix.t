@@ -34,14 +34,14 @@ delete local $ENV{CARAVAN_NO_AUDIT};
 $app->run("list", "--outdated");
 is $app->exit_code, 1;
 like $app->stdout, qr/^ +! 1 advisory \(1 high\) affects 0\.31; 0\.3\d+ fixes it$/m, "the outdated row keeps its note";
-like $app->stdout, qr/^! 1 dist has advisories with no fixed release yet \(see `caravan audit`\)$/m, "one line for the rest";
-unlike $app->stdout, qr/Affected, with no newer release|Test-Fatal/, "no section listing them";
+like $app->stdout, qr/^! Test-Fatal [\d.]+ has advisories with no fixed release yet \(see `caravan audit`\)$/m, "one line for the rest, naming it";
+unlike $app->stdout, qr/Affected, with no newer release/, "no section listing them";
 
 $app->run("update");
 like $app->stdout, qr/^Still affected \(see `caravan audit`\):\n  Try-Tiny 0\.31: 1 advisory \(1 high\); 0\.3\d+ fixes them: held back by the cpanfile's Try::Tiny < 0\.32/m, "a fixable one keeps its own line"
   or diag $app->stdout . $app->stderr;
-like $app->stdout, qr/^! 1 dist has advisories with no fixed release yet \(see `caravan audit`\)$/m;
-unlike $app->stdout, qr/no newer release yet|Test-Fatal/;
+like $app->stdout, qr/^! Test-Fatal [\d.]+ has advisories with no fixed release yet \(see `caravan audit`\)$/m;
+unlike $app->stdout, qr/no newer release yet/;
 
 $app->run("audit");
 is $app->exit_code, 1;

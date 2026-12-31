@@ -2911,12 +2911,14 @@ mod tests {
             lines,
             ["  Plack 1.0030: 3 advisories (1 critical, 1 high, 1 unrated); 1.0057 fixes 2 of them: `caravan update Plack` takes it", "  Baz 1.0: 1 advisory (1 unrated); 1.5 is affected too"]
         );
-        assert_eq!(stuck, 1, "Bar has no newer release");
+        assert_eq!(stuck, ["Bar 1.0"], "Bar has no newer release");
         let (lines, stuck) = still_affected(&data, &[hit("Plack", "1.0055"), hit("Bar", "1.0")], &rows);
         assert!(lines.is_empty(), "C has no fixed release, Bar no newer one: {lines:?}");
-        assert_eq!(stuck, 2);
-        assert_eq!(no_fix_line(1), "! 1 dist has advisories with no fixed release yet (see `caravan audit`)");
-        assert_eq!(no_fix_line(2), "! 2 dists have advisories with no fixed release yet (see `caravan audit`)");
+        assert_eq!(stuck, ["Plack 1.0055", "Bar 1.0"]);
+        let s = |v: &[&str]| v.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        assert_eq!(no_fix_line(&s(&["Net-Server 2.018"])), "! Net-Server 2.018 has advisories with no fixed release yet (see `caravan audit`)");
+        assert_eq!(no_fix_line(&s(&["Bar 1.0", "Foo 2.1"])), "! 2 dists have advisories with no fixed release yet: Bar 1.0, Foo 2.1 (see `caravan audit`)");
+        assert_eq!(no_fix_line(&s(&["A 1", "B 1", "C 1", "D 1", "E 1"])), "! 5 dists have advisories with no fixed release yet: A 1, B 1, C 1 and 2 more (see `caravan audit`)");
     }
 
     #[test]
