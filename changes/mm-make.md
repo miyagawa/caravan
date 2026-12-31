@@ -1,3 +1,3 @@
-- Improved build speed for distributions with a `Makefile.PL` on macOS and Linux. If `make` is GNU make and is also installed as `gmake` or `gnumake`, Caravan now gives ExtUtils::MakeMaker that name, so MakeMaker doesn't run `make -v` to find out which make it is.
+- Improved build speed for distributions with a `Makefile.PL` on macOS and Linux. If `make` is GNU make and is also installed as `gmake` or `gnumake`, Caravan now gives ExtUtils::MakeMaker that name, so MakeMaker doesn't run `make -v` to find out which make it is (#22).
   - The `Makefile` then says `MAKE = gmake` or `MAKE = gnumake`. Caravan uses that name only if it's the same version as `make`.
   - To turn it off, set `CARAVAN_DISABLE=mm-make`.
