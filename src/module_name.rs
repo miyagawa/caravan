@@ -34,6 +34,21 @@ pub fn source_as_name_hint(s: &str) -> Option<String> {
     None
 }
 
+/// The file a module is in, from a directory on @INC: `Foo/Bar.pm`
+pub fn to_file(module: &str) -> String {
+    format!("{}.pm", module.replace("::", "/"))
+}
+
+/// The dist named after a module: `Foo-Bar`
+pub fn to_dist(module: &str) -> String {
+    module.replace("::", "-")
+}
+
+/// The module a dist is named after: `Foo::Bar`
+pub fn from_dist(dist: &str) -> String {
+    dist.replace('-', "::")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

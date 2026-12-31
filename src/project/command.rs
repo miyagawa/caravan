@@ -178,11 +178,11 @@ pub(crate) fn local_main_module(path: &Path) -> Option<String> {
         let tmp = std::env::temp_dir().join(format!("caravan-add-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).ok()?;
-        let m = crate::unpack::unpack(path, &tmp, &crate::settings::Settings::env()).ok().and_then(|d| crate::meta::Meta::load_first(&d, &["META.json", "META.yml"]).map(|(_, m)| m));
+        let m = crate::unpack::unpack(path, &tmp, &crate::settings::Settings::env()).ok().and_then(|d| crate::meta::Meta::shipped(&d));
         let _ = std::fs::remove_dir_all(&tmp);
         m
     }?;
-    let m = meta.name.replace('-', "::");
+    let m = crate::module_name::from_dist(&meta.name);
     (crate::module_name::is_package(&m) && (meta.provides.is_empty() || meta.provides.contains_key(&m))).then_some(m)
 }
 

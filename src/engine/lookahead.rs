@@ -56,7 +56,7 @@ impl Engine {
     /// when tests run)
     pub(super) fn queue_requirements(&self, dir: &Path) {
         let Some(tx) = self.ahead.lock().unwrap().clone() else { return };
-        let Some((_, meta)) = Meta::load_first(dir, &["META.json", "META.yml"]) else { return };
+        let Some(meta) = Meta::shipped(dir) else { return };
         let phases: &[&str] = if self.opts.notest { &["configure", "build", "runtime"] } else { &["configure", "build", "runtime", "test"] };
         // one that can't be merged fails when it's built
         for dep in deps_from_prereqs(&meta.prereqs, phases, &["requires".to_string()]).unwrap_or_default() {

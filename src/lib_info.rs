@@ -191,7 +191,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
     let di = crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&found.distfile));
     let mut info = Info { kind: Kind::Lib, module: module.clone(), ..Default::default() };
     info.version = found.version.clone().filter(|v| !v.is_empty() && v != "undef");
-    let main = di.dist.replace('-', "::");
+    let main = crate::module_name::from_dist(&di.dist);
     info.dist = Some(Dist { name: di.dist.clone(), version: di.version.clone(), main_module: Some(main), pathname: Some(found.distfile.clone()) });
     let index = match &owner {
         Some(o) if private => o.url.clone(),
@@ -199,7 +199,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
     };
     info.source = Source { kind: "index", index: Some(crate::log::redact_uri(&index)), index_shown: Some(shown(&index)), public: Some(crate::indexes::public_cpan(&index)), pathname: Some(found.distfile.clone()), ..Default::default() };
     if public && !a.offline {
-        info.release_date = crate::cooldown::release_date(&http, &crate::dirs::cache_dir(), &crate::dist::expand_pause_path(&found.distfile), true).map(crate::info::ymd);
+        info.release_date = crate::cooldown::release_date(&http, &crate::dirs::cache_dir(), &crate::dist::expand_pause_path(&found.distfile), true).map(crate::clock::ymd);
     }
     if let Some(o) = &owner {
         let latest = crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&o.found.distfile));
@@ -275,7 +275,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
             let meta = b.meta();
             let manifest = b.manifest();
             let file = |pkg: &str| {
-                let rel = format!("{}.pm", pkg.replace("::", "/"));
+                let rel = crate::module_name::to_file(pkg);
                 meta.and_then(|m| m.provides.get(pkg)).map(|(f, _)| f.clone()).filter(|f| !f.is_empty()).or_else(|| ["lib", "arch"].iter().any(|d| manifest.files(d).contains(&rel)).then(|| format!("lib/{rel}")))
             };
             info.provides = b.provides().iter().map(|(p, v)| Provided { module: p.clone(), version: v.clone().filter(|v| !v.is_empty()), file: file(p) }).collect();

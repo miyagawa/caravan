@@ -139,7 +139,7 @@ impl Snapshot {
             }
             out.push_str("    requirements:\n");
             for (m, r) in &d.requirements {
-                out.push_str(&format!("      {} {}\n", m, if r.is_empty() { "0" } else { r }));
+                out.push_str(&format!("      {} {}\n", m, crate::version::or_zero(r)));
             }
         }
         out

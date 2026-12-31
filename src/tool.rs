@@ -150,7 +150,7 @@ impl Tool {
     }
     /// `name` is this tool's module, distribution (App-Ack or App::Ack) or one of its commands
     fn named(&self, name: &str) -> bool {
-        let dist = name.replace("::", "-");
+        let dist = crate::module_name::to_dist(name);
         name == self.module() || dist.eq_ignore_ascii_case(self.dist()) || self.executables().iter().any(|e| e == name)
     }
 }
@@ -196,7 +196,7 @@ fn normalize(spec: &str) -> String {
     let cut = spec.find(['<', '>', '=', '!', '~', '@', ' ', ',']).unwrap_or(spec.len());
     let name = &spec[..cut];
     if !name.contains("::") && name.contains('-') && name.starts_with(|c: char| c.is_ascii_uppercase()) {
-        return format!("{}{}", name.replace('-', "::"), &spec[cut..]);
+        return format!("{}{}", crate::module_name::from_dist(name), &spec[cut..]);
     }
     spec.to_string()
 }
@@ -727,8 +727,7 @@ mod tests {
 
     #[test]
     fn launchers() {
-        let dir = std::env::temp_dir().join(format!("caravan-tool-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("tool-test");
         let script = dir.join("x");
         std::fs::write(&script, "#!/usr/bin/perl -wT\nprint 1;\n").unwrap();
         let text = launcher("X-Y", "1.0", "x", Path::new("/p/it's/perl"), Path::new("/t/X-Y/.caravan"), &script);
@@ -750,6 +749,5 @@ mod tests {
         std::fs::write(tools.join("A/tool.json"), json!({"dist": "A", "perl": {"path": "/h/perls/5.44.0/bin/perl"}}).to_string()).unwrap();
         assert_eq!(using_perl_in(&tools, Path::new("/h/perls/5.44.0")), vec!["A".to_string()]);
         assert!(using_perl_in(&tools, Path::new("/h/perls/5.42.0")).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -211,6 +211,15 @@ pub(crate) enum Dest {
 }
 
 impl Dest {
+    /// Where -l DIR, -L DIR or neither puts modules
+    fn of(local_lib: Option<&str>, contained: Option<&str>) -> Dest {
+        match (local_lib, contained) {
+            (Some(d), _) => Dest::Local(absolute(d)),
+            (None, Some(d)) => Dest::Contained(absolute(d)),
+            (None, None) => Dest::Site,
+        }
+    }
+
     fn dir(&self) -> Option<&Path> {
         match self {
             Dest::Site => None,
@@ -287,11 +296,7 @@ pub(crate) fn main(cmd: LibCommand) -> ExitCode {
         LibCommand::Look(a) => look(a),
         LibCommand::Info(a) => {
             crate::perls::READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
-            let dest = match (&a.local_lib, &a.contained) {
-                (Some(d), _) => Dest::Local(absolute(d)),
-                (None, Some(d)) => Dest::Contained(absolute(d)),
-                (None, None) => Dest::Site,
-            };
+            let dest = Dest::of(a.local_lib.as_deref(), a.contained.as_deref());
             crate::lib_info::run(crate::lib_info::Args { target: a.target, perl: a.perl, dest, dev: a.dev, offline: a.offline, all: a.all, json: a.json })
         }
         LibCommand::List(w) => match where_(&w).and_then(|(dest, perl)| list(&dest, &perl)) {
@@ -331,11 +336,7 @@ fn where_(w: &LibWhere) -> anyhow::Result<(Dest, Perl)> {
 }
 
 fn install(a: LibInstallArgs) -> ExitCode {
-    let dest = match (&a.local_lib, &a.contained) {
-        (Some(d), _) => Dest::Local(absolute(d)),
-        (None, Some(d)) => Dest::Contained(absolute(d)),
-        (None, None) => Dest::Site,
-    };
+    let dest = Dest::of(a.local_lib.as_deref(), a.contained.as_deref());
     let ia = crate::lib_install::InstallArgs {
         targets: match typed_targets(&a.targets) {
             Ok(t) => t,
@@ -560,7 +561,7 @@ fn records(layout: &Layout) -> Vec<Record> {
         }
         let r = out.entry(name.clone()).or_insert_with(|| Record { name: name.clone(), version: None, dist: None, provides: vec![], meta: vec![], packlist: None });
         if r.version.is_none() {
-            let file = format!("{}.pm", name.replace("::", "/"));
+            let file = crate::module_name::to_file(&name);
             r.version = [&layout.arch, &layout.lib].iter().map(|d| d.join(&file)).find(|f| f.is_file()).and_then(|f| match crate::pmfile::static_version(&f, &name) {
                 crate::pmfile::StaticVersion::Found(v) => v,
                 crate::pmfile::StaticVersion::Dynamic => None,
@@ -662,10 +663,10 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
     let mut ok = true;
     for m in modules {
         let recs = records(&layout);
-        let dash = m.replace("::", "-");
+        let dash = crate::module_name::to_dist(m);
         let found = recs.iter().find(|r| r.name == *m || r.provides.iter().any(|p| p == m) || r.dist.as_deref().is_some_and(|d| d == m || crate::dist::DistnameInfo::new(&format!("{d}.tar.gz")).dist == dash));
         let Some(r) = found else {
-            let file = format!("{}.pm", m.replace("::", "/"));
+            let file = crate::module_name::to_file(m);
             let core = [perl.cfg("privlibexp"), perl.cfg("archlibexp")].iter().filter(|d| !d.is_empty()).any(|d| Path::new(d).join(&file).is_file());
             if core {
                 crate::errors::print_error(format!("{m} is part of perl itself (core): caravan lib uninstall removes only what was installed into {where_}"));
@@ -775,18 +776,16 @@ mod tests {
 
     #[test]
     fn packlist_attributes() {
-        let dir = std::env::temp_dir().join(format!("caravan-packlist-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("packlist");
         let p = dir.join(".packlist");
         std::fs::write(&p, "/a/b/Foo.pm\n/a/bin/foo type=file\n/a/b/with space.pm\n/a/lnk type=link from=/x\n\n").unwrap();
         assert_eq!(read_packlist(&p), vec![PathBuf::from("/a/b/Foo.pm"), PathBuf::from("/a/bin/foo"), PathBuf::from("/a/b/with space.pm"), PathBuf::from("/a/lnk")]);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // a -Duserelocatableinc perl's packlist, read after the perl moved from /old to <root>/new
     #[test]
     fn packlist_relocate_as() {
-        let root = std::env::temp_dir().join(format!("caravan-packlist-reloc-{}", std::process::id()));
+        let root = crate::testutil::TempDir::new("packlist-reloc");
         let p = root.join("new/lib/site_perl/5.36.0/darwin-2level/auto/Hash/MultiValue/.packlist");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(
@@ -796,7 +795,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_packlist(&p), vec![root.join("new/lib/site_perl/5.36.0/Hash/MultiValue.pm"), root.join("new/bin/foo")]);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

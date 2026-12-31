@@ -248,7 +248,7 @@ fn now() -> u64 {
     if let Some(t) = std::env::var("CARAVAN_COOLDOWN_NOW").ok().and_then(|v| v.parse().ok()) {
         return t;
     }
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    crate::clock::now_secs()
 }
 
 /// "2024-08-16T22:25:06" (UTC) -> seconds since the epoch

@@ -248,21 +248,6 @@ fn req_shown(r: &str) -> String {
     if matches!(r.trim(), "" | "0") { String::new() } else { format!(" {}", crate::resolve::show_req(r)) }
 }
 
-/// Seconds since the epoch as YYYY-MM-DD (UTC)
-pub(crate) fn ymd(t: u64) -> String {
-    // civil from days (Howard Hinnant)
-    let z = (t / 86400) as i64 + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
 impl Info {
     fn lib(&self) -> bool {
         self.kind == Kind::Lib
@@ -583,10 +568,10 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(ymd(0), "1970-01-01");
-        assert_eq!(ymd(crate::cooldown::parse_date("2023-01-05T12:00:00").unwrap()), "2023-01-05");
-        assert_eq!(ymd(crate::cooldown::parse_date("2024-02-29T23:59:59").unwrap()), "2024-02-29");
-        assert_eq!(ymd(crate::cooldown::parse_date("1999-12-31T00:00:00").unwrap()), "1999-12-31");
+        assert_eq!(crate::clock::ymd(0), "1970-01-01");
+        assert_eq!(crate::clock::ymd(crate::cooldown::parse_date("2023-01-05T12:00:00").unwrap()), "2023-01-05");
+        assert_eq!(crate::clock::ymd(crate::cooldown::parse_date("2024-02-29T23:59:59").unwrap()), "2024-02-29");
+        assert_eq!(crate::clock::ymd(crate::cooldown::parse_date("1999-12-31T00:00:00").unwrap()), "1999-12-31");
     }
 
     #[test]

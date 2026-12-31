@@ -40,7 +40,7 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
         Some("provides") => {
             for d in &args[1..] {
                 let dir = std::path::Path::new(d);
-                let meta = meta::Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
+                let meta = meta::Meta::shipped(dir).unwrap_or_default();
                 let p = if meta.provides.is_empty() {
                     pmfile::extract_packages(dir, &meta, std::path::Path::new("perl"))
                 } else {
@@ -144,7 +144,7 @@ pub(super) fn debug_main(args: &[String]) -> ExitCode {
             let mut ok = true;
             for d in &args[1..] {
                 let dir = std::path::Path::new(d);
-                let meta = meta::Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
+                let meta = meta::Meta::shipped(dir).unwrap_or_default();
                 let r = static_install::build(dir, &meta, &perl.path, &startperl)
                     .and_then(|_| static_install::manify(dir, &perl.path, perl.cfg("man1ext"), perl.cfg("man3ext")));
                 if let Err(e) = r {

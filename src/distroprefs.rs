@@ -384,7 +384,7 @@ impl Prefs {
             return None;
         }
         let distribution = format!("{}/{}", info.cpanid, info.filename);
-        let modules: Vec<String> = if info.dist.is_empty() { vec![] } else { vec![info.dist.replace('-', "::")] };
+        let modules: Vec<String> = if info.dist.is_empty() { vec![] } else { vec![crate::module_name::from_dist(&info.dist)] };
         self.find(&Target { distribution: &distribution, modules: &modules, perl })
     }
 }

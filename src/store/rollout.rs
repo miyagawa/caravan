@@ -401,17 +401,13 @@ pub(super) fn print_clashes(text: &str) {
     }
 }
 
-pub(super) fn dist_name(dir: &Path) -> String {
-    dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
 /// Say which files more than one of the artifacts in `dirs` installs (Carton #293: an Alt::
 /// dist and the dist it replaces), once per file, with whose copy is used: the first one's
 /// (a rollout, as on @INC), or the last one's (`last`: one `make install` after another).
 pub fn warn_clashes(dirs: &[&Path], manifests: &[Manifest], last: bool) {
     let mut text = String::new();
     for (file, w) in file_clashes(manifests, |i| dirs[i].join("INSTALL.SKIP").exists()) {
-        let names: Vec<String> = w.iter().map(|&i| dist_name(dirs[i])).collect();
+        let names: Vec<String> = w.iter().map(|&i| crate::paths::file_name(dirs[i])).collect();
         let used = if last { names.last() } else { names.first() }.cloned().unwrap_or_default();
         text.extend(clash_line(&file, &names, &used));
     }

@@ -4,6 +4,11 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+/// A version as something to compare with: none is 0
+pub fn or_zero(v: &str) -> &str {
+    if v.is_empty() { "0" } else { v }
+}
+
 #[derive(Clone, Debug)]
 pub struct Version {
     original: String,

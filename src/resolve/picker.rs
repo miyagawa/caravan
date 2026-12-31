@@ -438,6 +438,17 @@ impl Picker {
         })
     }
 
+    /// MetaCPAN's and cpanmetadb's lookups, unless the run asks mirrors only (crate::sources)
+    fn public_lookups(&self) -> &'static [Lookup] {
+        const DB_FIRST: &[Lookup] = &[Lookup::MetaDB, Lookup::MetaCPAN];
+        const DEV: &[Lookup] = &[Lookup::MetaCPAN, Lookup::MetaDB];
+        match self.services.allows(Service::MetaDB) {
+            false => &[],
+            true if self.dev_release => DEV,
+            true => DB_FIRST,
+        }
+    }
+
     fn lookups(&self) -> Vec<Lookup> {
         let mut v = vec![];
         if let Some(name) = self.pins_name.lock().unwrap().clone() {
@@ -451,13 +462,7 @@ impl Picker {
                 v.push(Lookup::Owner(plan.default_url().to_string()));
                 return v;
             }
-            if self.services.allows(Service::MetaDB) {
-                if self.dev_release {
-                    v.extend([Lookup::MetaCPAN, Lookup::MetaDB]);
-                } else {
-                    v.extend([Lookup::MetaDB, Lookup::MetaCPAN]);
-                }
-            }
+            v.extend_from_slice(self.public_lookups());
             v.push(Lookup::Index(plan.default_url().to_string()));
             return v;
         }
@@ -467,13 +472,7 @@ impl Picker {
             v.push(Lookup::Preferred(m.clone()));
         }
         // mirror-only: the mirrors' indexes, not cpanmetadb or MetaCPAN (crate::sources)
-        if self.services.allows(Service::MetaDB) {
-            if self.dev_release {
-                v.extend([Lookup::MetaCPAN, Lookup::MetaDB]);
-            } else {
-                v.extend([Lookup::MetaDB, Lookup::MetaCPAN]);
-            }
-        }
+        v.extend_from_slice(self.public_lookups());
         v.extend(self.mirrors.iter().map(|m| Lookup::Index(m.clone())));
         v
     }
@@ -755,7 +754,7 @@ impl Picker {
             return None;
         }
         let (dir, v) = self.picks.lock().unwrap().get(module).cloned()?;
-        if !satisfy_version(&v, version.unwrap_or("0")) || !dir.join("blib/meta/install.json").is_file() {
+        if !satisfy_version(&v, version.unwrap_or("0")) || !dir.join(crate::store::INSTALL_JSON).is_file() {
             return None;
         }
         let a = Artifact::load(&dir).ok()?;

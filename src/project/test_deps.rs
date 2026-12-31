@@ -101,7 +101,7 @@ impl App {
         }
         let jobs = jobs.min(targets.len()).max(1);
 
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = crate::clock::now_secs();
         // directories of this run's own, as an engine run's are
         let workdir = crate::engine::new_run_dir(&caravan_home().join("work"), "test-deps-", now)?;
         // CARAVAN_LOG_DIR: the logs there, the suites' workspaces in the work directory
@@ -239,17 +239,9 @@ impl App {
 pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, isolate: &[(String, String)], log: &Path, timeout: Option<std::time::Duration>) -> crate::runner::Outcome {
     // file only: a test runner emits no typed events, so it has nothing for CARAVAN_EVENTS
     let Ok(logger) = crate::log::Logger::file_only(log, false) else { return crate::runner::Outcome::Failed };
-    let mut argv = vec![
-        perl.display().to_string(),
-        "-MExtUtils::Command::MM".into(),
-        "-MTest::Harness".into(),
-        "-e".into(),
-        "undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')".into(),
-    ];
-    argv.extend(files.iter().cloned());
     let env = [("PERL5LIB", perl5lib), ("PATH", path), ("PERL_DL_NONLAZY", "1"), ("PERL_USE_UNSAFE_INC", "1"), ("NONINTERACTIVE_TESTING", "1"), ("PERL_MM_USE_DEFAULT", "1")];
     let spec = crate::runner::Spec {
-        argv: crate::runner::Argv::List(argv),
+        argv: crate::runner::Argv::List(crate::static_install::harness_command(perl, files)),
         cwd: dir.to_path_buf(),
         env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(isolate.iter().cloned()).collect(),
         env_remove: vec![],

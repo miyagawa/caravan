@@ -553,11 +553,6 @@ pub(crate) fn panic_message(p: &(dyn std::any::Any + Send)) -> &str {
     p.downcast_ref::<&str>().copied().or_else(|| p.downcast_ref::<String>().map(|s| s.as_str())).unwrap_or("no message")
 }
 
-/// A dist's name in CARAVAN_TRACE lines: its build directory's, as the runner's `start`/`step` use
-fn trace_name(dir: &Path) -> String {
-    dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
 fn path_sep() -> &'static str {
     crate::platform::PATH_SEP
 }
@@ -632,7 +627,7 @@ impl Engine {
         // latest run: runs at once would race for it, and a later run would take it from
         // the failure it pointed at. Each failure names its log instead.
         let home = paths.home.clone();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = crate::clock::now_secs();
         prune_work_dirs(&home.join("work"), 7);
         let base = new_work_dir(&home.join("work"), now)?;
         // CARAVAN_LOG_DIR (CI keeping the logs as artifacts): a directory of the run's own
@@ -858,7 +853,7 @@ impl Engine {
     /// A task ended: record its outcome, and the tasks that waited for it go on
     fn finish(&self, id: TaskId, outcome: DepOutcome) {
         // poisoned by a task that panicked holding it: the others still have to finish
-        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = crate::sync::lock(&self.state);
         st.done.insert(id, outcome);
         st.waits.remove(&id);
         // with the state locked: a task about to wait for this one sees it done, or is woken
@@ -877,7 +872,7 @@ impl Engine {
             let waited = match req.state {
                 ReqState::Ready(_) => return None,
                 ReqState::Waiting { other, recheck } => {
-                    let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut st = crate::sync::lock(&self.state);
                     let Some(outcome) = st.done.get(&other).cloned() else { return Some(other) };
                     if let Some(me) = parent
                         && let Some(w) = st.waits.get_mut(&me)
@@ -988,7 +983,7 @@ impl Engine {
             if pending.is_empty() {
                 return reqs.iter().map(DepReq::outcome).collect();
             }
-            let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = crate::sync::lock(&self.state);
             while pending.iter().all(|i| !st.done.contains_key(i)) {
                 st = self.cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
@@ -998,7 +993,7 @@ impl Engine {
     /// Wait for `other` on the task's behalf, and end with its outcome; as satisfied when
     /// waiting would close a cycle
     fn wait_one(&self, mut w: Box<Work>, other: TaskId) -> Next {
-        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = crate::sync::lock(&self.state);
         if let Some(o) = st.done.get(&other).cloned() {
             drop(st);
             return Next::Done(w, o);
@@ -1014,7 +1009,7 @@ impl Engine {
     }
 
     fn waited_one(&self, mut w: Box<Work>) -> Next {
-        let outcome = w.waiting_on.take().and_then(|other| self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done.get(&other).cloned());
+        let outcome = w.waiting_on.take().and_then(|other| crate::sync::lock(&self.state).done.get(&other).cloned());
         Next::Done(w, outcome.unwrap_or(DepOutcome::Satisfied))
     }
 
@@ -1123,7 +1118,7 @@ impl Engine {
         if dist.source == crate::dist::Source::Cpan
             && dep.is_none_or(|d| d.git.is_none() && d.url.is_none() && d.dist.is_none())
             && let Some(pinned) = self.picker.cpanfile.get().and_then(|cf| {
-                cf.options.iter().find(|(m, o)| m.as_str() != module && (o.git.is_some() || o.url.is_some() || o.dist.is_some()) && m.replace("::", "-") == dist.dist).map(|(m, _)| m.clone())
+                cf.options.iter().find(|(m, o)| m.as_str() != module && (o.git.is_some() || o.url.is_some() || o.dist.is_some()) && crate::module_name::to_dist(m) == dist.dist).map(|(m, _)| m.clone())
             })
         {
             job.chat(&format!("{module} is in {}, which the cpanfile takes from elsewhere for {pinned}\n", dist.dist));
@@ -1134,7 +1129,7 @@ impl Engine {
         // isn't (Test::Deep::NoTest, with Test::Deep@1.130 asked for): the release that
         // satisfies that, when it has the package at a version that fits, not a second
         // release of the dist whose files would go into the same lib (cpm #228, #265)
-        let main = dist.dist.replace('-', "::");
+        let main = crate::module_name::from_dist(&dist.dist);
         let wanted = || self.state.lock().unwrap().work.merged(&main);
         if dist.source == crate::dist::Source::Cpan
             && dep.is_none_or(|d| d.git.is_none() && d.url.is_none() && d.dist.is_none())
@@ -1344,7 +1339,7 @@ impl Engine {
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
                 return Next::Done(w, DepOutcome::Failed);
             };
-            if !self.picker.check_perl(&mut w.job, module, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).as_ref()) {
+            if !self.picker.check_perl(&mut w.job, module, &dist, Meta::shipped(&dir).as_ref()) {
                 return Next::Done(w, DepOutcome::Failed);
             }
             dir
@@ -1354,7 +1349,7 @@ impl Engine {
         // may make the module in its build (a .pm.PL, no lib/) is checked after the build.
         // Each source is recorded, named or not, for the other names it's given
         if self.any_named() {
-            let meta = Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
+            let meta = Meta::shipped(&dir).unwrap_or_default();
             let provides: Vec<String> = self.provides_for(&dir, &meta).into_keys().collect();
             let has = has_module_file(&dir.join("lib"), module) || has_module_file(&dir, module);
             if self.opts.cmd != Cmd::Look && (!self.pinned(module) || !has && !provides.iter().any(|p| p == module)) && may_generate_modules(&dir) {
@@ -1364,7 +1359,7 @@ impl Engine {
             }
         }
         // a git repository or a directory: named once it's there
-        let name = if dist.distvname.is_empty() { dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default() } else { dist.distvname.clone() };
+        let name = if dist.distvname.is_empty() { crate::paths::file_name(&dir) } else { dist.distvname.clone() };
         let source = Dist { dir: dist.dir.clone().or_else(|| Some(dir.clone())), ..dist.clone() };
         self.open_dist_log(&mut w.job, if dist.dir.is_some() || dist.git.is_some() || dist.pathname.is_some() || !dist.uris.is_empty() { &dist } else { &source }, &name);
         let job = &mut w.job;
@@ -1411,7 +1406,7 @@ impl Engine {
         let from = |o: &crate::cpanfile::ModuleOptions| {
             dist.asked.is_some() && o.url.as_deref().map(local_url) == dist.asked || dist.git.is_some() && o.git.is_some() && o.git == dist.git && o.git_ref == dist.git_ref
         };
-        cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist || pinned(o) || from(o))).map(|(_, o)| o)
+        cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || crate::module_name::to_dist(m) == dist.dist || pinned(o) || from(o))).map(|(_, o)| o)
     }
 
     /// The artifact repository's owner directory for a build: the PAUSE id, or for a build
@@ -1445,7 +1440,7 @@ impl Engine {
     /// install.json (`url_archive`): only that URL's archive is answered by it.
     fn url_variant(&self, dist: &Dist, usual: &str) -> Option<String> {
         let dir = crate::store::artifact_dir(&self.repo, usual, &dist.distvname).ok()?;
-        if !dir.join("blib/meta/install.json").is_file() {
+        if !dir.join(crate::store::INSTALL_JSON).is_file() {
             return None;
         }
         let got = self.url_sha256(dist)??;
@@ -1576,7 +1571,7 @@ impl Engine {
             return None;
         }
         let dir = crate::store::artifact_dir(&self.repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname).ok()?;
-        dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.passes_lock(d, dist) && self.built_from_url_archive(d, dist))
+        dir.join(crate::store::INSTALL_JSON).is_file().then_some(dir).filter(|d| self.passes_lock(d, dist) && self.built_from_url_archive(d, dist))
     }
 
     /// A dist named by a URL off public CPAN: whether the build at `dir` was made from the
@@ -1833,7 +1828,7 @@ impl Engine {
     ///   can ship without modules its Module::CoreList names (a distribution's minimal
     ///   perl package), and those are installed like any other.
     fn have(&self, module: &str) -> CoreCount {
-        let rel = format!("{}.pm", module.replace("::", "/"));
+        let rel = crate::module_name::to_file(module);
         let hit = self.search_inc.iter().filter(|d| !d.is_empty()).find_map(|d| {
             let file = format!("{}/{rel}", d.trim_end_matches('/'));
             Path::new(&file).is_file().then_some((d, file))
@@ -1887,7 +1882,7 @@ impl Engine {
     }
 
     fn should_install(&self, job: &mut Job, module: &str, ver: &str) -> bool {
-        if let Some(v) = self.core_substitutes.get(module).filter(|v| satisfy_version(if v.is_empty() { "0" } else { v }, ver)) {
+        if let Some(v) = self.core_substitutes.get(module).filter(|v| satisfy_version(crate::version::or_zero(v), ver)) {
             job.chat(&format!("Checking if you have {module} {ver} ... Yes (core {v})\n"));
             return false;
         }
@@ -2122,7 +2117,7 @@ impl Engine {
             && self.opts.cmd == Cmd::Install
             && !self.opts.scandeps
             && !self.opts.settings.disabled("static-early");
-        let meta = if early { Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
+        let meta = if early { Meta::shipped(&dir).filter(|m| m.dynamic_config == Some(false)) } else { None };
         // one its requirements can't be merged for goes the usual way, which fails it once
         if let Some(meta) = meta
             && let Ok(mut deps) = meta.effective_prereqs(&self.features_for(&meta, depth)).and_then(|p| deps_from_prereqs(&p, &["build", "runtime"], &self.opts.install_types))
@@ -2239,7 +2234,7 @@ impl Engine {
             return Next::Done(w, DepOutcome::Failed);
         }
         let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
-        crate::trace::mark(|| format!("configurable {}", trace_name(&dir)));
+        crate::trace::mark(|| format!("configurable {}", crate::paths::file_name(&dir)));
         if !b.static_install {
             return Next::Cpu(w, StepKind::Configure, Engine::build_configure_run);
         }
@@ -2407,7 +2402,7 @@ impl Engine {
             None => {
                 let files = files();
                 let maybe = deps.iter().any(|d| {
-                    let path = format!("{}.pm", d.module.replace("::", "/"));
+                    let path = crate::module_name::to_file(&d.module);
                     let leaf = d.module.rsplit("::").next().map(|l| format!("{l}.pm")).unwrap_or_default();
                     files.iter().any(|f| *f == path || f.ends_with(&format!("/{path}")) || *f == leaf)
                 });
@@ -2422,7 +2417,7 @@ impl Engine {
         // method to `package AppConfig`) belongs to another dist, which is still needed
         let is_own = |d: &Dep| {
             own.get(&d.module).is_some_and(|p| {
-                let path = format!("{}.pm", d.module.replace("::", "/"));
+                let path = crate::module_name::to_file(&d.module);
                 let leaf = path.rsplit('/').next().unwrap_or(&path);
                 p.file == path || p.file.ends_with(&format!("/{path}")) || p.file == leaf
             })
@@ -2434,7 +2429,7 @@ impl Engine {
         mine.sort();
         mine.dedup();
         deps.retain(|d| !mine.contains(&d.module));
-        let name = if b.meta_name.is_empty() { b.target.clone() } else { b.meta_name.replace('-', "::") };
+        let name = if b.meta_name.is_empty() { b.target.clone() } else { crate::module_name::from_dist(&b.meta_name) };
         job.chat(&format!("! {name} specifies its own modules as dependencies.\n! Omitting the following module(s) from the list of dependencies to be installed: {}.\n", mine.join(", ")));
     }
 
@@ -2447,7 +2442,7 @@ impl Engine {
         let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
         let (id, depth) = (w.id, w.depth);
         let job = &mut w.job;
-        crate::trace::mark(|| format!("buildable {}", trace_name(&dir)));
+        crate::trace::mark(|| format!("buildable {}", crate::paths::file_name(&dir)));
 
         if self.opts.scandeps {
             if !b.state.configured_ok && !b.skip_configure {
@@ -2547,7 +2542,7 @@ impl Engine {
     fn run_build(&self, w: &mut Work) -> Option<bool> {
         let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_ref()) else { return None };
         // counted while this build runs, so that other steps make way for it (efficiency-cores)
-        let _running = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).long_build(w.id).then(|| LongBuild::start(&self.long_builds));
+        let _running = crate::sync::lock(&self.state).long_build(w.id).then(|| LongBuild::start(&self.long_builds));
         let dir = dir.as_path();
         let (job, meta, distname) = (&mut w.job, &b.meta, b.distname.as_str());
         let perl = self.perl.path.to_string_lossy().into_owned();
@@ -2590,7 +2585,7 @@ impl Engine {
         let job = &mut w.job;
         let Build { config_deps, provides, meta_name, meta_version, distname, built, .. } = *b;
         let Some(installed) = built else {
-            crate::trace::mark(|| format!("done {}", trace_name(dir)));
+            crate::trace::mark(|| format!("done {}", crate::paths::file_name(dir)));
             return Next::Done(w, DepOutcome::Failed);
         };
         // a named source that may have made the module in its build: did it?
@@ -2599,8 +2594,8 @@ impl Engine {
             self.named_check(stuff, &after.1, found, vec![dir.join("blib/lib"), dir.join("blib/arch")]);
         }
         let outcome = if installed {
-            let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
-            let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(if d.version.is_empty() { "0" } else { d.version.as_str() }))).collect();
+            let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| crate::module_name::from_dist(&meta_name));
+            let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(crate::version::or_zero(&d.version)))).collect();
             // said once it's stored (the artifact moved into the repository, its meta
             // written), so an interrupt can't lose a dist reported installed (Carmel #6)
             let saved = self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version, configure);
@@ -2629,7 +2624,7 @@ impl Engine {
             DepOutcome::Failed
         };
         job.build_lock = None;
-        crate::trace::mark(|| format!("done {}", trace_name(dir)));
+        crate::trace::mark(|| format!("done {}", crate::paths::file_name(dir)));
         Next::Done(w, outcome)
     }
 
@@ -2748,7 +2743,7 @@ impl Engine {
         let changed = dist.pathname.is_none() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| crate::store::import_replaces(&d, dist.sha256.as_deref()));
         // a build there that the lock turned down (`passes_lock`): this one, from a checked
         // download, takes its place
-        let rejected = dist.pathname.is_some() && self.vets_builds() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
+        let rejected = dist.pathname.is_some() && self.vets_builds() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join(crate::store::INSTALL_JSON).is_file() && !self.passes_lock(&d, dist));
         let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || rejected || !self.reuses_artifact(dist))?;
         if !ours {
             self.log.log(&format!("-> using the artifact {} another process imported first\n", artifact.display()));
@@ -2789,7 +2784,7 @@ impl Engine {
         // (with no build script at all, the caller says that instead)
         // always, naming the dist, as its dependencies are then left out
         if warn && (dir.join("Makefile.PL").exists() || dir.join("Build.PL").exists()) {
-            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = crate::paths::file_name(dir);
             job.fail(&format!("{name}: No MYMETA file is found after configure, so its dependencies aren't installed. Its toolchain is too old?"), true);
         }
         Ok(vec![])
@@ -2804,7 +2799,7 @@ impl Engine {
     /// its rank within the level (the estimated chain of work waiting on the step)
     fn cpu_priority(&self, id: TaskId, urgent: bool, dir: &Path, step: StepKind) -> (usize, u64) {
         let (rank, long) = {
-            let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let st = crate::sync::lock(&self.state);
             let rank = if self.opts.settings.disabled("chain-first") {
                 0
             } else {
@@ -2817,7 +2812,7 @@ impl Engine {
             };
             (rank, step == StepKind::Build && st.long_build(id))
         };
-        let urgent = !self.opts.settings.disabled("config-first") && (urgent || self.urgent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id));
+        let urgent = !self.opts.settings.disabled("config-first") && (urgent || crate::sync::lock(&self.urgent).contains(&id));
         (self.slot_level(urgent, long, dir, step), rank)
     }
 
@@ -2841,7 +2836,7 @@ impl Engine {
     /// A step that held a build slot finished: record how far its dist got and how long it took
     fn step_done(&self, task: Option<TaskId>, step: StepKind, ms: u64) {
         let Some(task) = task else { return };
-        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = crate::sync::lock(&self.state);
         let Some(b) = st.builds.get_mut(&task) else { return };
         let kind = match step {
             StepKind::Configure => {
@@ -3041,9 +3036,9 @@ fn failure_message(what: &str, log: &str, tests_failed: bool, force_flag: bool) 
 }
 
 pub fn satisfy_version(version: &str, want: &str) -> bool {
-    let want = if want.is_empty() { "0" } else { want };
+    let want = crate::version::or_zero(want);
     match Requirement::parse(want) {
-        Ok(r) => r.accepts_str(if version.is_empty() { "0" } else { version }),
+        Ok(r) => r.accepts_str(crate::version::or_zero(version)),
         Err(_) => false,
     }
 }
@@ -3125,9 +3120,8 @@ mod tests {
     /// C and C++ sources count, headers and what's under blib, t and .git don't
     #[test]
     fn c_source_kb_counts_sources() {
-        let dir = std::env::temp_dir().join(format!("caravan-c-kb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let d = dir.as_path();
+        let dir = crate::testutil::TempDir::new("c-kb");
+        let d = &*dir;
         for (path, kb) in [("Foo.xs", 2), ("sqlite3.c", 40), ("src/lib/a.cpp", 3), ("src/b.cc", 1), ("sqlite3.h", 50), ("blib/arch/x.c", 50), ("t/fixture.c", 50), (".git/x.c", 50), ("lib/Foo.pm", 50)] {
             let f = d.join(path);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -3135,7 +3129,6 @@ mod tests {
         }
         assert_eq!(c_source_kb(d), 46);
         assert_eq!(c_source_kb(&d.join("missing")), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// two sources with one archive name are two owners; a PAUSE path without an author
@@ -3176,8 +3169,7 @@ mod tests {
     /// the compiler probe is skipped only for a build that can't compile C
     #[test]
     fn which_builds_may_compile() {
-        let d = std::env::temp_dir().join(format!("caravan-may-compile-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::testutil::TempDir::new("may-compile");
         std::fs::create_dir_all(d.join("lib/Foo")).unwrap();
         std::fs::write(d.join("lib/Foo/Bar.pm"), "").unwrap();
         std::fs::write(d.join("Makefile"), "DIRFILESEP = /\nC_FILES = \nO_FILES = \nXS_FILES = \nDIR = \n").unwrap();
@@ -3192,7 +3184,6 @@ mod tests {
         assert!(!build_may_compile(&d));
         std::fs::write(d.join("lib/Foo/Bar.xs"), "").unwrap();
         assert!(build_may_compile(&d));
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -3219,8 +3210,7 @@ mod tests {
     /// artifact without that copy is read from the YAML.
     #[test]
     fn yaml_only_mymeta_is_saved_as_json() {
-        let d = std::env::temp_dir().join(format!("caravan-mymeta-yml-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::testutil::TempDir::new("mymeta-yml");
         let blib_meta = d.join("blib/meta");
         std::fs::create_dir_all(&blib_meta).unwrap();
         std::fs::write(d.join("MYMETA.yml"), "---\nname: Foo\nversion: '1'\nrequires:\n  Bar: 0\nbuild_requires:\n  Test::More: 0.88\nmeta-spec:\n  version: '1.4'\n").unwrap();
@@ -3236,7 +3226,6 @@ mod tests {
         std::fs::write(d.join("MYMETA.json"), r#"{"name":"Foo","version":"1","meta-spec":{"version":2},"prereqs":{"runtime":{"requires":{"Baz":"2"}}}}"#).unwrap();
         save_mymeta(&d, &blib_meta).unwrap();
         assert_eq!(std::fs::read(blib_meta.join("MYMETA.json")).unwrap(), std::fs::read(d.join("MYMETA.json")).unwrap());
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

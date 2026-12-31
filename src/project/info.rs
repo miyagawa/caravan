@@ -47,7 +47,7 @@ impl App {
         // every requirement on the module: the cpanfile's and the snapshot's dists'
         let asked: Vec<String> = root.iter().filter_map(|r| r.get(module).map(String::from)).chain(snapshot.iter().flat_map(|s| s.dists.iter().filter_map(|d| d.requirements.get(module).cloned()))).collect();
         // the perl's own copy does for a requirement only when its version satisfies it
-        let core_fits = |m: &str, req: &str| self.running_core().get(m).is_some_and(|v| crate::engine::satisfy_version(if v.is_empty() { "0" } else { v }, req));
+        let core_fits = |m: &str, req: &str| self.running_core().get(m).is_some_and(|v| crate::engine::satisfy_version(crate::version::or_zero(v), req));
         // the pinned release's build, by the walk's rules: made from the pin's source (the
         // PAUSE path, the cpanfile's url, the snapshot's commit) with the project's options
         let resolver = self.resolver(&repo, snapshot.as_ref());
@@ -186,7 +186,7 @@ impl App {
                         (n, v.unwrap_or_default())
                     }
                 };
-                let main = a.map(|a| a.package().to_string()).filter(|m| !m.is_empty()).or_else(|| Some(name.replace('-', "::")).filter(|m| provides.contains_key(m)));
+                let main = a.map(|a| a.package().to_string()).filter(|m| !m.is_empty()).or_else(|| Some(crate::module_name::from_dist(&name)).filter(|m| provides.contains_key(m)));
                 info.version = provides.get(module).cloned().flatten().filter(|v| !v.is_empty());
                 info.pinned_version = Some(version.clone());
                 info.dist = Some(Dist { name: name.clone(), version, main_module: main.clone(), pathname: pathname.clone() });
@@ -284,7 +284,7 @@ impl App {
                         let meta = a.meta();
                         let manifest = a.manifest();
                         let file = |pkg: &str| {
-                            let rel = format!("{}.pm", pkg.replace("::", "/"));
+                            let rel = crate::module_name::to_file(pkg);
                             meta.and_then(|m| m.provides.get(pkg)).map(|(f, _)| f.clone()).filter(|f| !f.is_empty()).or_else(|| ["lib", "arch"].iter().any(|d| manifest.files(d).contains(&rel)).then(|| format!("lib/{rel}")))
                         };
                         info.provides = provides.iter().map(|(p, v)| Provided { module: p.clone(), version: v.clone().filter(|v| !v.is_empty()), file: file(p) }).collect();
@@ -303,7 +303,7 @@ impl App {
                 by.extend(dist_requires(&distvname, &|m| provides.contains_key(m)));
                 info.required_by = Some(by);
                 // local/, when `caravan install --local` copied this dist there
-                let rel = format!("{}.pm", module.replace("::", "/"));
+                let rel = crate::module_name::to_file(module);
                 let local = self.ctx.in_root("local");
                 info.local = [format!("lib/perl5/{rel}"), format!("lib/perl5/{}/{rel}", self.perl().archname)].into_iter().find(|f| local.join(f).is_file()).map(|f| format!("local/{f}"));
                 if let Some(p) = &pathname {

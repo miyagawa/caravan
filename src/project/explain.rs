@@ -266,7 +266,7 @@ impl App {
 
     /// `a`, a build that needs perl `want`, for the error that lists such releases
     pub(super) fn artifact_too_new(&self, a: &Artifact, want: String) -> TooNew {
-        let module = a.package().replace('-', "::");
+        let module = crate::module_name::from_dist(a.package());
         let pinned = a.git().is_some() || a.pathname().is_empty() || self.source_pinned(&module);
         TooNew { name: a.distname(), version: a.version_str().to_string(), module, want, pinned }
     }
@@ -276,7 +276,7 @@ impl App {
     pub(super) fn snapshot_dist_too_new(&self, d: &SnapshotDist, min: &Version) -> Option<TooNew> {
         let want = d.requirements.get("perl").filter(|w| crate::engine::perl_too_new(w, min))?.clone();
         let (dist, v) = split_distvname(&d.name);
-        let main = dist.replace('-', "::");
+        let main = crate::module_name::from_dist(&dist);
         let module = if d.provides.contains_key(&main) { main } else { d.provides.keys().next().cloned().unwrap_or(main) };
         let version = d.provides.get(&module).cloned().flatten().filter(|v| v != "undef").or(v).unwrap_or_default();
         let pinned = d.git.is_some() || d.pathname.is_empty() || self.source_pinned(&module);

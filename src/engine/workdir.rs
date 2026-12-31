@@ -155,8 +155,7 @@ mod tests {
     /// two engine runs of one process in the same second get a work directory each
     #[test]
     fn work_dirs_in_the_same_second_differ() {
-        let w = std::env::temp_dir().join(format!("caravan-workdir-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&w);
+        let w = crate::testutil::TempDir::new("workdir");
         let a = new_work_dir(&w, 1000).unwrap();
         let b = new_work_dir(&w, 1000).unwrap();
         assert_ne!(a, b);
@@ -178,16 +177,13 @@ mod tests {
         prune_work_dirs_before(&w, std::time::SystemTime::now() + Duration::from_secs(3600));
         let left: Vec<String> = std::fs::read_dir(&w).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(left, ["keep"]);
-        let _ = std::fs::remove_dir_all(&w);
     }
 
     /// a dist's log is a file of its own: another source of the name, a name that sanitizes
     /// the same, one that differs only in case, and "build" each get a new one
     #[test]
     fn dist_log_files_never_clash() {
-        let w = std::env::temp_dir().join(format!("caravan-distlogs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&w);
-        std::fs::create_dir_all(&w).unwrap();
+        let w = crate::testutil::TempDir::new("distlogs");
         std::fs::write(w.join("build.log"), "run").unwrap();
         let mut taken = HashSet::new();
         let mut name = |n: &str| new_log_file(&w, n, &mut taken).unwrap().file_name().unwrap().to_string_lossy().into_owned();

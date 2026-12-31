@@ -429,7 +429,7 @@ pub fn scan(script: Option<&Path>, extra: Vec<Used>, inc: &[String], perl: &Path
     let core = crate::perl::CoreList::load(&p);
     // core, and in perl's own lib: a distribution's minimal perl package can leave a module out
     let own: Vec<PathBuf> = ["privlibexp", "archlibexp"].iter().filter_map(|k| p.config.get(*k)).filter(|d| !d.is_empty()).map(PathBuf::from).collect();
-    let file = |m: &str| format!("{}.pm", m.replace("::", "/"));
+    let file = |m: &str| crate::module_name::to_file(m);
     let in_core = |m: &str, want: Option<&str>| {
         let crate::perl::CoreCount::Version(have) = core.count(m) else { return false };
         let new_enough = want.is_none_or(|w| have.as_deref().is_some_and(|h| !higher(w, h)));

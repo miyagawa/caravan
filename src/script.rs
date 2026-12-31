@@ -688,7 +688,7 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
                 (None, _) | (_, None) => None,
                 (Some(Some(ours)), Some(Some(theirs))) => ours.keys().find(|f| theirs.contains_key(*f)).cloned(),
                 // a build on @INC that can't be read: the package name is all there is to go by
-                _ => Some(format!("{}.pm", pkg.replace("::", "/"))),
+                _ => Some(crate::module_name::to_file(pkg)),
             };
             if let Some(file) = hidden {
                 return Err(format!("{file} is in both {} (the project's) and {} (what --with adds): the one first on @INC would hide the other", o.name, d.name));
@@ -937,10 +937,9 @@ mod tests {
         assert_eq!(with_line("Foo@dist:AUTHOR/Foo-1.0.tar.gz").unwrap(), "requires 'Foo', dist => 'AUTHOR/Foo-1.0.tar.gz';\n");
         assert_eq!(with_line("Foo@git+https://example.com/Foo.git#v1").unwrap(), "requires 'Foo', git => 'https://example.com/Foo.git', ref => 'v1';\n");
         assert_eq!(with_line("Foo@https://example.com/Foo-1.0.tar.gz").unwrap(), "requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz';\n");
-        let dir = std::env::temp_dir().join(format!("caravan-with-lines-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("with-lines");
         let l = with_line(&format!("Foo@{}", dir.display())).unwrap();
-        let real = if cfg!(unix) { std::fs::canonicalize(&dir).unwrap() } else { dir.clone() };
+        let real = if cfg!(unix) { std::fs::canonicalize(&dir).unwrap() } else { dir.to_path_buf() };
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(l, format!("requires 'Foo', url => '{}';\n", crate::http::file_url(&real)));
         let e = with_line("dist:AUTHOR/Foo-1.0.tar.gz").unwrap_err();
@@ -950,8 +949,7 @@ mod tests {
 
     #[test]
     fn perl_for_targets() {
-        let dir = std::env::temp_dir().join(format!("caravan-perl-for-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("perl-for");
         let f = |name: &str, text: &str| {
             let p = dir.join(name);
             std::fs::write(&p, text).unwrap();
@@ -969,14 +967,12 @@ mod tests {
         assert!(perl_for(&plain, false).is_empty() && perl_for(&sh, false).is_empty(), "a command");
         assert_eq!(perl_for(&perl, false), v(&["perl"]));
         assert_eq!(perl_for("-e", false), v(&["perl"]));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// a `#!/usr/bin/env -S caravan run --script` file runs as perl's main program
     #[test]
     fn run_script_as_main() {
-        let dir = std::env::temp_dir().join(format!("caravan-run-script-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("run-script");
         let f = dir.join("t1.pl");
         let text = "#!/usr/bin/env -S caravan run --script\nprint \"$0 @ARGV\\n\";\nprint caller() ? \"caller\\n\" : \"main\\n\";\nprint scalar <DATA>;\n$! = 2;\nundef\n__END__\ndata\n";
         std::fs::write(&f, text).unwrap();
@@ -1002,7 +998,7 @@ mod tests {
         };
         let mut project = Snapshot::new();
         project.add(dist("Foo-1.0", "A/AU/AUTHOR/Foo-1.0.tar.gz", &[("Foo", "1.0"), ("Foo::Util", "1.0")]));
-        let dir = std::env::temp_dir().join(format!("caravan-layer-checks-{}", std::process::id()));
+        let dir = crate::testutil::TempDir::new("layer-checks");
         std::fs::create_dir_all(dir.join(".caravan")).unwrap();
         let perl = serde_json::json!({"version": "5.40.0", "archname": "darwin-2level"});
         let project_env = serde_json::json!({"perl": perl, "inc": ["/b/Foo-1.0/blib/lib"]});
@@ -1039,7 +1035,7 @@ mod tests {
             std::fs::create_dir_all(b.join("blib/meta")).unwrap();
             // (the file list is read again)
             let _ = std::fs::remove_file(b.join("blib/meta/caravan-files.json"));
-            std::fs::write(b.join("blib/meta/install.json"), serde_json::json!({"name": name.rsplit_once('-').unwrap().0, "provides": {}}).to_string()).unwrap();
+            std::fs::write(b.join(crate::store::INSTALL_JSON), serde_json::json!({"name": name.rsplit_once('-').unwrap().0, "provides": {}}).to_string()).unwrap();
             b.join("blib/lib").display().to_string()
         };
         let foo = build("Foo-1.0", &["Foo.pm", "Foo/Util.pm"]);
@@ -1061,7 +1057,6 @@ mod tests {
 
         let e = check(&layered, serde_json::json!({"perl": {"version": "5.38.0", "archname": "darwin-2level"}, "inc": ["/b/Foo-1.0/blib/lib"]})).unwrap_err();
         assert!(e.contains("perl 5.38.0") && e.contains("perl 5.40.0"), "{e}");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

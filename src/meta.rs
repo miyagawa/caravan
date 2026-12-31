@@ -314,6 +314,11 @@ impl Meta {
         Meta::load(&dir.join(n)).ok().map(|m| (n.to_string(), m))
     }
 
+    /// The META a release came with
+    pub fn shipped(dir: &Path) -> Option<Meta> {
+        Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m)
+    }
+
     pub fn from_value(v: &Value) -> Meta {
         let mut m = Meta {
             name: v.get("name").map(value_str).unwrap_or_default(),

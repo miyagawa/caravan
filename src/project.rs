@@ -545,7 +545,7 @@ impl App {
         let p = self.snapshot_path();
         if p.exists() {
             Ok(Some(Snapshot::load(&p).map_err(|e| {
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = crate::paths::file_name(&p);
                 anyhow!("{}: {e}\nResolve any merge conflict in it, or restore it from Git (git checkout -- {name}). Without it, caravan install picks every version again.\n", p.display())
             })?))
         } else {
@@ -672,7 +672,7 @@ impl App {
                 perl.inc.iter().filter(|d| !d.is_empty() && !hide.contains(d)).cloned().collect()
             });
             let loads = |pkg: &str| {
-                let rel = format!("{}.pm", pkg.replace("::", "/"));
+                let rel = crate::module_name::to_file(pkg);
                 dirs.iter().any(|d| Path::new(d).join(&rel).is_file())
             };
             if d.provides.keys().all(|pkg| loads(pkg)) {
@@ -1175,7 +1175,7 @@ impl App {
         let on_inc = self.on_inc.borrow();
         let installed: Vec<&Artifact> = on_inc.iter().filter_map(|p| repo.by_path(p)).collect();
         let there = |m: &str, want: &str| {
-            let fits = |v: &str| Requirement::parse(want).is_ok_and(|r| r.accepts_str(if v.is_empty() { "0" } else { v }));
+            let fits = |v: &str| Requirement::parse(want).is_ok_and(|r| r.accepts_str(crate::version::or_zero(v)));
             // a dist on @INC hides core's
             match installed.iter().find(|a| a.provides_pkg(m)) {
                 Some(a) => fits(&a.version_str_for(m)),
@@ -1212,7 +1212,7 @@ impl App {
             if let Some(had) = had {
                 crate::event::say(&format!("Changing {}'s requirement: {} -> {}{from}", s.module, requirement_shown(&had), requirement_shown(s.version.as_deref().unwrap_or("0"))));
             } else {
-                crate::event::say(&format!("Adding {}{v}{from} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+                crate::event::say(&format!("Adding {}{v}{from} to {}", s.module, crate::paths::file_name(&path)));
             }
         }
         if matches!(phase.as_str(), "build" | "configure") {
@@ -1247,7 +1247,7 @@ impl App {
         let changes: Vec<_> = modules.iter().map(|m| crate::cpanfile_edit::Change::Remove(m.clone())).collect();
         self.verify_edit(&path, &old.text, &text, &changes, "remove")?;
         for m in modules {
-            crate::event::say(&format!("Removing {m} from {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+            crate::event::say(&format!("Removing {m} from {}", crate::paths::file_name(&path)));
         }
         self.edit_and_install(&path, Some(old), &text)
     }
@@ -1298,7 +1298,7 @@ impl App {
         if crate::indexes::for_run(cf.as_ref(), None).is_ok_and(|s| s.searched().any(|i| i.from == "cpanfile")) {
             eprintln!("! {} lists its indexes after the cpanfile's mirror lines: where both have a module, the cpanfile's wins on the next run", path.display());
         }
-        crate::event::say(&format!("Adding the index{} {} to {}", if urls.len() == 1 { "" } else { "es" }, urls.iter().map(|u| crate::log::redact_uri(u)).collect::<Vec<_>>().join(", "), path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+        crate::event::say(&format!("Adding the index{} {} to {}", if urls.len() == 1 { "" } else { "es" }, urls.iter().map(|u| crate::log::redact_uri(u)).collect::<Vec<_>>().join(", "), crate::paths::file_name(&path)));
         Ok(Some((path, old, new)))
     }
 
@@ -1510,7 +1510,7 @@ impl App {
                 if found.version.as_deref().is_none_or(|v| v == "undef")
                     && let Some(d) = pinned
                 {
-                    let main = d.name.rsplit_once('-').map(|(n, _)| n.replace('-', "::")).unwrap_or_default();
+                    let main = d.name.rsplit_once('-').map(|(n, _)| crate::module_name::from_dist(n)).unwrap_or_default();
                     let mut packages: Vec<&String> = d.provides.keys().filter(|p| **p != module).collect();
                     packages.sort_by_key(|p| **p != main);
                     let newer = packages.into_iter().find_map(|p| {
@@ -1618,7 +1618,7 @@ impl App {
                         for pkg in d.provides.keys() {
                             missing.borrow_mut().map.remove(pkg);
                         }
-                        let main = d.name.rsplit_once('-').map(|(n, _)| n.replace('-', "::")).filter(|m| d.provides.contains_key(m));
+                        let main = d.name.rsplit_once('-').map(|(n, _)| crate::module_name::from_dist(n)).filter(|m| d.provides.contains_key(m));
                         if let Some(m) = main.or_else(|| d.provides.keys().next().cloned()) {
                             checks.push(m);
                         }
@@ -1650,7 +1650,7 @@ impl App {
                         return true;
                     }
                     let Some(v) = core.get(m) else { return true };
-                    !Requirement::parse(want).is_ok_and(|r| r.accepts_str(if v.is_empty() { "0" } else { v }))
+                    !Requirement::parse(want).is_ok_and(|r| r.accepts_str(crate::version::or_zero(v)))
                 });
             }
             checks.extend(missing.map.keys().cloned());
@@ -1719,7 +1719,7 @@ impl App {
                 for d in s.dists.iter().filter(|d| self.on_core.borrow().contains(&d.name)) {
                     let (module, core_v) = self.core_in_place(d);
                     // core's the same version: nothing worth saying
-                    let v = |s: &str| Version::parse(if s.is_empty() { "0" } else { s }).unwrap_or_else(Version::zero);
+                    let v = |s: &str| Version::parse(crate::version::or_zero(s)).unwrap_or_else(Version::zero);
                     let pinned = d.provides.get(&module).cloned().flatten().unwrap_or_default();
                     if v(&core_v) > v(&pinned) {
                         crate::event::say(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {}", d.name));
@@ -1782,7 +1782,7 @@ impl App {
         if let Some((dists, runtime, built, changes)) = summary {
             // the rollout's time counts
             let secs = self.started.elapsed().as_secs_f64();
-            let file = self.snapshot_path().file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            let file = crate::paths::file_name(&self.snapshot_path());
             let prune = self.prune.get().then_some(file.as_str());
             self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes, pure_perl: self.ctx.pure_perl().on, prune });
         }
@@ -2065,7 +2065,7 @@ impl App {
     /// A dist left to core: its module (the one named after it, else its first) and core's
     /// version of it
     fn core_in_place(&self, d: &SnapshotDist) -> (String, String) {
-        let main = crate::context::dist_name(&d.name).replace('-', "::");
+        let main = crate::module_name::from_dist(&crate::context::dist_name(&d.name));
         let module = if d.provides.contains_key(&main) { main } else { d.provides.keys().next().cloned().unwrap_or_default() };
         let core_v = self.running_core().get(&module).cloned().unwrap_or_default();
         (module, core_v)
@@ -2614,8 +2614,7 @@ mod tests {
 
     #[test]
     fn shebang_taints() {
-        let dir = std::env::temp_dir().join(format!("caravan-shebang-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("shebang");
         let check = |text: &str| {
             let f = dir.join("s");
             std::fs::write(&f, text).unwrap();
@@ -2627,7 +2626,6 @@ mod tests {
         assert_eq!(check("#!/usr/bin/perl\n# -T\n"), None);
         assert_eq!(check("#!/bin/sh -T\n"), None);
         assert_eq!(check("print 1;\n"), None);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

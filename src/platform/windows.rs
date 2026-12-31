@@ -320,7 +320,7 @@ static GROUPS: Mutex<Vec<(isize, Arc<Running>)>> = Mutex::new(Vec::new());
 static NEXT_GROUP: AtomicIsize = AtomicIsize::new(1);
 
 fn groups() -> std::sync::MutexGuard<'static, Vec<(isize, Arc<Running>)>> {
-    GROUPS.lock().unwrap_or_else(|e| e.into_inner())
+    crate::sync::lock(&GROUPS)
 }
 
 /// A started command and what it starts: a job object

@@ -14,7 +14,7 @@ pub fn temp_path(path: &Path) -> PathBuf {
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // ThreadId's number isn't public (stable): its Debug form is `ThreadId(N)`
     let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
-    let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = crate::paths::file_name(path);
     path.with_file_name(format!(".{name}.tmp.{}.{thread}.{n}", std::process::id()))
 }
 
@@ -191,11 +191,8 @@ impl Drop for FileLock {
 mod tests {
     use super::*;
 
-    fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("caravan-atomic-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn dir(tag: &str) -> crate::testutil::TempDir {
+        crate::testutil::TempDir::new(&format!("atomic-{tag}"))
     }
 
     fn names(d: &Path) -> Vec<String> {
@@ -224,7 +221,6 @@ mod tests {
         write_atomic(&f, b"two".as_slice(), true).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "two");
         assert_eq!(names(&d), ["a.json"]);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -236,7 +232,6 @@ mod tests {
         std::fs::write(f.join("x"), "").unwrap();
         assert!(write_atomic(&f, "new", false).is_err());
         assert_eq!(names(&d), ["taken"]);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -257,7 +252,6 @@ mod tests {
         assert_eq!(text.len(), 4096);
         assert!(text.chars().all(|c| c == text.chars().next().unwrap()));
         assert_eq!(names(&d), ["index"]);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -275,7 +269,6 @@ mod tests {
         assert!(publish(&[(&a, b"newer a"), (&c, b"c")], &[], false).is_err());
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "new a");
         assert_eq!(names(&d), ["a", "b"]);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// only a path `publish` is told to write through is written through its link, one
@@ -305,7 +298,6 @@ mod tests {
         platform::symlink("b", &a).unwrap();
         platform::symlink("a", &b).unwrap();
         assert!(publish(&[(&a, b"x")], &[&a], false).is_err(), "a loop of links is an error");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -317,6 +309,5 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         publish(&[(&a, b"same")], &[], false).unwrap();
         assert_eq!(std::fs::metadata(&a).unwrap().modified().unwrap(), before);
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

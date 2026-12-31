@@ -211,7 +211,7 @@ fn require_typo(name: &str, file: &str, text: &str, msg: &str) -> Option<String>
 /// `file:` mirrors are relative to the working directory, as it has no directory of its own.
 fn load_stream(path: &Path, perl: &Path) -> Result<CpanFile> {
     static STREAMS: std::sync::Mutex<Vec<(PathBuf, PathBuf, CpanFile)>> = std::sync::Mutex::new(Vec::new());
-    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut streams = crate::sync::lock(&STREAMS);
     if let Some((_, _, cf)) = streams.iter().find(|(p, pl, _)| p == path && pl == perl) {
         return Ok(cf.clone());
     }
@@ -259,7 +259,7 @@ impl LoadKey {
 static LOADED: std::sync::Mutex<Vec<(LoadKey, CpanFile)>> = std::sync::Mutex::new(Vec::new());
 
 fn loaded() -> std::sync::MutexGuard<'static, Vec<(LoadKey, CpanFile)>> {
-    LOADED.lock().unwrap_or_else(|e| e.into_inner())
+    crate::sync::lock(&LOADED)
 }
 
 /// A cpanfile `url` that's a local path, made absolute: `file:rel` (as URI::file reads it), a
@@ -488,21 +488,16 @@ mod tests {
 
     /// evaluate a cpanfile's text with the perl in PATH, as `load` does
     fn eval(text: &str) -> Result<CpanFile> {
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("caravan-cf-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("cf");
         let f = dir.join("cpanfile");
         std::fs::write(&f, text).unwrap();
-        let r = CpanFile::load(&f, None);
-        let _ = std::fs::remove_dir_all(&dir);
-        r
+        CpanFile::load(&f, None)
     }
 
     /// a command evaluates a cpanfile once: again only when it changes or caravan forgets it
     #[test]
     fn load_once() {
-        let dir = std::env::temp_dir().join(format!("caravan-cf-once-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("cf-once");
         let (f, count) = (dir.join("cpanfile"), dir.join("count"));
         let text = |m: &str| format!("BEGIN {{ open my $fh, '>>', '{}' or die; print $fh 'x'; close $fh }}\nrequires '{m}';\n", count.display());
         let evaluations = || std::fs::read_to_string(&count).map_or(0, |s| s.len());
@@ -518,7 +513,6 @@ mod tests {
         std::fs::write(&f, text("Bazz")).unwrap();
         assert!(CpanFile::load(&f, None).unwrap().prereqs.get("runtime", "requires").unwrap().contains_key("Bazz"));
         assert_eq!(evaluations(), 3, "again when it changed");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -623,8 +617,7 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
 
     #[test]
     fn for_os() {
-        let dir = std::env::temp_dir().join(format!("caravan-cf-os-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("cf-os");
         let f = dir.join("cpanfile");
         std::fs::write(
             &f,

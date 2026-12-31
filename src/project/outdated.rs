@@ -317,7 +317,7 @@ impl App {
         let new = crate::audit::with_acks(&old, &written, reason, until);
         crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan audit ack would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
         crate::atomic::write_atomic(&path, &new, false).map_err(|e| anyhow!("{}: {e}\n", path.display()))?;
-        let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = crate::paths::file_name(&path);
         let dist_of = |w: &str| open.iter().find(|(a, _, _)| a.id == w).map(|(_, d, v)| format!("{d} {v}")).unwrap_or_default();
         let again = |them: &str| until.map(|u| format!("caravan audit reports {them} again from {u} (UTC)")).unwrap_or_default();
         match written.as_slice() {
@@ -443,7 +443,7 @@ impl App {
 
 /// The package `caravan update` takes a snapshot dist by: the one named after the dist, or its first
 fn main_package(d: &SnapshotDist) -> Option<String> {
-    let main = d.info().dist.replace('-', "::");
+    let main = crate::module_name::from_dist(&d.info().dist);
     if d.provides.contains_key(&main) { Some(main) } else { d.provides.keys().next().cloned() }
 }
 

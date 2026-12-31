@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn paths() {
-        let d = std::env::temp_dir().join(format!("caravan-target-{}", std::process::id()));
+        let d = crate::testutil::TempDir::new("target");
         std::fs::create_dir_all(d.join("fork")).unwrap();
         std::fs::write(d.join("X-1.tar.gz"), "").unwrap();
         let p = |s: &str| format!("{}/{s}", d.display());
@@ -546,7 +546,6 @@ mod tests {
         assert!(matches!(src("."), Source::Dir(_)));
         assert!(matches!(src(".."), Source::Dir(_)));
         assert!(matches!(parse_lib("Foo@."), Ok(Target::Named { source: Source::Dir(_), .. })));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

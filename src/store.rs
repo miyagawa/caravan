@@ -38,6 +38,9 @@ pub mod phase {
     }
 }
 
+/// What says a directory is a build: its metadata, in cpanm's .meta format
+pub(crate) const INSTALL_JSON: &str = "blib/meta/install.json";
+
 /// A built distribution in the artifact repository. `blib/meta/install.json` (cpanm's .meta format) is
 /// read once, at load: the known-bad metadata is patched and `provides` cleaned there.
 #[derive(Debug)]
@@ -90,8 +93,7 @@ impl Manifest {
         let mut m = Manifest::default();
         for d in BLIB_DIRS {
             let root = dir.join("blib").join(d);
-            let mut files = vec![];
-            walk_files(&root, &mut files);
+            let files = crate::paths::files_and_links(&root);
             let rel: Vec<String> = files
                 .iter()
                 .filter(|f| f.file_name().is_none_or(|n| n != ".exists"))
@@ -141,10 +143,10 @@ impl Manifest {
 
 impl Artifact {
     pub fn load(dir: &Path) -> Result<Artifact> {
-        let file = dir.join("blib/meta/install.json");
+        let file = dir.join(INSTALL_JSON);
         let text = std::fs::read_to_string(&file).with_context(|| format!("Can't read build artifact from {}", dir.display()))?;
         let mut install: Value = serde_json::from_str(&text)?;
-        let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = crate::paths::file_name(dir);
         if std::env::var_os("PERL_CARMEL_NO_DEFAULT_PATCHES").is_none() {
             patch(&name, &mut install);
         }
@@ -182,7 +184,7 @@ impl Artifact {
     }
 
     pub fn distname(&self) -> String {
-        self.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        crate::paths::file_name(&self.path)
     }
 
     pub fn package(&self) -> &str {
@@ -460,21 +462,6 @@ fn value_str(v: &Value) -> Option<String> {
     }
 }
 
-pub fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut ents: Vec<_> = rd.flatten().collect();
-    ents.sort_by_key(|e| e.file_name());
-    for e in ents {
-        let p = e.path();
-        match e.file_type() {
-            Ok(t) if t.is_dir() => walk_files(&p, out),
-            // a shared library's versioned names are symlinks (libtidy.58.dylib -> libtidy.5.8.0.dylib)
-            Ok(t) if t.is_file() || t.is_symlink() => out.push(p),
-            _ => {}
-        }
-    }
-}
-
 /// The pid in the name of an import's staging copy: `.<Dist-Version>.tmp.<pid>.<thread>.<n>`
 /// (`atomic::temp_path`), or `.<Dist-Version>.tmp-<pid>` from older caravans. None for any
 /// other name.
@@ -499,7 +486,7 @@ use crate::platform::{clone_file, pid_alive, swap};
 /// process has its pid, and it hasn't changed for an hour (a repository shared between
 /// machines has other machines' pids in it).
 fn stale_staging(dir: &Path) -> bool {
-    stale_staging_at(dir, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+    stale_staging_at(dir, crate::clock::now_secs() as i64)
 }
 
 /// `stale_staging` at `now` (seconds since the epoch)
@@ -553,7 +540,7 @@ impl Repository {
         };
         for author in list(path) {
             // a pre-PAUSE-ID artifact repository had <Dist-Version>/blib right here: move it under its author
-            if author.join("blib/meta/install.json").is_file() {
+            if author.join(INSTALL_JSON).is_file() {
                 if let Some(moved) = migrate_flat(path, &author) {
                     repo.add(moved);
                 }
@@ -671,7 +658,7 @@ impl Repository {
 /// Move an artifact from the old flat layout (<builds>/<Dist-Version>) to
 /// <builds>/<PAUSEID>/<Dist-Version>, using its install.json pathname.
 fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join("blib/meta/install.json")).ok()?;
+    let text = std::fs::read_to_string(dir.join(INSTALL_JSON)).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
     let pathname = v["pathname"].as_str().unwrap_or("");
     let cpanid = pathname.split('/').nth(2).filter(|_| pathname.split('/').count() > 3).unwrap_or("");
@@ -782,14 +769,14 @@ pub fn dir_fingerprint(dir: &Path) -> String {
 /// can change. The same archive's build stays, for whoever is using it.
 pub fn import_replaces(dest: &Path, sha256: Option<&str>) -> bool {
     let Some(ours) = sha256 else { return false };
-    let theirs = std::fs::read_to_string(dest.join("blib/meta/install.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["sha256"].as_str().map(String::from));
+    let theirs = std::fs::read_to_string(dest.join(INSTALL_JSON)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["sha256"].as_str().map(String::from));
     theirs.is_some_and(|t| t != ours)
 }
 
 /// When an artifact was put in the repository: its file list's modification time, which
 /// `import` writes last. A build made again at the same path has another.
 pub fn artifact_stamp(dir: &Path) -> String {
-    match std::fs::metadata(dir.join(MANIFEST)).or_else(|_| std::fs::metadata(dir.join("blib/meta/install.json"))) {
+    match std::fs::metadata(dir.join(MANIFEST)).or_else(|_| std::fs::metadata(dir.join(INSTALL_JSON))) {
         Ok(m) => {
             let (secs, nanos) = crate::platform::mtime(&m);
             format!("{secs}.{nanos:09}")
@@ -801,7 +788,7 @@ pub fn artifact_stamp(dir: &Path) -> String {
 /// An artifact a build may stand in for: imported whole (its manifest is written last
 /// before the rename that publishes it) and with its install.json
 fn complete(dir: &Path) -> bool {
-    dir.join(MANIFEST).is_file() && dir.join("blib/meta/install.json").is_file()
+    dir.join(MANIFEST).is_file() && dir.join(INSTALL_JSON).is_file()
 }
 
 /// Copy a build directory into the artifact repository. Returns the artifact, and whether
@@ -1109,7 +1096,7 @@ mod configure_requirement_tests {
         if prefs {
             install["distroprefs"] = json!({"file": "x.yml", "fingerprint": "1"});
         }
-        std::fs::write(d.join("blib/meta/install.json"), install.to_string()).unwrap();
+        std::fs::write(d.join(crate::store::INSTALL_JSON), install.to_string()).unwrap();
         let reqs = Artifact::load(&d).unwrap().requirements().map.into_iter().collect();
         std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
         reqs
@@ -1166,14 +1153,13 @@ mod import_tests {
         std::fs::create_dir_all(d.join("blib/lib")).unwrap();
         std::fs::create_dir_all(d.join("blib/meta")).unwrap();
         std::fs::write(d.join("blib/lib/Foo.pm"), body).unwrap();
-        std::fs::write(d.join("blib/meta/install.json"), "{}").unwrap();
+        std::fs::write(d.join(crate::store::INSTALL_JSON), "{}").unwrap();
         d
     }
 
     #[test]
     fn first_copy_wins_unless_replaced() {
-        let t = std::env::temp_dir().join(format!("caravan-import-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
+        let t = crate::testutil::TempDir::new("import");
         let store = t.join("store");
         let (a, ours) = import(&build(&t, "a", "first"), &store, "AU", "Foo-1", false, false).unwrap();
         assert!(ours);
@@ -1186,19 +1172,17 @@ mod import_tests {
         assert!(ours);
         assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "third");
         // and so does any build over an incomplete one (no install.json)
-        std::fs::remove_file(a.join("blib/meta/install.json")).unwrap();
+        std::fs::remove_file(a.join(crate::store::INSTALL_JSON)).unwrap();
         let (_, ours) = import(&build(&t, "d", "fourth"), &store, "AU", "Foo-1", false, false).unwrap();
         assert!(ours);
         assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "fourth");
         let left: Vec<_> = std::fs::read_dir(store.join("AU")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, vec![std::ffi::OsString::from("Foo-1")]);
-        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]
     fn copies_keep_file_times() {
-        let t = std::env::temp_dir().join(format!("caravan-copy-times-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
+        let t = crate::testutil::TempDir::new("copy-times");
         let from = t.join("from");
         std::fs::create_dir_all(from.join("sub")).unwrap();
         let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
@@ -1216,15 +1200,13 @@ mod import_tests {
         for (f, secs) in [("tree/Makefile.PL", 1_000_000_000), ("tree/Makefile", 1_000_000_001), ("tree/sub/Makefile", 1_000_000_002), ("source/Makefile.PL", 1_000_000_000)] {
             assert_eq!(std::fs::metadata(t.join(f)).unwrap().modified().unwrap(), at(secs), "{f}");
         }
-        let _ = std::fs::remove_dir_all(&t);
     }
 
     /// an interrupted import's staging copy (`.<dist>.tmp.*`, blib/meta and all) and a build
     /// lock aren't artifacts
     #[test]
     fn load_skips_dot_names() {
-        let t = std::env::temp_dir().join(format!("caravan-load-dots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
+        let t = crate::testutil::TempDir::new("load-dots");
         let store = t.join("store");
         import(&build(&t, "a", "first"), &store, "AU", "Foo-1", false, false).unwrap();
         super::copy_tree(&store.join("AU/Foo-1"), &store.join("AU/.Foo-1.tmp-123")).unwrap();
@@ -1232,7 +1214,6 @@ mod import_tests {
         let repo = super::Repository::load(&store, &crate::settings::Settings::env());
         let paths: Vec<&PathBuf> = repo.entries.iter().map(|e| &e.path).collect();
         assert_eq!(paths, [&store.join("AU/Foo-1")]);
-        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]
@@ -1248,8 +1229,7 @@ mod import_tests {
     /// a staging copy is removed only when its process is gone and it's an hour old
     #[test]
     fn stale_staging_copies() {
-        let t = std::env::temp_dir().join(format!("caravan-load-stale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
+        let t = crate::testutil::TempDir::new("load-stale");
         let au = t.join("store/AU");
         // 999999999: more than any pid_max, so no process has it
         let (dead, mine, other) = (au.join(".Foo-1.tmp.999999999.1.0"), au.join(format!(".Foo-1.tmp-{}", std::process::id())), au.join(".Foo-1.keep"));
@@ -1265,7 +1245,6 @@ mod import_tests {
         // load removes only what's stale now: all of them are recent
         super::Repository::load(&t.join("store"), &crate::settings::Settings::env());
         assert!(dead.is_dir() && mine.is_dir() && other.is_dir());
-        let _ = std::fs::remove_dir_all(&t);
     }
 
     /// A cpanid or distvname from an index or a META names one directory in the
@@ -1283,8 +1262,7 @@ mod import_tests {
 
     #[test]
     fn build_lock() {
-        let t = std::env::temp_dir().join(format!("caravan-buildlock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
+        let t = crate::testutil::TempDir::new("buildlock");
         let path = BuildLock::path(&t, "AU", "Foo-1").unwrap();
         assert_eq!(path, t.join("AU/.Foo-1.lock"));
         let held = BuildLock::take(&path, "Foo-1", false).unwrap().expect("free");
@@ -1306,6 +1284,5 @@ mod import_tests {
         assert!(cfg!(windows) || !path.exists());
         // and it's free again once the waiter's is dropped
         assert!(BuildLock::take(&path, "Foo-1", false).unwrap().is_some());
-        let _ = std::fs::remove_dir_all(&t);
     }
 }

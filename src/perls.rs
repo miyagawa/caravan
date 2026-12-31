@@ -1049,8 +1049,7 @@ mod tests {
     /// which is never removed while the first one's perl is in use
     #[test]
     fn concurrent_installs_dont_remove_each_others_perl() {
-        let base = std::env::temp_dir().join(format!("caravan-perls-lock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let base = crate::testutil::TempDir::new("perls-lock");
         let dest = base.join("5.99.0.0");
         let made = std::sync::atomic::AtomicUsize::new(0);
         let make = |tmp: &Path| -> Result<PathBuf> {
@@ -1082,7 +1081,6 @@ mod tests {
         assert!(dest.join("bin/perl").is_file());
         let leftovers: Vec<_> = std::fs::read_dir(&base).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(".tmp")).collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

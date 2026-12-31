@@ -777,9 +777,7 @@ mod tests {
     /// Run make on a Makefile in a directory of its own, with these empty files, each a
     /// second newer than the one before: what was printed, and how it ended
     fn make(name: &str, makefile: &str, files: &[&str], args: &[&str]) -> (String, Outcome) {
-        let dir = std::env::temp_dir().join(format!("caravan-make-run-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new(&format!("make-run-{name}"));
         std::fs::write(dir.join("Makefile"), makefile).unwrap();
         let start = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
         for (i, f) in files.iter().enumerate() {
@@ -788,8 +786,7 @@ mod tests {
         }
         let host = Arc::new(Capture(Mutex::new(vec![])));
         let env = vec![("PATH".into(), "/usr/bin:/bin".into()), ("CARAVAN_MAKE_NO_FALLBACK".into(), "1".into())];
-        let outcome = run(Request { cwd: dir.clone(), args: args.iter().map(|s| s.to_string()).collect(), env, host: host.clone(), slots: None });
-        let _ = std::fs::remove_dir_all(&dir);
+        let outcome = run(Request { cwd: dir.to_path_buf(), args: args.iter().map(|s| s.to_string()).collect(), env, host: host.clone(), slots: None });
         let out = String::from_utf8_lossy(&host.0.lock().unwrap()).into_owned();
         (out, outcome)
     }
@@ -906,8 +903,7 @@ mod tests {
 
     #[test]
     fn makemaker_version() {
-        let dir = std::env::temp_dir().join(format!("caravan-make-ver-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("make-ver");
         std::fs::write(dir.join("Makefile"), "# This Makefile is for the X extension to perl.\n#\n# It was generated automatically by MakeMaker version\n# 7.76 (Revision: 77600) from the contents of\n").unwrap();
         assert_eq!(eumm_version(&dir, "Makefile"), Some((7, 76)));
         std::fs::write(dir.join("Makefile"), "# generated automatically by MakeMaker version\n# 6.63_02 (Revision: 66302) from\n").unwrap();
@@ -916,7 +912,6 @@ mod tests {
         assert_eq!(eumm_version_text(&dir, "Makefile").as_deref(), Some("7.76"));
         std::fs::write(dir.join("Makefile"), "all:\n").unwrap();
         assert_eq!(eumm_version(&dir, "Makefile"), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

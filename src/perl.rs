@@ -316,7 +316,7 @@ impl Perl {
         let kept: Vec<&String> = self.inc.iter().filter(|d| !hide.contains(d) && !vendor.contains(d)).collect();
         // its .pm, or its XS library (auto/List/Util/): a split install can keep the .pm in
         // vendorlib and the library in vendorarch, and the .pm loads it from @INC
-        let files: Vec<(String, String)> = core.into_iter().map(|m| (format!("{}.pm", m.replace("::", "/")), format!("auto/{}", m.replace("::", "/")))).collect();
+        let files: Vec<(String, String)> = core.into_iter().map(|m| (crate::module_name::to_file(m), format!("auto/{}", m.replace("::", "/")))).collect();
         let has = |d: &str, (pm, auto): &(String, String)| Path::new(d).join(pm).is_file() || Path::new(d).join(auto).is_dir();
         for v in vendor {
             let holds_core = files.iter().any(|f| has(&v, f) && !kept.iter().any(|k| has(k, f)));
@@ -698,7 +698,7 @@ impl ModuleChecker {
 
     /// None when only perl can answer (a dynamic $VERSION).
     fn find_static(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Option<Option<Installed>> {
-        let rel = format!("{}.pm", module.replace("::", "/"));
+        let rel = crate::module_name::to_file(module);
         let Some(file) = inc.iter().filter(|d| !d.is_empty()).map(|d| format!("{}/{}", d.trim_end_matches('/'), rel)).find(|f| Path::new(f).is_file()) else {
             return Some(None);
         };
@@ -988,9 +988,7 @@ mod tests {
     #[cfg(unix)]
     fn detect_cached_sees_a_wrappers_target_change() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("caravan-perl-wrapper-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("perl-wrapper");
         let target = dir.join("real-perl");
         let wrapper = dir.join("perl");
         let fake = |v: &str| {
@@ -1010,7 +1008,6 @@ mod tests {
         assert_eq!(Perl::detect_cached_in(&wrapper, &cache).unwrap().version, "5.040000000");
         // and cached again
         assert_eq!(Perl::detect_cached_in(&wrapper, &cache).unwrap().version, "5.040000000");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1101,7 +1098,7 @@ mod tests {
     /// library, or that has a core module no other dir has, stays
     #[test]
     fn hidden_inc_takes_off_site_and_vendor() {
-        let t = std::env::temp_dir().join(format!("caravan-hidden-inc-{}", std::process::id()));
+        let t = crate::testutil::TempDir::new("hidden-inc");
         let d = |s: &str| t.join(s).display().to_string();
         for (dir, file) in [("core", "strict.pm"), ("core", "Data/Dumper.pm"), ("extras", "DBI.pm"), ("vendor", "JSON.pm"), ("fedora", "Scalar/Util.pm")] {
             let f = t.join(dir).join(file);
@@ -1138,7 +1135,6 @@ mod tests {
         let core: Vec<String> = ["strict", "List::Util"].map(String::from).to_vec();
         let split = perl(&[("privlibexp", d("core")), ("vendorlibexp", d("vlib")), ("vendorarchexp", d("varch")), ("sitelibexp", d("site"))], &[d("site"), d("varch"), d("vlib"), d("core")]);
         assert_eq!(split.hidden_inc(&core), vec![d("site")]);
-        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]

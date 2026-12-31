@@ -148,7 +148,7 @@ impl Project {
 
     /// The snapshot's file name, for messages ("cpanfile.snapshot")
     pub(crate) fn snapshot_name(&self) -> String {
-        self.snapshot.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        crate::paths::file_name(&self.snapshot)
     }
 
     /// What a suggested command needs to act on this cpanfile: "" for the default
@@ -401,7 +401,7 @@ pub(crate) struct Guard(PathBuf);
 pub(crate) fn lock(ctx: &Ctx) -> std::io::Result<Guard> {
     let dir = ctx.in_root(PROJECT_STATE_DIR);
     let path = std::path::absolute(dir.join("lock")).unwrap_or_else(|_| dir.join("lock"));
-    let mut held = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut held = crate::sync::lock(&LOCKS);
     if let Some((_, _, n)) = held.iter_mut().find(|(p, _, _)| *p == path) {
         *n += 1;
         return Ok(Guard(path));
@@ -414,7 +414,7 @@ pub(crate) fn lock(ctx: &Ctx) -> std::io::Result<Guard> {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let mut held = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = crate::sync::lock(&LOCKS);
         if let Some(i) = held.iter().position(|(p, _, _)| *p == self.0) {
             held[i].2 -= 1;
             if held[i].2 == 0 {

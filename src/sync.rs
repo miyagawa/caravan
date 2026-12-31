@@ -1,6 +1,11 @@
 //! Small concurrency helpers.
 
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+
+/// Lock `m`, also after a thread that held it panicked
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A counting semaphore whose waiters have a priority level (0 the lowest, up to
 /// `LEVELS - 1`) and, within a level, a rank: a free permit goes to the waiter at the

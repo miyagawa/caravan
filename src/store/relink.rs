@@ -181,8 +181,7 @@ pub(super) fn trim_slash(p: &str) -> String {
 /// shorter of an `$ORIGIN`-relative path and the artifact repository path. Rollout then makes them the lib's.
 pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBuf]) {
     let arch = artifact.join("blib/arch");
-    let mut files = vec![];
-    walk_files(&arch, &mut files);
+    let files = crate::paths::files_and_links(&arch);
     let (las, others): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|f| f.extension().is_some_and(|e| e == "la"));
     let in_staging = |p: &str| -> Option<String> {
         let rel = Path::new(p).strip_prefix(staging_arch).ok()?;

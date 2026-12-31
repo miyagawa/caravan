@@ -499,7 +499,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
 /// succeeded. Their output is captured into build.log, and a timeout stops them all.
 /// `spec.argv` names the step in the trace and in a failure's report.
 pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &dyn Fn(&std::sync::Arc<Session>) -> std::io::Result<bool>) -> Outcome {
-    crate::trace::mark(|| format!("start {}", spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    crate::trace::mark(|| format!("start {}", crate::paths::file_name(&spec.cwd)));
     let words: Vec<&str> = match &spec.argv {
         Argv::List(v) => v.iter().map(String::as_str).collect(),
         Argv::Shell(s) => s.split_whitespace().collect(),
@@ -638,7 +638,7 @@ pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &
 
     let failed = status != Some(true);
     crate::trace::mark(|| {
-        let dist = spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let dist = crate::paths::file_name(&spec.cwd);
         let what = match &spec.argv {
             Argv::List(v) => v.iter().skip(1).take(2).cloned().collect::<Vec<_>>().join(" "),
             Argv::Shell(s) => s.chars().take(40).collect(),
@@ -709,16 +709,14 @@ mod tests {
     fn captured_output_doesnt_wait_after_exit() {
         // a step's output is read through pipes, with -v or without: one that leaves
         // nothing running isn't waited for after it ends
-        let dir = std::env::temp_dir().join(format!("caravan-runner-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("runner");
         for verbose in [false, true] {
             let log = Logger::file_only(&dir.join("build.log"), verbose).unwrap();
-            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
+            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.to_path_buf(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
             let started = std::time::Instant::now();
             assert!(matches!(run(&log, &spec, None), Outcome::Ok));
             assert!(started.elapsed() < Duration::from_secs(1), "verbose={verbose}: {:?}", started.elapsed());
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a step that never stops printing still times out, after TOTAL_FACTOR times its
@@ -726,12 +724,11 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn chatty_hang_times_out() {
-        let dir = std::env::temp_dir().join(format!("caravan-runner-chatty-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("runner-chatty");
         let log = Logger::file_only(&dir.join("build.log"), false).unwrap();
         let pidfile = dir.join("pid");
         let script = format!("(trap '' TERM; sleep 30) & echo $! > {}; while :; do echo still going; sleep 0.1; done", pidfile.display());
-        let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
+        let spec = Spec { argv: Argv::Shell(script), cwd: dir.to_path_buf(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
         let started = std::time::Instant::now();
         assert!(matches!(run(&log, &spec, Some(Duration::from_secs(1))), Outcome::TimedOut));
         let took = started.elapsed();
@@ -740,15 +737,13 @@ mod tests {
         let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert!(!platform::pid_alive(pid), "the grandchild ignoring SIGTERM was killed");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// the same with no shell, so on Windows too: a perl that never stops printing times
     /// out, the perl it started ends with it, and what it printed is in the log meanwhile
     #[test]
     fn chatty_perl_times_out() {
-        let dir = std::env::temp_dir().join(format!("caravan-runner-chatty-perl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("runner-chatty-perl");
         let path = dir.join("build.log");
         let log = Logger::file_only(&path, false).unwrap();
         // system(1, ...) is Windows perl's spawn-and-return, whose value is the process id
@@ -761,7 +756,7 @@ mod tests {
             print $f $pid; close $f;
             while (1) { print qq(still going\n); select undef, undef, undef, 0.1 }
         "#;
-        let spec = Spec { argv: Argv::List(vec!["perl".into(), "-e".into(), script.into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
+        let spec = Spec { argv: Argv::List(vec!["perl".into(), "-e".into(), script.into()]), cwd: dir.to_path_buf(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
         let started = std::time::Instant::now();
         std::thread::scope(|sc| {
             let h = sc.spawn(|| run(&log, &spec, Some(Duration::from_secs(1))));
@@ -774,7 +769,6 @@ mod tests {
         let pid: u32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert!(!platform::pid_alive(pid), "the perl it started ended with it");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// the output kept is its head and tail, with what's left out between them counted
@@ -809,13 +803,12 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn output_streams_into_the_log() {
-        let dir = std::env::temp_dir().join(format!("caravan-runner-stream-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("runner-stream");
         let path = dir.join("build.log");
         let log = Logger::file_only(&path, false).unwrap();
         let read = || std::fs::read_to_string(&path).unwrap();
         // while it runs
-        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
+        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.to_path_buf(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
         std::thread::scope(|sc| {
             let h = sc.spawn(|| run(&log, &spec, None));
             std::thread::sleep(Duration::from_millis(1000));
@@ -827,20 +820,18 @@ mod tests {
         // background probe): the diagnostic is in the log, not lost
         let _ = std::fs::write(&path, "");
         let log = Logger::file_only(&path, false).unwrap();
-        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
+        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.to_path_buf(), env: vec![], env_remove: vec![], interactive: false, stdin: false, utility: false };
         assert!(matches!(run(&log, &spec, None), Outcome::Failed));
         assert!(take_last_failure().unwrap().ends_with("configuring"));
         std::thread::sleep(Duration::from_millis(2000));
         assert_eq!(read(), "configuring\nOS unsupported\n");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a partial line waits for its end (another build's line doesn't land inside it); the
     /// rest goes in when the step is done
     #[test]
     fn capture_streams_whole_lines() {
-        let dir = std::env::temp_dir().join(format!("caravan-runner-lines-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("runner-lines");
         let path = dir.join("build.log");
         let log = Logger::file_only(&path, false).unwrap();
         let mut c = Capture::streaming(log.stream());
@@ -850,6 +841,5 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
         assert_eq!(c.finish(), b"one\ntwo\nthr");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\nthr");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

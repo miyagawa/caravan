@@ -83,12 +83,12 @@ static HELD: Mutex<Option<String>> = Mutex::new(None);
 /// The next install summaries are held back until [`release_summary`]: `caravan tool install`
 /// says what it installed only once it's a tool (a module with no commands isn't)
 pub fn hold_summary() {
-    *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(String::new());
+    *crate::sync::lock(&HELD) = Some(String::new());
 }
 
 /// Print the summaries held back (`print`), or drop them, and stop holding them
 pub fn release_summary(print: bool) {
-    let held = HELD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let held = crate::sync::lock(&HELD).take();
     if let Some(text) = held.filter(|t| print && !t.is_empty()) {
         above_line(|| print_err(&text));
     }
@@ -96,7 +96,7 @@ pub fn release_summary(print: bool) {
 
 /// A summary's text kept while summaries are held: true if it was
 fn held(text: &str) -> bool {
-    match HELD.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    match crate::sync::lock(&HELD).as_mut() {
         Some(h) => {
             h.push_str(text);
             true

@@ -385,6 +385,12 @@ fn mask_step(s: &Step) -> Option<Step> {
     }
 }
 
+/// What follows a URL's `://`, as its authority and the rest. It ends at the path, the query or
+/// the fragment (a `@` in a query isn't a login).
+fn split_authority(s: &str) -> (&str, &str) {
+    s.split_at(s.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(s.len()))
+}
+
 /// Hide passwords in URLs: http://user:secret@host -> http://user:*****@host; an http(s)
 /// URL's user alone is often a token (https://TOKEN@github.com/...), and is masked whole
 pub fn mask_uri_passwords(s: &str) -> String {
@@ -393,16 +399,14 @@ pub fn mask_uri_passwords(s: &str) -> String {
     while let Some(i) = rest.find("://") {
         out.push_str(&rest[..i + 3]);
         rest = &rest[i + 3..];
-        // the authority ends at the path, the query or the fragment (a `@` in a query isn't a login)
-        let end = rest.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(rest.len());
-        let authority = &rest[..end];
+        let (authority, after) = split_authority(rest);
         if let Some(at) = authority.rfind('@') {
             let userinfo = &authority[..at];
             if let Some(colon) = userinfo.find(':') {
                 out.push_str(&userinfo[..colon + 1]);
                 out.push_str("*****");
                 out.push_str(&authority[at..]);
-                rest = &rest[end..];
+                rest = after;
                 continue;
             }
             let scheme = out[..out.len() - 3].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-')).next().unwrap_or("");
@@ -411,12 +415,12 @@ pub fn mask_uri_passwords(s: &str) -> String {
             if !userinfo.is_empty() && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
                 out.push_str("*****");
                 out.push_str(&authority[at..]);
-                rest = &rest[end..];
+                rest = after;
                 continue;
             }
         }
         out.push_str(authority);
-        rest = &rest[end..];
+        rest = after;
     }
     out.push_str(rest);
     out
@@ -486,11 +490,9 @@ pub fn strip_userinfo(s: &str) -> String {
     while let Some(i) = rest.find("://") {
         out.push_str(&rest[..i + 3]);
         rest = &rest[i + 3..];
-        // the authority ends at the path, the query or the fragment (a `@` in a query isn't a login)
-        let end = rest.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(rest.len());
-        let authority = &rest[..end];
+        let (authority, after) = split_authority(rest);
         out.push_str(authority.rfind('@').map_or(authority, |at| &authority[at + 1..]));
-        rest = &rest[end..];
+        rest = after;
     }
     out.push_str(rest);
     // and a token in a query is a password as much as one in the userinfo

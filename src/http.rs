@@ -1031,8 +1031,7 @@ mod tests {
             }
             reqs
         });
-        let dir = std::env::temp_dir().join(format!("caravan-http-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("http-test");
         let dest = dir.join("02packages.details.txt");
         let url = format!("http://127.0.0.1:{port}/modules/02packages.details.txt");
         let http = super::Http::new();
@@ -1058,7 +1057,6 @@ mod tests {
         assert!(reqs[2].contains("if-none-match: \"v2\"\r\n") && reqs[2].contains("if-modified-since: fri, 01 jan 2021 00:00:00 gmt\r\n"), "{}", reqs[2]);
         assert!(!reqs[3].contains("if-"), "{}", reqs[3]);
         super::forget_validators(&dest);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// mirror: a gzipped body is decoded, the server's validators are kept and sent back as
@@ -1089,7 +1087,7 @@ mod tests {
             }
             reqs
         });
-        let dir = std::env::temp_dir().join(format!("caravan-http-refresh-{}", std::process::id()));
+        let dir = crate::testutil::TempDir::new("http-refresh");
         let dest = dir.join("feed.json");
         let url = format!("http://127.0.0.1:{port}/feed.json");
         let http = super::Http::new();
@@ -1135,8 +1133,7 @@ mod tests {
     #[test]
     fn gzip_decoded_except_for_compressed_files() {
         let (port, server) = gzip_server(4, b"{\"plain\":true}");
-        let dir = std::env::temp_dir().join(format!("caravan-http-gzip-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("http-gzip");
         let http = super::Http::new();
         let dest = dir.join("feed.json");
         // a fresh one, then one with a copy there (with no validators from the server: whole)
@@ -1153,7 +1150,6 @@ mod tests {
         assert!(reqs[..3].iter().all(|r| r.contains("accept-encoding: gzip")), "{reqs:?}");
         assert!(!reqs[1].contains("if-"), "{}", reqs[1]);
         assert!(!reqs[3].contains("accept-encoding"), "{}", reqs[3]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a transfer cut short leaves no .part file behind
@@ -1171,8 +1167,7 @@ mod tests {
                 s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nshort").unwrap();
             }
         });
-        let dir = std::env::temp_dir().join(format!("caravan-http-part-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("http-part");
         let dest = dir.join("Foo-1.0.tar.gz");
         assert!(super::Http::with_retries(2).download(&format!("http://127.0.0.1:{port}/Foo-1.0.tar.gz"), &dest).is_err());
         server.join().unwrap();
@@ -1320,7 +1315,7 @@ mod tests {
     fn system_roots_are_trusted() {
         use rustls::client::danger::ServerCertVerifier;
         use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime};
-        let dir = std::env::temp_dir().join(format!("caravan-http-roots-{}", std::process::id()));
+        let dir = crate::testutil::TempDir::new("http-roots");
         let Some((ca, leaf)) = test_ca(&dir) else {
             eprintln!("skipped: no openssl command to make a CA with");
             return;
@@ -1362,7 +1357,6 @@ mod tests {
         let mut roots = rustls::RootCertStore::empty();
         assert_eq!(super::add_cert_dir(&mut roots, &empty).unwrap_err().to_string(), "no certificate in it");
         assert_eq!(super::add_cert_dir(&mut roots, std::path::Path::new("/nonexistent")).unwrap_err().to_string(), "no such directory");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a request through a proxy asks it for the whole url
@@ -1460,8 +1454,7 @@ mod tests {
         let choices = "HTTP/1.1 300 Multiple Choices\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops".to_string();
         let odd = "HTTP/1.1 302 Found\r\nLocation: ftp://elsewhere/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
         let (port, server) = answering(vec![nowhere, choices, odd]);
-        let dir = std::env::temp_dir().join(format!("caravan-http-noloc-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("http-noloc");
         let dest = dir.join("index");
         std::fs::write(&dest, "good").unwrap();
         let http = http_with(&[]);
@@ -1471,7 +1464,6 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&dest).unwrap(), "good");
         }
         server.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a copy's validators go back to the url that sent the copy, the end of the redirects,
@@ -1483,8 +1475,7 @@ mod tests {
         let (cdn, cdn_server) = answering(vec![tagged("one", "v1"), not_modified, tagged("<html>", "v2")]);
         let moved = format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{cdn}/index\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let (port, server) = answering(vec![moved.clone(), moved.clone(), moved]);
-        let dir = std::env::temp_dir().join(format!("caravan-http-sentby-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("http-sentby");
         let dest = dir.join("index");
         let http = http_with(&[]);
         let url = format!("http://me:secret@127.0.0.1:{port}/index");
@@ -1501,7 +1492,6 @@ mod tests {
         let (first, last) = (server.join().unwrap(), cdn_server.join().unwrap());
         assert!(first.iter().all(|r| !r.contains("if-none-match")), "nothing conditional to the url that redirects: {first:?}");
         assert!(!last[0].contains("if-none-match") && last[1].contains("if-none-match: \"v1\"") && last[2].contains("if-none-match: \"v1\""), "{last:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a compressed file's url asks for no encoding, and that holds where a redirect leads,

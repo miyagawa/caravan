@@ -33,7 +33,7 @@ impl NamedSource {
 
 /// `module`'s file under `root` (`root/Foo/Bar.pm`), there whether or not META indexes it
 pub(super) fn has_module_file(root: &Path, module: &str) -> bool {
-    crate::module_name::is_package(module) && root.join(format!("{}.pm", module.replace("::", "/"))).is_file()
+    crate::module_name::is_package(module) && root.join(crate::module_name::to_file(module)).is_file()
 }
 
 /// A dist that may make modules in its build: no lib/, or a `.pm.PL` (outside blib/ and

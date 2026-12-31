@@ -659,7 +659,7 @@ mod tests {
         }
         let mut files = vec![];
         walk(std::path::Path::new(&dir), &mut files);
-        let tmp = std::env::temp_dir().join(format!("caravan-unpack-bench-{}", std::process::id()));
+        let tmp = crate::testutil::TempDir::new("unpack-bench");
         let mut best = f64::MAX;
         for _ in 0..3 {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -695,9 +695,7 @@ mod tests {
     /// to a file that may still be being written
     #[test]
     fn untar_links_and_modes() {
-        let tmp = std::env::temp_dir().join(format!("caravan-untar-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = crate::testutil::TempDir::new("untar-test");
         let tgz = tmp.join("Foo-1.0.tar.gz");
         {
             let gz = flate2::write::GzEncoder::new(std::fs::File::create(&tgz).unwrap(), flate2::Compression::fast());
@@ -741,7 +739,6 @@ mod tests {
         assert_eq!(mtime, std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000));
         // unpacking again over the read-only files works
         super::unpack(&tgz, &out, &crate::settings::Settings::env()).unwrap();
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// a file dated in the future is dated now, small or large (cpanminus #578)
@@ -763,7 +760,6 @@ mod tests {
         for f in ["Makefile.PL", "big.dat"] {
             assert!(std::fs::metadata(dir.join(f)).unwrap().modified().unwrap() < later, "{f}");
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     use std::path::{Path, PathBuf};
@@ -797,9 +793,8 @@ mod tests {
     }
 
     /// a fresh directory for one test
-    fn tmpdir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("caravan-unpack-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+    fn tmpdir(tag: &str) -> crate::testutil::TempDir {
+        let d = crate::testutil::TempDir::new(&format!("unpack-{tag}"));
         std::fs::create_dir_all(d.join("out")).unwrap();
         d
     }
@@ -828,7 +823,6 @@ mod tests {
         assert!(w.is_empty(), "{w:?}");
         let top = super::read_top_file(&tmp.join("Foo-1.0.tar.gz"), |n| n == "Makefile.PL").unwrap();
         assert_eq!(top.map(|(n, _)| n).as_deref(), Some("Makefile.PL"));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// symlinks whose target stays inside the archive are made, with `..` or through other
@@ -873,7 +867,6 @@ mod tests {
         assert_eq!(w.len(), 8, "{w:?}");
         // the warnings are taken once
         assert!(super::take_warnings(&dir).is_empty());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// a link that isn't made (a directory has its name) doesn't count when another link is
@@ -897,7 +890,6 @@ mod tests {
             assert!(w.iter().any(|w| w.contains(&format!("Foo-1.0/{gone} (a symlink to"))), "{gone}: {w:?}");
         }
         assert!(dir.join("d/keep").is_file() && dir.join("e/keep").is_file());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// on a case-insensitive file system two links whose names differ in case are one file:
@@ -921,7 +913,6 @@ mod tests {
         } else {
             assert_eq!(std::fs::read_link(dir.join("out")).unwrap(), Path::new("a/../../.."));
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// a header claiming more data than the archive holds fails the unpack with an error,
@@ -945,7 +936,6 @@ mod tests {
         let t = tar_bytes(&[("Bar-1.0/Makefile.PL", F, b"1;", None), ("Bar-1.0/big", F, &big, None)]);
         let (dir, _) = unpack_bytes(&tmp, "Bar-1.0.tar.gz", &gz(&t));
         assert_eq!(std::fs::read(dir.join("big")).unwrap(), big);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// absolute paths and `..` never leave the unpack directory, and are warned about
@@ -967,7 +957,6 @@ mod tests {
         assert!(!tmp.join("evil.txt").exists() && !tmp.join("evil2.txt").exists() && !abs.exists());
         assert_eq!(w.len(), 3, "{w:?}");
         assert!(w.iter().all(|w| w.ends_with("(outside the archive)")), "{w:?}");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// an archive with its files at the top is put in a directory named after it (also
@@ -1011,7 +1000,6 @@ mod tests {
         let t = tar_bytes(&[("Baz-1.0/Makefile.PL", F, b"1;", None), ("README", F, b"", None), ("other/x", F, b"", None)]);
         let (dir, _) = unpack_bytes(&tmp, "Baz-1.0.tar.gz", &gz(&t));
         assert_eq!(dir, tmp.join("out/Baz-1.0"));
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Foo-1.0/lib/Foo.pm, as `tar cf - | bzip2`
@@ -1055,7 +1043,6 @@ mod tests {
         for (name, stem) in [("Foo-1.0.tar.gz", "Foo-1.0"), ("Foo-1.0.TBZ2", "Foo-1.0"), ("Foo-1.0.zip", "Foo-1.0"), ("v1.0.tar.bz2", "v1.0"), ("Foo", "Foo"), (".tgz", ".tgz")] {
             assert_eq!(super::archive_stem(name), stem);
         }
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// a path that's in the archive twice is the later entry's, as tar leaves it, whichever
@@ -1073,6 +1060,5 @@ mod tests {
         let (dir, _) = unpack_bytes(&tmp, "Foo-1.0.tar.gz", &gz(&tar_bytes(&ents)));
         let wrong: Vec<String> = (0..24).map(|i| format!("lib/F{i}.pm")).filter(|f| std::fs::read(dir.join(f)).unwrap() != b"new").collect();
         assert!(wrong.is_empty(), "not the later entry's contents: {wrong:?}");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

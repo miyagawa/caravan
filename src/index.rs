@@ -515,7 +515,7 @@ pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: boo
 /// Pod-Simple). Another one's (Pod::Simple::HTMLLegacy 5.02 in Pod-Simple-3.48) isn't
 /// there, but an exact pin is what MetaCPAN matched it by (cpanminus #684); else unknown.
 fn metacpan_module_version(package: &str, distribution: Option<&str>, release_version: Option<String>, range: Option<&str>) -> Option<String> {
-    if distribution.is_none_or(|d| d == package.replace("::", "-")) {
+    if distribution.is_none_or(|d| d == crate::module_name::to_dist(package)) {
         return release_version;
     }
     let pin = range?.trim().strip_prefix("==")?.trim();
@@ -575,8 +575,7 @@ mod table_tests {
 
     #[test]
     fn table_lookup_matches_parse() {
-        let dir = std::env::temp_dir().join(format!("caravan-table-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("table-test");
         let text = "File: 02packages.details.txt\nLine-Count: 4\n\nAcme::B 1.0 A/AU/AUTHOR/Acme-B-1.0.tar.gz\nAcme::A undef A/AU/AUTHOR/Acme-A-0.1.tar.gz\nZed 2 Z/ZE/ZED/Zed-2.tar.gz\naaa 3 A/AA/AAA/aaa-3.tar.gz\nAcme::B 9.0 B/BO/BOB/Acme-B-9.0.tar.gz\n";
         let gz = dir.join("02packages.details.txt.gz");
         let mut enc = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
@@ -595,7 +594,6 @@ mod table_tests {
                 assert_eq!(a, b, "{pkg} round {round}");
             }
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// an index whose lines are all broken (a truncated download) lists nothing: empty,
@@ -607,8 +605,7 @@ mod table_tests {
         assert!(!PackagesIndex::parse("File: x\n\nFoo 1\nBar 1 A/AU/AUTHOR/Bar-1.tar.gz\n").is_empty());
         let bad = PackagesIndex::parse("File: x\n\nFoo 1 ../bad.tar.gz\n");
         assert!(!bad.is_empty() && !bad.has_release(), "no PAUSE path: a front end's index still, not the main CLI's");
-        let dir = std::env::temp_dir().join(format!("caravan-table-broken-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("table-broken");
         let gz = dir.join("02packages.details.txt.gz");
         let mut enc = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
         std::io::Write::write_all(&mut enc, text.as_bytes()).unwrap();
@@ -616,16 +613,13 @@ mod table_tests {
         for round in 0..2 {
             assert!(PackagesIndex::load_file(&gz).unwrap().is_empty(), "round {round}");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// an index gzipped in two members (as pigz or `cat a.gz b.gz` make) is read to the end,
     /// both through the table and parsed directly
     #[test]
     fn multi_member_gzip() {
-        let dir = std::env::temp_dir().join(format!("caravan-table-multigz-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("table-multigz");
         let mut bytes = vec![];
         for part in ["File: 02packages.details.txt\nLine-Count: 2\n\nAcme::A 1.0 A/AU/AUTHOR/Acme-A-1.0.tar.gz\n", "Zed 2 Z/ZE/ZED/Zed-2.tar.gz\n"] {
             let mut enc = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
@@ -641,7 +635,6 @@ mod table_tests {
             assert_eq!(idx.lookup("Zed").map(|f| f.distfile).as_deref(), Some("Z/ZE/ZED/Zed-2.tar.gz"), "{}", f.display());
             assert!(idx.lookup("Acme::A").is_some());
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -686,8 +679,7 @@ mod table_real_tests {
     #[test]
     fn real_index_table_matches_parse() {
         let Some(gz) = std::env::var_os("CARAVAN_TEST_02PACKAGES") else { return };
-        let dir = std::env::temp_dir().join(format!("caravan-real-table-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("real-table");
         let copy = dir.join("02packages.details.txt.gz");
         std::fs::copy(&gz, &copy).unwrap();
         let mut text = String::new();
@@ -706,7 +698,6 @@ mod table_real_tests {
             assert_eq!(table.lookup(miss).is_some(), parsed.lookup(miss).is_some(), "{miss}");
         }
         eprintln!("checked {n} packages");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -738,8 +729,7 @@ mod freshness_tests {
                 s.write_all(&newer).unwrap();
             }
         });
-        let cache = std::env::temp_dir().join(format!("caravan-index-future-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
+        let cache = crate::testutil::TempDir::new("index-future");
         let mirror = format!("http://127.0.0.1:{port}");
         let local = cache_path_for(&cache, &mirror).join("02packages.details.txt.gz");
         std::fs::create_dir_all(local.parent().unwrap()).unwrap();
@@ -748,7 +738,6 @@ mod freshness_tests {
         std::fs::File::options().write(true).open(&local).unwrap().set_modified(tomorrow).unwrap();
         let idx = mirror_index(&Http::with_retries(0), &cache, &mirror, Duration::from_secs(3600), false).unwrap();
         let found = idx.lookup("New").is_some();
-        let _ = std::fs::remove_dir_all(&cache);
         assert!(found, "the copy dated tomorrow was used without asking the mirror");
     }
 
@@ -777,9 +766,8 @@ mod freshness_tests {
         (format!("http://127.0.0.1:{port}"), asked)
     }
 
-    fn cache_with_copy(name: &str, mirror: &str) -> PathBuf {
-        let cache = std::env::temp_dir().join(format!("caravan-index-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
+    fn cache_with_copy(name: &str, mirror: &str) -> crate::testutil::TempDir {
+        let cache = crate::testutil::TempDir::new(&format!("index-{name}"));
         let local = cache_path_for(&cache, mirror).join("02packages.details.txt.gz");
         std::fs::create_dir_all(local.parent().unwrap()).unwrap();
         std::fs::write(&local, gz("File: 02packages.details.txt\n\nOld 1 A/AU/AUTHOR/Old-1.tar.gz\n")).unwrap();
@@ -796,7 +784,7 @@ mod freshness_tests {
         let idx = mirror_index(&http, &cache, &down, Duration::ZERO, false).unwrap();
         assert!(idx.lookup("Old").is_some());
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "it was asked");
-        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::remove_dir_all(&cache).unwrap();
         let e = mirror_index(&http, &cache, &down, Duration::ZERO, false).err().unwrap().to_string();
         assert!(e.contains("503"), "no copy to fall back to: {e}");
 
@@ -804,7 +792,6 @@ mod freshness_tests {
         let cache = cache_with_copy("gone", &gone);
         let e = mirror_index(&http, &cache, &gone, Duration::ZERO, false).err().unwrap().to_string();
         assert!(e.starts_with("Cannot fetch"), "{e}");
-        let _ = std::fs::remove_dir_all(&cache);
     }
 
     /// a 200 that isn't an index doesn't replace the copy, which answers
@@ -829,7 +816,7 @@ mod freshness_tests {
         assert_eq!(std::fs::read(&local).unwrap(), before, "the copy is as it was");
         let left: Vec<_> = std::fs::read_dir(local.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains(".tmp.")).collect();
         assert!(left.is_empty(), "{left:?}");
-        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::remove_dir_all(&cache).unwrap();
         let e = mirror_index(&Http::with_retries(0), &cache, &mirror, Duration::ZERO, false).err().unwrap().to_string();
         assert!(e.contains("sent something else"), "with no copy it's an error: {e}");
     }
@@ -879,7 +866,6 @@ mod freshness_tests {
         std::fs::remove_file(&table).unwrap();
         PackagesIndex::load_file(&local).unwrap();
         assert_eq!(std::fs::read(&table).unwrap(), written, "the same table as a read of the copy builds");
-        let _ = std::fs::remove_dir_all(&cache);
         if loads != 1 {
             eprintln!("note: {loads} index loads counted while other tests ran");
         }
@@ -888,9 +874,7 @@ mod freshness_tests {
     /// what's kept from a download goes with that file alone
     #[test]
     fn a_checked_download_is_tied_to_its_file() {
-        let dir = std::env::temp_dir().join(format!("caravan-index-checked-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("index-checked");
         let new = dir.join("02packages.details.txt.gz.tmp.1");
         let local = dir.join("02packages.details.txt.gz");
         std::fs::write(&new, gz(NEW_INDEX)).unwrap();
@@ -931,7 +915,6 @@ mod freshness_tests {
         assert_eq!(check(&gz("")), Err("it has no packages".to_string()));
         assert_eq!(check(b"<html>Please sign in</html>"), Err("it has no packages".to_string()));
         assert_eq!(check(NEW_INDEX.as_bytes()), Ok(false), "plain text is read, as before, and not kept");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// the copy is reused without a request within `max_age`, and always when offline
@@ -943,7 +926,7 @@ mod freshness_tests {
         assert!(mirror_index(&http, &cache, &mirror, Duration::from_secs(3600), false).unwrap().lookup("Old").is_some());
         assert!(mirror_index(&http, &cache, &mirror, Duration::ZERO, true).unwrap().lookup("Old").is_some());
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::remove_dir_all(&cache).unwrap();
         let e = mirror_index(&http, &cache, &mirror, Duration::ZERO, true).err().unwrap().to_string();
         assert!(e.contains("isn't in the cache"), "{e}");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "offline asks nothing, copy or not");

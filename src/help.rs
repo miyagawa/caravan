@@ -1727,7 +1727,7 @@ mod tests {
 
     #[test]
     fn every_command_has_a_man_page() {
-        let dir = std::env::temp_dir().join(format!("caravan-man-{}", std::process::id()));
+        let dir = crate::testutil::TempDir::new("man");
         let files = super::generate_man(&dir).unwrap();
         let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
         for f in &files {
@@ -1757,7 +1757,6 @@ mod tests {
         assert!(!names.iter().any(|n| ["cpanm", "cpm", "carmel", "carton", "debug", "generate", "help"].iter().any(|f| n.contains(f))), "{names:?}");
         let add = std::fs::read_to_string(dir.join("man1/caravan-add.1")).unwrap();
         assert!(add.contains(".SH EXAMPLES") && add.contains("cooldown") && add.contains("SEE ALSO"), "{add}");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

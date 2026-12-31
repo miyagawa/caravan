@@ -4,6 +4,7 @@
 //! build tool.
 
 use crate::meta::Meta;
+use crate::paths::find_files;
 use std::path::{Path, PathBuf};
 
 /// Does this dist opt in to static install? `meta` is its META.json, or its META.yml when
@@ -14,7 +15,7 @@ pub fn opts_in(dir: &Path, meta: &Meta) -> bool {
 
 /// Why a dist isn't installed statically (for `caravan debug static DIR`).
 pub fn explain(dir: &Path) -> String {
-    let Some((_, meta)) = crate::meta::Meta::load_first(dir, &["META.json", "META.yml"]) else { return "no META.json or META.yml".into() };
+    let Some(meta) = crate::meta::Meta::shipped(dir) else { return "no META.json or META.yml".into() };
     if opts_in(dir, &meta) {
         "static: x_static_install: 1".into()
     } else {
@@ -33,22 +34,16 @@ pub fn write_mymeta(dir: &Path) -> bool {
     serde_json::to_string_pretty(&v).ok().is_some_and(|j| std::fs::write(dir.join("MYMETA.json"), j).is_ok())
 }
 
-fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut ents: Vec<_> = rd.flatten().collect();
-    ents.sort_by_key(|e| e.file_name());
-    for e in ents {
-        let p = e.path();
-        if p.is_dir() {
-            let n = e.file_name();
-            if n == "CVS" || n == ".svn" || n == ".git" || n == "RCS" || n == "SCCS" {
-                continue;
-            }
-            walk_files(&p, out);
-        } else if p.is_file() {
-            out.push(p);
-        }
-    }
+fn is_vcs_dir(name: &std::ffi::OsStr) -> bool {
+    ["CVS", ".svn", ".git", "RCS", "SCCS"].iter().any(|n| name == *n)
+}
+
+/// The command that runs test files as `make test` and `Build test` do
+pub(crate) fn harness_command(perl: &Path, files: &[String]) -> Vec<String> {
+    let mut cmd = vec![perl.to_string_lossy().into_owned()];
+    cmd.extend(["-MExtUtils::Command::MM", "-MTest::Harness", "-e", "undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')"].map(String::from));
+    cmd.extend(files.iter().cloned());
+    cmd
 }
 
 fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -59,21 +54,6 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, to)?;
     // EUMM makes blib files read-only; these stay writable (the artifact repository copies them around)
     Ok(())
-}
-
-/// Every file under a dir, as File::Find finds them (nothing skipped), sorted
-fn find_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut ents: Vec<_> = rd.flatten().collect();
-    ents.sort_by_key(|e| e.file_name());
-    for e in ents {
-        let p = e.path();
-        if p.is_dir() {
-            find_files(&p, out);
-        } else if p.is_file() {
-            out.push(p);
-        }
-    }
 }
 
 /// perl's -T, roughly: no NUL in the first block
@@ -129,8 +109,7 @@ fn install_script(from: &Path, to: &Path, startperl: &str) -> std::io::Result<()
 /// pm_to_blib, in perl, which autosplits them as cpm does.
 pub fn build(dir: &Path, meta: &Meta, perl: &Path, startperl: &str) -> std::io::Result<()> {
     let blib = dir.join("blib");
-    let mut lib = vec![];
-    find_files(&dir.join("lib"), &mut lib);
+    let lib = find_files(&dir.join("lib"), &|_| false);
     let lib: Vec<PathBuf> = lib.into_iter().filter(|f| f.extension().is_some_and(|e| e == "pm" || e == "pod")).collect();
     let autoload = lib.iter().any(|f| f.extension().is_some_and(|e| e == "pm") && std::fs::read(f).is_ok_and(|d| d.windows(10).any(|w| w == b"AutoLoader")));
     if autoload {
@@ -146,8 +125,7 @@ pub fn build(dir: &Path, meta: &Meta, perl: &Path, startperl: &str) -> std::io::
             return Err(std::io::Error::other(format!("pm_to_blib exited with {st}")));
         }
         // pm_to_blib leaves them 0444; keep blib writable like the rest (the artifact repository copies it)
-        let mut made = vec![];
-        find_files(&blib.join("lib"), &mut made);
+        let made = find_files(&blib.join("lib"), &|_| false);
         for f in made {
             if let Ok(m) = std::fs::metadata(&f) {
                 let _ = crate::platform::set_mode(&f, crate::platform::mode(&m) | 0o200);
@@ -158,15 +136,13 @@ pub fn build(dir: &Path, meta: &Meta, perl: &Path, startperl: &str) -> std::io::
             copy_file(f, &blib.join(f.strip_prefix(dir).unwrap()))?;
         }
     }
-    let mut scripts = vec![];
-    find_files(&dir.join("script"), &mut scripts);
+    let scripts = find_files(&dir.join("script"), &|_| false);
     for s in scripts.iter().filter(|s| s.extension().is_none_or(|e| e != "pod")) {
         install_script(s, &blib.join(s.strip_prefix(dir).unwrap()), startperl)?;
     }
     for (src, dest) in [("share", blib.join("lib/auto/share/dist").join(&meta.name)), ("module-share", blib.join("lib/auto/share/module"))] {
         let src = dir.join(src);
-        let mut files = vec![];
-        find_files(&src, &mut files);
+        let files = find_files(&src, &|_| false);
         for f in files {
             copy_file(&f, &dest.join(f.strip_prefix(&src).unwrap()))?;
         }
@@ -188,16 +164,14 @@ fn has_pod(path: &Path) -> bool {
 pub fn manify(dir: &Path, perl: &Path, man1ext: &str, man3ext: &str) -> std::io::Result<()> {
     let blib = dir.join("blib");
     let rel = |f: &Path| f.strip_prefix(dir).unwrap().to_path_buf();
-    let mut lib = vec![];
-    find_files(&dir.join("lib"), &mut lib);
+    let lib = find_files(&dir.join("lib"), &|_| false);
     let mut pairs3 = vec![];
     for f in lib.iter().filter(|f| has_pod(f)) {
         let r = f.strip_prefix(dir.join("lib")).unwrap().to_string_lossy().into_owned();
         let Some(stem) = r.strip_suffix(".pm").or_else(|| r.strip_suffix(".pod")) else { continue };
         pairs3.push((rel(f), PathBuf::from("blib/libdoc").join(format!("{}.{man3ext}", stem.replace('/', "::")))));
     }
-    let mut scripts = vec![];
-    find_files(&dir.join("script"), &mut scripts);
+    let scripts = find_files(&dir.join("script"), &|_| false);
     let pairs1: Vec<(PathBuf, PathBuf)> = scripts
         .iter()
         .filter(|f| has_pod(f))
@@ -227,7 +201,7 @@ pub fn test_files(dir: &Path, recursive: bool) -> Vec<String> {
     let t = dir.join("t");
     let mut files = vec![];
     if recursive {
-        walk_files(&t, &mut files);
+        files = find_files(&t, &is_vcs_dir);
     } else if let Ok(rd) = std::fs::read_dir(&t) {
         files = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     }

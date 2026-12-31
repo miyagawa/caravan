@@ -675,9 +675,7 @@ mod tests {
 
     /// The edit of `text` as a cpanfile, read by the PATH perl
     fn ed(text: &str, adds: &[(&str, &str)], removes: &[&str]) -> Result<String, String> {
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("caravan-ed-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("ed");
         let f = dir.join("cpanfile");
         if !text.is_empty() {
             std::fs::write(&f, text).unwrap();
@@ -686,7 +684,6 @@ mod tests {
         let adds: Vec<(String, Spec)> = adds.iter().map(|(p, s)| (p.to_string(), spec(s))).collect();
         let removes: Vec<String> = removes.iter().map(|s| s.to_string()).collect();
         let r = edit(&f, text, &perl, &adds, &removes);
-        let _ = std::fs::remove_dir_all(&dir);
         r.map_err(|e| e.replace(&f.display().to_string(), "cpanfile"))
     }
     fn add(text: &str, s: &str, phase: &str) -> String {
@@ -703,14 +700,10 @@ mod tests {
         let keep = |text: &str, s: &str| {
             let mut sp = spec(s);
             sp.keep_source = true;
-            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!("caravan-keep-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = crate::testutil::TempDir::new("keep");
             let f = dir.join("cpanfile");
             std::fs::write(&f, text).unwrap();
-            let r = edit(&f, text, &crate::perl::which("perl").unwrap(), &[("runtime".into(), sp)], &[]);
-            let _ = std::fs::remove_dir_all(&dir);
-            r
+            edit(&f, text, &crate::perl::which("perl").unwrap(), &[("runtime".into(), sp)], &[])
         };
         assert_eq!(keep("requires 'Foo', '< 2', mirror => 'https://pan.example/';  # pinned\n", "Foo>=2").unwrap(), "requires 'Foo', '2', mirror => 'https://pan.example/';  # pinned\n");
         assert_eq!(keep("requires \"Foo\" => mirror => 'pan';\n", "Foo>=2").unwrap(), "requires \"Foo\", '2', mirror => 'pan';\n");

@@ -442,7 +442,7 @@ impl Engine {
             self.log.log(&format!("-> caravan make leaves this Makefile to {}: {why}\n", self.make));
             return None;
         }
-        let dist = spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let dist = crate::paths::file_name(&spec.cwd);
         job.fail(&format!("{dist}'s Makefile needs a full make, and there's no {} on PATH: {why}", self.make), true);
         Some(Outcome::Failed)
     }
@@ -528,14 +528,7 @@ impl Engine {
         self.log.log("Built blib statically\n");
         let files = crate::static_install::test_files(dir, true);
         if !files.is_empty() {
-            let mut cmd = vec![
-                self.perl.path.to_string_lossy().into_owned(),
-                "-MExtUtils::Command::MM".into(),
-                "-MTest::Harness".into(),
-                "-e".into(),
-                "undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')".into(),
-            ];
-            cmd.extend(files);
+            let cmd = crate::static_install::harness_command(&self.perl.path, &files);
             if !self.test(job, dir, meta, cmd, distname) {
                 return false;
             }
@@ -710,7 +703,7 @@ mod tests {
     #[test]
     fn gnu_make_is_the_steps_make() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("caravan-gnu-make-{}", std::process::id()));
+        let root = crate::testutil::TempDir::new("gnu-make");
         let make = |dir: &str, name: &str, version: &str| {
             let p = root.join(dir).join(name);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -732,7 +725,6 @@ mod tests {
         assert_eq!(name(&["bsd"]), None);
         assert_eq!(name(&["plain"]), None);
         assert_eq!(name(&[]), None);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
 

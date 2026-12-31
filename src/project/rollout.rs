@@ -79,7 +79,7 @@ pub(super) fn check_rollout_target(dir: &Path) -> Result<()> {
 /// A directory next to the lib `real` for a rollout's work: `.local.tmp-<pid>` (the new lib)
 /// and `.local.old-<pid>` (the old entries, during the swap) for local/
 pub(super) fn rollout_scratch(real: &Path, kind: &str) -> PathBuf {
-    let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = crate::paths::file_name(real);
     real.with_file_name(format!(".{name}.{kind}-{}", std::process::id()))
 }
 
@@ -223,8 +223,7 @@ pub(super) fn kept_files(base: &Path) -> Vec<String> {
     }
     let mut kept = vec![];
     for d in ["bin", "man"] {
-        let mut files = vec![];
-        crate::store::walk_files(&base.join(d), &mut files);
+        let files = crate::paths::files_and_links(&base.join(d));
         kept.extend(files.iter().filter_map(|f| f.strip_prefix(base).ok()).map(|r| r.to_string_lossy().into_owned()).filter(|r| !known.contains(r) && !r.ends_with("/.DS_Store")));
     }
     kept
@@ -355,7 +354,7 @@ impl App {
         for (p, r) in arts.iter().zip(results) {
             match r {
                 Ok(files) => {
-                    let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = crate::paths::file_name(p);
                     done.push((name, files.iter().map(|f| f.strip_prefix(&tmp).unwrap_or(f).to_path_buf()).collect()));
                 }
                 Err(e) => {
@@ -417,8 +416,7 @@ mod tests {
 
     #[test]
     fn rollout_target() {
-        let tmp = std::env::temp_dir().join(format!("caravan-rollout-target-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = crate::testutil::TempDir::new("rollout-target");
         let w = |p: &str, s: &str| {
             let p = tmp.join(p);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -450,6 +448,5 @@ mod tests {
         assert!(check_rollout_target(&tmp).is_ok(), "{:?}", check_rollout_target(&tmp));
         w("share/mine", "");
         assert!(check_rollout_target(&tmp).unwrap_err().to_string().contains("share/mine"));
-        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

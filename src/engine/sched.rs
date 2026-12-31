@@ -109,7 +109,7 @@ impl Drop for Extra<'_> {
 
 impl Sched {
     fn lock(&self) -> std::sync::MutexGuard<'_, Queues> {
-        self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::sync::lock(&self.q)
     }
 
     /// A new task, starting with `cont`
@@ -282,7 +282,7 @@ impl Engine {
             }));
             if let Err(p) = ran {
                 let said = panic_message(&*p).to_string();
-                let lost = !self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done.contains_key(&id);
+                let lost = !crate::sync::lock(&self.state).done.contains_key(&id);
                 let failed = lost
                     && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         Job::new(&self.log).fail(&format!("Installing {module} failed: caravan panicked between its steps ({said}). This is a bug in caravan."), true);
@@ -359,7 +359,7 @@ impl Engine {
                 Next::Wait(work, mut ids, cont) => {
                     ids.sort_unstable();
                     ids.dedup();
-                    let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let st = crate::sync::lock(&self.state);
                     ids.retain(|i| !st.done.contains_key(i));
                     if !ids.is_empty() {
                         self.sched.park(work, &ids, cont);
@@ -378,7 +378,7 @@ impl Engine {
                 Next::Cpu(work, kind, cont) => {
                     let dir = work.dir.clone().unwrap_or_default();
                     let (level, rank) = self.cpu_priority(work.id, work.urgent, &dir, kind);
-                    crate::trace::mark(|| format!("wait {} chain={rank}ms", trace_name(&dir)));
+                    crate::trace::mark(|| format!("wait {} chain={rank}ms", crate::paths::file_name(&dir)));
                     let mut q = self.sched.lock();
                     q.arrivals += 1;
                     let arrival = q.arrivals;

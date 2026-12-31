@@ -463,7 +463,7 @@ mod unix {
     }
 
     fn now_secs() -> i64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+        crate::clock::now_secs() as i64
     }
 
     /// ExtUtils::Install::_mkpath($dir, 0, $mode): make it, or check it can be written to
@@ -631,8 +631,7 @@ mod tests {
     #[test]
     fn perl_calls() {
         // a file named perl that's there stands in for one
-        let dir = std::env::temp_dir().join(format!("caravan-make-perl-call-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TempDir::new("make-perl-call");
         std::fs::write(dir.join("perl"), "").unwrap();
         let perl = dir.join("perl").to_string_lossy().into_owned();
         let perl = perl.as_str();

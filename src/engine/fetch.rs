@@ -452,14 +452,12 @@ mod tests {
 
     #[test]
     fn place_cached_twice_keeps_the_cache() {
-        let d = std::env::temp_dir().join(format!("caravan-place-cached-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testutil::TempDir::new("place-cached");
         let (c, dest) = (d.join("cache.tar.gz"), d.join("Foo-1.0.tar.gz"));
         std::fs::write(&c, b"archive").unwrap();
         place_cached(&c, &dest).unwrap();
         place_cached(&c, &dest).unwrap();
         assert_eq!(std::fs::read(&c).unwrap(), b"archive");
         assert_eq!(std::fs::read(&dest).unwrap(), b"archive");
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -208,7 +208,7 @@ pub(crate) fn check_one_release_each(artifacts: &[&Artifact], core: &HashMap<Str
     for a in artifacts {
         for (pkg, v) in a.provides() {
             let v = v.as_deref().filter(|s| !s.is_empty()).unwrap_or("0");
-            let fits = |v: &str| merged.accepts_module(pkg, if v.is_empty() { "0" } else { v });
+            let fits = |v: &str| merged.accepts_module(pkg, crate::version::or_zero(v));
             let elsewhere = || {
                 core.get(pkg).is_some_and(|c| fits(c))
                     || artifacts.iter().any(|b| b.path != a.path && b.provides().get(pkg).is_some_and(|bv| fits(bv.as_deref().unwrap_or(""))))
@@ -701,7 +701,7 @@ impl<'a> Resolver<'a> {
             // the snapshot's pin is used, so walk again without it
             let ruled_out: Vec<String> = {
                 let subst = self.subst.borrow();
-                self.on_core.borrow().iter().filter(|d| subst.get(*d).is_some_and(|pkgs| pkgs.iter().any(|(p, v)| !r.accepts_module(p, if v.is_empty() { "0" } else { v })))).cloned().collect()
+                self.on_core.borrow().iter().filter(|d| subst.get(*d).is_some_and(|pkgs| pkgs.iter().any(|(p, v)| !r.accepts_module(p, crate::version::or_zero(v))))).cloned().collect()
             };
             if !ruled_out.is_empty() {
                 crate::trace::mark(|| format!("resolver: core ruled out for {ruled_out:?}, walking again"));
@@ -861,7 +861,7 @@ impl<'a> Resolver<'a> {
             // the snapshot's pin this perl's core is used in place of (checked against the
             // final requirements once the pass is done)
             if let Some(d) = dist
-                && self.subst.borrow().get(&d.name).and_then(|pkgs| pkgs.get(module)).is_some_and(|v| Requirement::parse(&want).is_ok_and(|r| r.accepts_str(if v.is_empty() { "0" } else { v })))
+                && self.subst.borrow().get(&d.name).and_then(|pkgs| pkgs.get(module)).is_some_and(|v| Requirement::parse(&want).is_ok_and(|r| r.accepts_str(crate::version::or_zero(v))))
             {
                 self.on_core.borrow_mut().insert(d.name.clone());
                 self.add_edge(parent, Edge { module: module.to_string(), req, phases, to: None });
@@ -873,7 +873,7 @@ impl<'a> Resolver<'a> {
                 // a core module the snapshot's perl had new enough, and this perl doesn't
                 // (Carton #125): the snapshot records no core modules
                 if let Some(core_v) = self.core.get(module) {
-                    let core_v = if core_v.is_empty() { "0" } else { core_v.as_str() };
+                    let core_v = crate::version::or_zero(core_v);
                     bail!(
                         "{module} {} (required by {by}) isn't in cpanfile.snapshot, which doesn't record core modules, and this perl's core has {module} {core_v}: an older perl than the snapshot was made with? It can't be installed with --frozen. Install without --frozen to add it to the snapshot\n",
                         show_req(&want)
@@ -1048,7 +1048,7 @@ impl<'a> Resolver<'a> {
     /// snapshot pins a newer release than core has
     pub(crate) fn should_handle(&self, module: &str, want: &str, dist: Option<&SnapshotDist>) -> bool {
         let Some(core_v) = self.core.get(module) else { return true };
-        let core_v = if core_v.is_empty() { "0" } else { core_v };
+        let core_v = crate::version::or_zero(core_v);
         if !Requirement::parse(want).map(|r| r.accepts_str(core_v)).unwrap_or(false) {
             return true;
         }
@@ -1066,7 +1066,7 @@ impl<'a> Resolver<'a> {
     /// when the cpanfile has none for it, and with the distroprefs document that
     /// applies to its release, or with none when none does: the key the engine gives it
     pub(crate) fn build_ok(&self, a: &Artifact) -> bool {
-        let opts = self.build_opts.iter().find(|(m, _)| a.provides().contains_key(m) || m.replace("::", "-") == a.package().replace("::", "-")).map(|(_, o)| o);
+        let opts = self.build_opts.iter().find(|(m, _)| a.provides().contains_key(m) || crate::module_name::to_dist(m) == crate::module_name::to_dist(a.package())).map(|(_, o)| o);
         let pref = self.prefs.for_pathname(Some(a.pathname()), self.perl);
         a.build_key() == crate::distroprefs::build_key(opts, pref.as_deref()).as_deref()
     }
@@ -1160,8 +1160,8 @@ mod resolver_tests {
                 .iter()
                 .map(|(p, v)| (p.to_string(), if v.is_empty() { serde_json::json!({}) } else { serde_json::json!({ "version": v }) }))
                 .collect();
-            let install = serde_json::json!({ "name": name.replace('-', "::"), "pathname": format!("A/AU/AUTHOR/{distvname}.tar.gz"), "provides": provides });
-            std::fs::write(d.join("blib/meta/install.json"), install.to_string()).unwrap();
+            let install = serde_json::json!({ "name": crate::module_name::from_dist(name), "pathname": format!("A/AU/AUTHOR/{distvname}.tar.gz"), "provides": provides });
+            std::fs::write(d.join(crate::store::INSTALL_JSON), install.to_string()).unwrap();
             let reqs = |r: &[(&str, &str)]| -> serde_json::Value { r.iter().map(|(m, v)| (m.to_string(), serde_json::Value::String(v.to_string()))).collect::<serde_json::Map<_, _>>().into() };
             let meta = serde_json::json!({
                 "name": name, "version": distvname.rsplit_once('-').unwrap().1, "dynamic_config": 0,

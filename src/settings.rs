@@ -31,7 +31,7 @@ struct Inner {
 /// shortcuts: a warning each, once a run, and the run goes on without them
 fn warn_unknown_names(list: &[String], from: &str) {
     static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut warned = crate::sync::lock(&WARNED);
     for name in unknown_names(list) {
         let key = format!("{from}\0{name}");
         if !warned.contains(&key) {
