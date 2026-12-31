@@ -261,6 +261,15 @@ fn date(v: &DeValue) -> Option<String> {
         DeValue::String(s) => s.to_string(),
         _ => return None,
     };
+    is_date(&s).then_some(s)
+}
+
+/// A calendar date written as "YYYY-MM-DD"
+pub(crate) fn is_date(s: &str) -> bool {
+    is_date_opt(s).is_some()
+}
+
+fn is_date_opt(s: &str) -> Option<()> {
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !s.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
         return None;
@@ -274,7 +283,7 @@ fn date(v: &DeValue) -> Option<String> {
         2 => 28,
         _ => return None,
     };
-    (1..=days).contains(&d).then_some(s)
+    (1..=days).contains(&d).then_some(())
 }
 
 /// `[audit]`: `ignore`, a list of `[[audit.ignore]]` entries, each an advisory id and a

@@ -109,8 +109,8 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     // one install at a time per project; `caravan run` waits on it too. Every
     // command that writes the snapshot takes it, and test-deps, which reads it and
     // builds what the suites need, so it never reads a half-written one;
-    // audit --fix updates
-    let writes_snapshot = matches!(cmd.as_str(), "install" | "update" | "prune" | "reinstall" | "add" | "remove" | "test-deps") || cmd == "audit" && args.iter().any(|a| a == "--fix");
+    // audit --fix updates; audit --ack edits caravan.toml, which caravan add -i may put back
+    let writes_snapshot = matches!(cmd.as_str(), "install" | "update" | "prune" | "reinstall" | "add" | "remove" | "test-deps") || cmd == "audit" && (args.iter().any(|a| a == "--fix") || args.first().is_some_and(|a| a == "--ack"));
     // caravan add's arguments and names, before the lock: a bad one leaves nothing behind, not
     // even .caravan/lock
     if cmd == "add"
@@ -127,7 +127,8 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         None
     };
     // a recipe file that doesn't parse: stop, rather than build without its recipes
-    if writes_snapshot && let Err(e) = app.check_prefs() {
+    // (audit --ack builds nothing)
+    if writes_snapshot && !(cmd == "audit" && args.first().is_some_and(|a| a == "--ack")) && let Err(e) = app.check_prefs() {
         return die(e);
     }
     if cmd == "run" {

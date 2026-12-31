@@ -27,12 +27,13 @@
 //! caught by an open range.
 //!
 //! A project's caravan.toml acknowledges single advisories (`[[audit.ignore]]`): an
-//! entry's id isn't reported for any dist, by `caravan audit`, `--fix` or the checks other
+//! entry's id, the advisory's own or one of its CVEs, isn't reported for any dist, by `caravan audit`, `--fix` or the checks other
 //! commands make, and doesn't count toward `caravan audit`'s exit status; `caravan audit` says
 //! how many it hid, and `--json` lists them. An entry's `until` date is UTC, and its
 //! acknowledgement ends as that date starts: from then on the advisory reports again,
 //! saying the acknowledgement expired. An entry whose id affects no snapshot dist is
-//! warned about (once both feeds were read), not an error.
+//! warned about (once both feeds were read), not an error. `caravan audit --ack ID` adds an
+//! entry: a CVE id it's given is written as the advisory's own id.
 
 use crate::version::{is_lax, Version};
 use anyhow::{anyhow, Result};
@@ -184,6 +185,14 @@ pub fn merge(release: Vec<Advisory>, live: Vec<Advisory>) -> Vec<Advisory> {
     let ids: HashSet<String> = live.iter().map(|a| a.id.clone()).collect();
     let cves: HashSet<(String, String)> = live.iter().flat_map(|a| a.cves.iter().map(|c| (a.dist.clone(), c.clone()))).collect();
     let mut out = live;
+    // the release file's CVEs for the same id stay: caravan.toml may name the advisory by one
+    for a in out.iter_mut() {
+        for c in release.iter().filter(|r| r.id == a.id).flat_map(|r| &r.cves) {
+            if !a.cves.contains(c) {
+                a.cves.push(c.clone());
+            }
+        }
+    }
     for a in out.iter_mut().filter(|a| a.fixed.is_empty()) {
         let same = |r: &&Advisory| r.id == a.id || r.dist == a.dist && r.cves.iter().any(|c| a.cves.contains(c));
         if let Some(r) = release.iter().filter(same).find(|r| r.affected == a.affected) {
@@ -319,6 +328,14 @@ pub struct Ack {
     pub at: String,
 }
 
+impl Ack {
+    /// The entry names the advisory: its id, or one of its CVEs (so an entry written as a
+    /// CVE still matches once the advisory has a CPANSA id)
+    pub fn names(&self, a: &Advisory) -> bool {
+        self.id == a.id || a.cves.contains(&self.id)
+    }
+}
+
 #[derive(Default)]
 pub struct Data {
     pub advisories: BTreeMap<String, Vec<Advisory>>,
@@ -428,7 +445,7 @@ impl Data {
     /// severe first
     pub fn affecting(&self, dist: &str, version: &str) -> Vec<&Advisory> {
         let mut found = self.affecting_all(dist, version);
-        found.retain(|a| self.acknowledged(&a.id).is_none());
+        found.retain(|a| self.acknowledged(a).is_none());
         found
     }
 
@@ -439,14 +456,39 @@ impl Data {
         found
     }
 
-    /// caravan.toml's acknowledgement of advisory `id`, while in effect (before its `until`)
-    pub fn acknowledged(&self, id: &str) -> Option<&Ack> {
-        self.acks.iter().find(|a| a.id == id && a.until.as_ref().is_none_or(|u| self.today < *u))
+    /// caravan.toml's acknowledgement of advisory `a`, while in effect (before its `until`):
+    /// of several, the one that lasts longest (no `until` first)
+    pub fn acknowledged(&self, a: &Advisory) -> Option<&Ack> {
+        self.acks.iter().filter(|k| k.names(a) && k.until.as_ref().is_none_or(|u| self.today < *u)).max_by_key(|k| (k.until.is_none(), k.until.clone()))
     }
 
-    /// caravan.toml's acknowledgement of advisory `id`, once its `until` has come
-    pub fn expired(&self, id: &str) -> Option<&Ack> {
-        self.acks.iter().find(|a| a.id == id && a.until.as_ref().is_some_and(|u| self.today >= *u))
+    /// caravan.toml's acknowledgement of advisory `a`, once its `until` has come (none while
+    /// another entry for it is in effect)
+    pub fn expired(&self, a: &Advisory) -> Option<&Ack> {
+        if self.acknowledged(a).is_some() {
+            return None;
+        }
+        // the one that ended last: the advisory reports from then on
+        self.acks.iter().filter(|k| k.names(a) && k.until.as_ref().is_some_and(|u| self.today >= *u)).max_by(|x, y| x.until.cmp(&y.until))
+    }
+
+    /// The advisories affecting a snapshot dist that `id` names (an advisory id or a CVE, or
+    /// a pattern of one where `*` is any text: `CPANSA-Net-Server-*`), with the dist's name and
+    /// version
+    pub fn named_in<'a>(&'a self, snapshot: &crate::snapshot::Snapshot, id: &str) -> Vec<(&'a Advisory, String, String)> {
+        let mut out = vec![];
+        for d in &snapshot.dists {
+            let (dist, version) = dist_version(d);
+            if dist.is_empty() {
+                continue;
+            }
+            for a in self.affecting_all(&dist, &version) {
+                if id_matches(id, &a.id) || a.cves.iter().any(|c| id_matches(id, c)) {
+                    out.push((a, dist.clone(), version.clone()));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -470,10 +512,10 @@ pub fn acknowledged<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) ->
             continue;
         }
         for a in data.affecting_all(&dist, &version) {
-            if data.acks.iter().any(|k| k.id == a.id) {
-                seen.insert(a.id.as_str());
+            for k in data.acks.iter().filter(|k| k.names(a)) {
+                seen.insert(k.id.as_str());
             }
-            if let Some(ack) = data.acknowledged(&a.id) {
+            if let Some(ack) = data.acknowledged(a) {
                 acked.push(Acked { dist: dist.clone(), version: version.clone(), pathname: d.pathname.clone(), advisory: a, ack });
             }
         }
@@ -498,6 +540,37 @@ pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot, id
     }
     let ids: Vec<String> = acked.iter().map(|a| format!("{} ({} {})", a.advisory.id, a.dist, a.version)).collect();
     Some(format!("{line}: {}", ids.join(", ")))
+}
+
+/// `id` is `pattern`, where a `*` in the pattern is any text
+pub fn id_matches(pattern: &str, id: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = id.strip_prefix(first) else { return false };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else { return rest.is_empty() };
+    for p in middle {
+        match rest.find(p) {
+            Some(i) => rest = &rest[i + p.len()..],
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+/// caravan.toml's text `old` with an `[[audit.ignore]]` entry for each of `ids` added at its
+/// end, a blank line before each
+pub fn with_acks(old: &str, ids: &[&str], reason: &str, until: Option<&str>) -> String {
+    let s = crate::indexes::toml_string;
+    let mut text = old.to_string();
+    for id in ids {
+        text.push_str(if text.is_empty() || text.ends_with("\n\n") { "" } else if text.ends_with('\n') { "\n" } else { "\n\n" });
+        text.push_str(&format!("[[audit.ignore]]\nid = {}\nreason = {}\n", s(id), s(reason)));
+        if let Some(u) = until {
+            text.push_str(&format!("until = {}\n", s(u)));
+        }
+    }
+    text
 }
 
 /// A snapshot dist's name and version (`SnapshotDist::info`)
@@ -581,7 +654,7 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
     if json_out {
         let adv_json = |a: &Advisory| {
             let mut v = a.to_json();
-            if let Some(k) = data.expired(&a.id) {
+            if let Some(k) = data.expired(a) {
                 v["acknowledgement_expired"] = json!(k.until);
             }
             v
@@ -637,7 +710,7 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&
             println!("  affected: {}{fixed}", a.affected.join(" or "));
             // no reference URL: an advisory's first one is often a source file, and its IDs
             // find it; --json has them all
-            if let Some(k) = data.expired(&a.id) {
+            if let Some(k) = data.expired(a) {
                 println!("  its acknowledgement in caravan.toml expired on {}", k.until.as_deref().unwrap_or_default());
             }
         }
@@ -860,10 +933,78 @@ mod tests {
         // C's until is today: it reports again as the day starts
         let ids: Vec<&str> = data.affecting("Foo", "1.0").iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["C"]);
-        assert!(data.acknowledged("B").is_some() && data.acknowledged("C").is_none());
-        assert_eq!(data.expired("C").and_then(|k| k.until.as_deref()), Some("2027-06-29"));
-        assert!(data.expired("A").is_none() && data.expired("B").is_none());
+        let by = |id: &str| data.advisories["Foo"].iter().find(|a| a.id == id).unwrap();
+        assert!(data.acknowledged(by("B")).is_some() && data.acknowledged(by("C")).is_none());
+        assert_eq!(data.expired(by("C")).and_then(|k| k.until.as_deref()), Some("2027-06-29"));
+        assert!(data.expired(by("A")).is_none() && data.expired(by("B")).is_none());
         let t = today_utc();
         assert!(t.len() == 10 && t.as_str() > "2026-01-01", "{t}");
+    }
+
+    #[test]
+    fn acknowledged_by_cve() {
+        let adv = |id: &str, cves: &[&str]| Advisory {
+            id: id.into(),
+            dist: "Foo".into(),
+            cves: cves.iter().map(|c| c.to_string()).collect(),
+            severity: None,
+            description: String::new(),
+            reported: None,
+            affected: vec!["<2".into()],
+            fixed: vec![],
+            references: vec![],
+            source: "release",
+        };
+        let ack = |id: &str, until: Option<&str>| Ack { id: id.into(), reason: "r".into(), until: until.map(String::from), at: "caravan.toml:1".into() };
+        let data = Data {
+            advisories: [("Foo".to_string(), vec![adv("CPANSA-Foo-1", &["CVE-2026-1"]), adv("CPANSA-Foo-2", &["CVE-2026-2"])])].into_iter().collect(),
+            acks: vec![ack("CVE-2026-1", None), ack("CVE-2026-2", Some("2026-01-01")), ack("CPANSA-Foo-2", None)],
+            today: "2027-06-29".into(),
+            ..Data::default()
+        };
+        // an entry written as a CVE still names the advisory once it has a CPANSA id
+        assert!(data.affecting("Foo", "1.0").is_empty());
+        let foo2 = &data.advisories["Foo"][1];
+        // the expired CVE entry isn't reported while the CPANSA one is in effect
+        assert_eq!(data.acknowledged(foo2).map(|k| k.id.as_str()), Some("CPANSA-Foo-2"));
+        assert!(data.expired(foo2).is_none());
+    }
+
+    #[test]
+    fn merge_keeps_release_cves() {
+        let adv = |id: &str, cves: &[&str], source: &'static str| Advisory {
+            id: id.into(),
+            dist: "Foo".into(),
+            cves: cves.iter().map(|c| c.to_string()).collect(),
+            severity: None,
+            description: String::new(),
+            reported: None,
+            affected: vec!["<2".into()],
+            fixed: vec![],
+            references: vec![],
+            source,
+        };
+        let m = merge(vec![adv("CPANSA-Foo-1", &["CVE-2026-1", "CVE-2026-2"], "release")], vec![adv("CPANSA-Foo-1", &["CVE-2026-2"], "live")]);
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].source, m[0].cves.clone()), ("live", vec!["CVE-2026-2".to_string(), "CVE-2026-1".to_string()]));
+    }
+
+    #[test]
+    fn id_patterns() {
+        assert!(id_matches("CPANSA-Net-Server-*", "CPANSA-Net-Server-2026-124290"));
+        assert!(!id_matches("CPANSA-Net-Server-*", "CPANSA-Net-Server2-2026-1") && !id_matches("CPANSA-Net-*", "CVE-2026-1"));
+        assert!(id_matches("CVE-2026-1242*", "CVE-2026-124290") && id_matches("*-124290", "CVE-2026-124290"));
+        assert!(id_matches("C*-2026-*0", "CVE-2026-124290") && !id_matches("C*-2026-*1", "CVE-2026-124290"));
+        assert!(id_matches("CVE-1", "CVE-1") && !id_matches("CVE-1", "CVE-12") && !id_matches("A*A", "A"));
+        assert_eq!(with_acks("", &["A", "B"], "r", None), "[[audit.ignore]]\nid = \"A\"\nreason = \"r\"\n\n[[audit.ignore]]\nid = \"B\"\nreason = \"r\"\n");
+    }
+
+    #[test]
+    fn ack_entry_text() {
+        let e = "[[audit.ignore]]\nid = \"CPANSA-Foo-1\"\nreason = \"say \\\"no\\\"\"\n";
+        assert_eq!(with_acks("", &["CPANSA-Foo-1"], "say \"no\"", None), e);
+        assert_eq!(with_acks("[perl]\ndownload = false", &["CPANSA-Foo-1"], "say \"no\"", None), format!("[perl]\ndownload = false\n\n{e}"));
+        assert_eq!(with_acks("# c\n", &["CPANSA-Foo-1"], "say \"no\"", None), format!("# c\n\n{e}"));
+        assert_eq!(with_acks("# c\n\n", &["X"], "r", Some("2027-06-30")), "# c\n\n[[audit.ignore]]\nid = \"X\"\nreason = \"r\"\nuntil = \"2027-06-30\"\n");
     }
 }

@@ -234,6 +234,21 @@ impl App {
     /// `caravan audit [--json] [--offline]`: exits 1 when a dist is affected
     pub(super) fn cmd_audit(&self, args: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `caravan install` first\n"))?;
+        // the main CLI passes --ack, --reason and --until first, each with its value
+        if args.first().is_some_and(|a| a == "--ack") {
+            let (mut ack, mut offline) = (BTreeMap::new(), false);
+            let mut it = args.iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--ack" | "--reason" | "--until" => {
+                        ack.insert(a.as_str(), it.next().cloned().unwrap_or_default());
+                    }
+                    "--offline" => offline = true,
+                    _ => {}
+                }
+            }
+            return self.cmd_audit_ack(&snapshot, &ack["--ack"], ack.get("--reason").map_or("", |r| r.as_str()), ack.get("--until").map(|u| u.as_str()), offline);
+        }
         if args.iter().any(|a| a == "--fix") {
             return self.cmd_audit_fix(&snapshot, args.iter().any(|a| a == "--force"));
         }
@@ -245,6 +260,102 @@ impl App {
         if crate::audit::run(&snapshot, &data, archives.as_ref(), json, short)? {
             std::io::Write::flush(&mut std::io::stdout())?;
             std::process::exit(1);
+        }
+        Ok(())
+    }
+
+    /// `caravan audit --ack ID --reason TEXT [--until DATE] [--offline]`: an `[[audit.ignore]]`
+    /// entry added to caravan.toml for an advisory affecting the snapshot. A CVE id is written
+    /// as the advisory's own id, unless it names more than one advisory.
+    fn cmd_audit_ack(&self, snapshot: &Snapshot, id: &str, reason: &str, until: Option<&str>, offline: bool) -> Result<()> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            bail!("--reason is empty: say why the advisory doesn't apply\n");
+        }
+        let today = crate::audit::today_utc();
+        if let Some(u) = until {
+            if !crate::caravan_toml::is_date(u) {
+                bail!("--until must be a date such as 2027-06-30, not {u:?}\n");
+            }
+            if *u <= *today {
+                bail!("--until {u} isn't after today ({today} UTC): the advisory would be reported again at once\n");
+            }
+        }
+        let mut data = self.advisory_data(if offline { crate::audit::Fetch::CachedOnly } else { crate::audit::Fetch::Refresh })?;
+        for m in &data.missing {
+            eprintln!("! {m}: checking with the other source only");
+        }
+        // caravan.toml as it is now, under the project lock: another --ack may have written it
+        let Some(config) = self.ctx.toml() else { bail!("caravan audit --ack needs a project\n") };
+        let path = config.path.clone();
+        let old = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8(b).map_err(|_| anyhow!("{} isn't UTF-8, so it's left as it is\n", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => bail!("{}: {e}\n", path.display()),
+        };
+        let now = crate::caravan_toml::parse(&path, &old).map_err(|e| anyhow!("{e}\n"))?;
+        data.acks = now.audit_ignore.iter().map(|i| crate::audit::Ack { id: i.id.clone(), reason: i.reason.clone(), until: i.until.clone(), at: now.at(i.line) }).collect();
+        let named = data.named_in(snapshot, id);
+        if named.is_empty() {
+            // a known advisory the snapshot's version isn't affected by, or a typo
+            let known: std::collections::BTreeSet<&str> = data.advisories.values().flatten().filter(|a| crate::audit::id_matches(id, &a.id) || a.cves.iter().any(|c| crate::audit::id_matches(id, c))).map(|a| a.dist.as_str()).collect();
+            if !known.is_empty() {
+                let dists: Vec<String> = known.iter().map(|d| match snapshot.dists.iter().map(crate::audit::dist_version).find(|(n, _)| n == d) {
+                    Some((_, v)) => format!("{d} {v} isn't affected"),
+                    None => format!("cpanfile.snapshot has no {d}"),
+                }).collect();
+                bail!("{id} doesn't affect cpanfile.snapshot ({}), so there's nothing to acknowledge\n", dists.join("; "));
+            }
+            let maybe = if data.partial || !data.missing.is_empty() { " (an advisory feed couldn't be read, so it may be in that one)" } else { "" };
+            bail!("{id} isn't a known advisory{maybe}\n");
+        }
+        // a CVE of a bundled library can name advisories of several dists: the ones no entry
+        // names yet
+        let open: Vec<_> = named.iter().filter(|(a, _, _)| !data.acks.iter().any(|k| k.names(a))).collect();
+        if open.is_empty() && id.contains('*') {
+            let n = named.iter().map(|(a, _, _)| a.id.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+            bail!("{} matching {id} {} acknowledged already in caravan.toml\n", if n == 1 { "The 1 advisory".to_string() } else { format!("All {n} advisories") }, if n == 1 { "is" } else { "are" });
+        }
+        if open.is_empty() {
+            // the entry in effect, else the expired one
+            let a = named[0].0;
+            let (k, expired) = match (data.acknowledged(a), data.expired(a)) {
+                (Some(k), _) => (k, String::new()),
+                (None, Some(k)) => (k, format!(", and it expired on {}: change its until there", k.until.as_deref().unwrap_or_default())),
+                (None, None) => unreachable!("an entry names it"),
+            };
+            bail!("{} is acknowledged already, at {}{expired}\n", k.id, k.at);
+        }
+        // each advisory's own id, never the CVE or pattern given: a CVE several advisories
+        // share would also cover the ones it wasn't written for
+        let written: Vec<&str> = open.iter().map(|(a, _, _)| a.id.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let new = crate::audit::with_acks(&old, &written, reason, until);
+        crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan audit --ack would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
+        crate::atomic::write_atomic(&path, &new, false).map_err(|e| anyhow!("{}: {e}\n", path.display()))?;
+        let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let dist_of = |w: &str| open.iter().find(|(a, _, _)| a.id == w).map(|(_, d, v)| format!("{d} {v}")).unwrap_or_default();
+        let again = |them: &str| until.map(|u| format!("caravan audit reports {them} again from {u} (UTC)")).unwrap_or_default();
+        match written.as_slice() {
+            [one] => {
+                let via = if *one != id && !id.contains('*') { format!("{id}, ") } else { String::new() };
+                println!("Acknowledged {one} ({via}{}) in {name}", dist_of(one));
+                if until.is_some() {
+                    println!("{}", again("it"));
+                }
+            }
+            many => {
+                println!("Acknowledged {} advisories in {name}:", many.len());
+                for w in many {
+                    println!("  {w} ({})", dist_of(w));
+                }
+                if until.is_some() {
+                    println!("{}", again("them"));
+                }
+            }
+        }
+        let skipped = named.iter().map(|(a, _, _)| a.id.as_str()).collect::<std::collections::BTreeSet<_>>().len() - written.len();
+        if skipped > 0 {
+            println!("Skipped {skipped} that caravan.toml acknowledges already");
         }
         Ok(())
     }

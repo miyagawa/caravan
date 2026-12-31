@@ -171,6 +171,15 @@ enum Command {
         /// With --fix, also change cpanfile requirements that block a fix
         #[arg(long, requires = "fix")]
         force: bool,
+        /// Acknowledge an advisory in caravan.toml, by its id or CVE (* matches any text)
+        #[arg(long, value_name = "ID", requires = "reason", conflicts_with_all = ["fix", "force", "json", "short"])]
+        ack: Option<String>,
+        /// With --ack, why the advisory doesn't apply (required)
+        #[arg(long, value_name = "TEXT", requires = "ack")]
+        reason: Option<String>,
+        /// With --ack, the date (YYYY-MM-DD, after today) to report the advisory again from
+        #[arg(long, value_name = "DATE", requires = "ack")]
+        until: Option<String>,
         /// Not taken: caravan audit --fix doesn't run dependencies' tests (caravan test-deps does)
         #[arg(long = "test", short = 't', hide = true)]
         test: bool,
@@ -1482,6 +1491,13 @@ fn real_main() -> ExitCode {
     if let Some(e) = stripped_left(&cli.command) {
         return e.print();
     }
+    // clap leaves out `requires` when another option conflicts (`--reason r --fix`): --reason
+    // and --until without --ack would run the audit or the fix
+    if let Command::Audit { ack: None, reason, until, .. } = &cli.command
+        && (reason.is_some() || until.is_some())
+    {
+        return UsageError::missing_required("--ack <ID>", "Usage: caravan audit [OPTIONS]").print();
+    }
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {
         Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
@@ -1547,8 +1563,13 @@ fn real_main() -> ExitCode {
             print_error(no_install_tests("audit --fix"));
             ExitCode::from(2)
         }
-        Command::Audit { json, short, offline, fix, force, .. } => in_project("audit", true, |c| {
+        Command::Audit { json, short, offline, fix, force, ack, reason, until, .. } => in_project("audit", true, |c| {
             let mut a = vec!["audit".to_string()];
+            for (flag, v) in [("--ack", ack), ("--reason", reason), ("--until", until)] {
+                if let Some(v) = v {
+                    a.extend([flag.to_string(), v]);
+                }
+            }
             if fix {
                 a.push("--fix".into());
             }
