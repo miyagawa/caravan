@@ -93,7 +93,7 @@ is $app->exit_code, 0, "acknowledged advisories don't fail the audit" or diag $a
 like $app->stdout, qr/^No open advisories for the \d+ dists in cpanfile\.snapshot\n3 advisories acknowledged in caravan\.toml: /m;
 is $app->stderr, "", "no warning";
 
-$app->run("audit", "--fix");
+$app->run("audit", "fix");
 is $app->exit_code, 0, "nor --fix";
 like $app->stdout, qr/^No dist in cpanfile\.snapshot is affected by an open advisory\n3 advisories acknowledged/m;
 

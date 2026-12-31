@@ -136,10 +136,10 @@ subtest 'no install-time tests: install.test, the test options and CARAVAN_TEST'
     # each command that installs refuses the test options it used to take
     for my $cmd (["install", "-t"], ["install", "--test"], ["install", "--no-test"], ["add", "--no-test", "Test::Needs"],
                  ["update", "--test"], ["update", "--no-test", "Try::Tiny"], ["remove", "--test", "Try::Tiny"], ["remove", "--no-test", "Try::Tiny"],
-                 ["audit", "--fix", "--test"], ["audit", "--fix", "--no-test"], ["run", "--test", "-e1"], ["run", "--no-test", "-e1"]) {
+                 ["audit", "fix", "--test"], ["audit", "fix", "--no-test"], ["audit", "--fix", "--test"], ["run", "--test", "-e1"], ["run", "--no-test", "-e1"]) {
         $app->run(@$cmd);
         is $app->exit_code, 2, "caravan @$cmd: exit 2";
-        my $name = $cmd->[0] eq 'audit' ? 'audit --fix' : $cmd->[0];
+        my $name = $cmd->[0] eq 'audit' ? 'audit fix' : $cmd->[0];
         like $app->stderr, qr/^error: caravan \Q$name\E $tests/, "caravan @$cmd: says where tests run" or diag $app->stderr;
     }
     $app->run("install", "-f");

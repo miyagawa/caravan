@@ -1221,32 +1221,57 @@ pub(crate) const AUDIT_LONG: &str = "Check cpanfile.snapshot for known security 
 Caravan checks the CPAN Security Group's advisories, downloading them again when
 they've changed. It exits with status 1 if any issues remain. --short prints one
 line for each affected distribution: how many advisories it has, by severity.
---fix ignores --json, --short and --offline; the index and cooldown options
-apply to --fix.
+caravan audit fix installs the releases that fix them, and caravan audit ack
+acknowledges the ones that don't apply.
 
 If caravan.toml has verify-pause-signatures = true, Caravan also checks the
 checksums in cpanfile.snapshot.sha256 against PAUSE's signed CHECKSUMS files. It
 exits with status 1 if one is wrong or isn't signed, or if the release was
 deleted from CPAN. It lists the ones it can't check, for example when
-www.cpan.org can't be reached. --fix leaves this check out.
+www.cpan.org can't be reached. caravan audit fix and ack leave this check out.
 
 caravan update and caravan list --outdated check advisories too, and caravan
 diff reads the cached copy. Set CARAVAN_NO_AUDIT=1 to turn those checks off;
 caravan audit still runs. An [[audit.ignore]] entry in caravan.toml (id, reason,
-until) acknowledges one advisory (see caravan-toml(5)). --ack ID --reason TEXT
-adds one for an advisory affecting the snapshot, and exits 0 once it's written.
-If you give it a CVE, Caravan writes the id of each advisory that has it. If the
-ID has a *, such as CPANSA-Net-Server-*, Caravan writes an entry for each
-matching advisory that has none yet. caravan.toml never holds the pattern, so
-advisories published later are still reported. --until DATE must be after
-today (UTC). Like --fix, --ack leaves out the checksum check.";
+until) acknowledges one advisory (see caravan-toml(5)); caravan audit ack adds
+them.";
+
+pub(crate) const AUDIT_FIX_LONG: &str = "Install the releases that fix the snapshot's advisories, as the cpanfile allows.
+
+caravan audit fix updates each affected distribution whose newer release fixes
+an advisory, within the cpanfile's requirements and the cooldown. --force also
+changes a cpanfile requirement that keeps a fix out. It leaves out the
+advisories caravan.toml acknowledges, and exits with status 1 while any
+advisory stays open.";
+
+pub(crate) const AUDIT_FIX_EXAMPLES: &str = "Examples:
+  caravan audit fix
+  caravan audit fix --force     Also widen cpanfile requirements that block a fix";
+
+pub(crate) const AUDIT_ACK_LONG: &str = "Acknowledge advisories in caravan.toml, so caravan audit stops reporting them.
+
+caravan audit ack adds an [[audit.ignore]] entry to caravan.toml for each
+advisory that ID names, affects the snapshot and has no entry yet, creating the
+file if needed. ID is an advisory id, a CVE, or a pattern where * matches any
+text, such as CPANSA-Net-Server-*. Caravan writes each advisory's own id, and
+never the pattern, so advisories published later are still reported. --reason
+says why the advisory doesn't apply. From the --until date on (UTC), caravan
+audit reports the advisory again; it must be after today.
+
+If ID names no advisory affecting the snapshot, or each one it names has an
+entry already, caravan audit ack changes nothing and exits with status 1. It
+exits with status 0 once it has written the entries.";
+
+pub(crate) const AUDIT_ACK_EXAMPLES: &str = "Examples:
+  caravan audit ack CPANSA-Foo-2024-01 --reason \"we never call Foo::parse\"
+  caravan audit ack CVE-2024-1234 --reason \"not exposed\" --until 2027-06-30
+  caravan audit ack 'CPANSA-Net-Server-*' --reason \"behind our own proxy\"";
 
 pub(crate) const AUDIT_EXAMPLES: &str = "Examples:
   caravan audit
   caravan audit --short         One line for each affected distribution
-  caravan audit --fix           Install fixes and report what still needs attention
-  caravan audit --ack CPANSA-Foo-2024-01 --reason \"we never call Foo::parse\"
-  caravan audit --ack 'CPANSA-Net-Server-*' --reason \"not exposed\"";
+  caravan audit fix             Install fixes and report what still needs attention
+  caravan audit ack 'CPANSA-Net-Server-*' --reason \"not exposed\"";
 
 pub(crate) const TREE_LONG: &str = "Show which modules the project needs and what they depend on.
 
@@ -1720,7 +1745,7 @@ mod tests {
         for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "prune", "remove", "run", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
             want.push(format!("caravan-{c}.1"));
         }
-        for (c, subs) in [("lib", &["info", "install", "list", "look", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
+        for (c, subs) in [("audit", &["ack", "fix"][..]), ("lib", &["info", "install", "list", "look", "uninstall"]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
             want.extend(subs.iter().map(|s| format!("caravan-{c}-{s}.1")));
         }
         let (mut got, mut want) = (names.clone(), want);

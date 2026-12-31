@@ -154,8 +154,10 @@ enum Command {
         cf: CpanfileArg,
     },
     /// Check cpanfile.snapshot for known security issues
-    #[command(long_about = help::AUDIT_LONG, after_long_help = help::AUDIT_EXAMPLES)]
+    #[command(long_about = help::AUDIT_LONG, after_long_help = help::AUDIT_EXAMPLES, args_conflicts_with_subcommands = true)]
     Audit {
+        #[command(subcommand)]
+        cmd: Option<AuditCommand>,
         /// Print affected distributions and advisories as JSON
         #[arg(long)]
         json: bool,
@@ -165,22 +167,13 @@ enum Command {
         /// Read advisories from the cache
         #[arg(long)]
         offline: bool,
-        /// Install fixes allowed by the cpanfile
-        #[arg(long)]
+        /// caravan audit fix, as 1.0 spelt it
+        #[arg(long, hide = true)]
         fix: bool,
-        /// With --fix, also change cpanfile requirements that block a fix
-        #[arg(long, requires = "fix")]
+        /// caravan audit fix --force, as 1.0 spelt it
+        #[arg(long, requires = "fix", hide = true)]
         force: bool,
-        /// Acknowledge an advisory in caravan.toml, by its id or CVE (* matches any text)
-        #[arg(long, value_name = "ID", requires = "reason", conflicts_with_all = ["fix", "force", "json", "short"])]
-        ack: Option<String>,
-        /// With --ack, why the advisory doesn't apply (required)
-        #[arg(long, value_name = "TEXT", requires = "ack")]
-        reason: Option<String>,
-        /// With --ack, the date (YYYY-MM-DD, after today) to report the advisory again from
-        #[arg(long, value_name = "DATE", requires = "ack")]
-        until: Option<String>,
-        /// Not taken: caravan audit --fix doesn't run dependencies' tests (caravan test-deps does)
+        /// Not taken: caravan audit fix doesn't run dependencies' tests (caravan test-deps does)
         #[arg(long = "test", short = 't', hide = true)]
         test: bool,
         #[arg(long, hide = true)]
@@ -390,6 +383,47 @@ pub(crate) struct ProjectInstallArgs {
     index: help::IndexOpts,
     #[command(flatten)]
     cf: CpanfileArg,
+}
+
+/// `caravan audit fix` and `caravan audit ack`
+#[derive(Subcommand)]
+enum AuditCommand {
+    /// Install the releases that fix the snapshot's advisories, as the cpanfile allows
+    #[command(long_about = help::AUDIT_FIX_LONG, after_long_help = help::AUDIT_FIX_EXAMPLES)]
+    Fix {
+        /// Also change cpanfile requirements that block a fix
+        #[arg(long)]
+        force: bool,
+        /// Not taken: caravan audit fix doesn't run dependencies' tests (caravan test-deps does)
+        #[arg(long = "test", short = 't', hide = true)]
+        test: bool,
+        #[arg(long, hide = true)]
+        no_test: bool,
+        #[command(flatten)]
+        cooldown: help::CooldownOpts,
+        #[command(flatten)]
+        index: help::IndexOpts,
+        #[command(flatten)]
+        cf: CpanfileArg,
+    },
+    /// Acknowledge advisories in caravan.toml, so caravan audit stops reporting them
+    #[command(long_about = help::AUDIT_ACK_LONG, after_long_help = help::AUDIT_ACK_EXAMPLES)]
+    Ack {
+        /// The advisory: its id, a CVE, or a pattern where * matches any text
+        #[arg(value_name = "ID")]
+        id: String,
+        /// Why the advisory doesn't apply
+        #[arg(long, value_name = "TEXT", required = true)]
+        reason: String,
+        /// The date (YYYY-MM-DD, after today) to report the advisory again from
+        #[arg(long, value_name = "DATE")]
+        until: Option<String>,
+        /// Read advisories from the cache
+        #[arg(long)]
+        offline: bool,
+        #[command(flatten)]
+        cf: CpanfileArg,
+    },
 }
 
 /// `--cpanfile FILE`, for the project commands clap parses (the others take it out of their
@@ -905,7 +939,12 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
 
 /// The commands that pick versions and take `--cooldown`
 fn takes_cooldown(argv: &[String]) -> bool {
-    argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "list" | "info" | "lib" | "test-deps" | "audit"))
+    argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "list" | "info" | "lib" | "test-deps" | "audit")) && !audit_ack(argv)
+}
+
+/// `caravan audit ack`, which picks no versions: clap refuses an index or cooldown option
+fn audit_ack(argv: &[String]) -> bool {
+    argv.get(1).is_some_and(|c| c == "audit") && argv.get(2).is_some_and(|c| c == "ack")
 }
 
 /// Whether the command may pick versions, so the cooldown in effect is checked at startup:
@@ -956,7 +995,8 @@ fn take_cooldown(argv: Vec<String>) -> Result<Vec<String>, String> {
 /// and `--default-index`: not `exec` and `run`, whose arguments are the command's
 fn takes_indexes(argv: &[String]) -> bool {
     match argv.get(1).map(String::as_str) {
-        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "list" | "info" | "test-deps" | "audit" | "package" | "diff") => true,
+        Some("audit") => !audit_ack(argv),
+        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "list" | "info" | "test-deps" | "package" | "diff") => true,
         Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade" | "look" | "info")),
         _ => false,
     }
@@ -1073,6 +1113,7 @@ fn stripped_left(cmd: &Command) -> Option<UsageError> {
     let (path, index, cooldown): (&[&str], Option<&help::IndexOpts>, Option<&help::CooldownOpts>) = match cmd {
         Command::Install(a) => (&["install"], Some(&a.index), Some(&a.cooldown)),
         Command::List { index, cooldown, .. } => (&["list"], Some(index), Some(cooldown)),
+        Command::Audit { cmd: Some(AuditCommand::Fix { index, cooldown, .. }), .. } => (&["audit", "fix"], Some(index), Some(cooldown)),
         Command::Audit { index, cooldown, .. } => (&["audit"], Some(index), Some(cooldown)),
         Command::Info { index, cooldown, .. } => (&["info"], Some(index), Some(cooldown)),
         Command::Lib { cmd: libs::LibCommand::Info(a) } => (&["lib", "info"], Some(a.index()), Some(a.cooldown())),
@@ -1491,16 +1532,10 @@ fn real_main() -> ExitCode {
     if let Some(e) = stripped_left(&cli.command) {
         return e.print();
     }
-    // clap leaves out `requires` when another option conflicts (`--reason r --fix`): --reason
-    // and --until without --ack would run the audit or the fix
-    if let Command::Audit { ack: None, reason, until, .. } = &cli.command
-        && (reason.is_some() || until.is_some())
-    {
-        return UsageError::missing_required("--ack <ID>", "Usage: caravan audit [OPTIONS]").print();
-    }
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {
         Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
+        Command::Audit { cmd: Some(AuditCommand::Fix { cf, .. } | AuditCommand::Ack { cf, .. }), .. } => cf.cpanfile.clone(),
         Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Info { cf, .. } | Command::Look { cf, .. } | Command::Package { cf, .. } => cf.cpanfile.clone(),
         _ => None,
     });
@@ -1559,17 +1594,31 @@ fn real_main() -> ExitCode {
             }
             project::run_from_main_cli(c, a)
         }),
-        Command::Audit { test, no_test, .. } if test || no_test => {
-            print_error(no_install_tests("audit --fix"));
+        Command::Audit { test, no_test, .. } | Command::Audit { cmd: Some(AuditCommand::Fix { test, no_test, .. }), .. } if test || no_test => {
+            print_error(no_install_tests("audit fix"));
             ExitCode::from(2)
         }
-        Command::Audit { json, short, offline, fix, force, ack, reason, until, .. } => in_project("audit", true, |c| {
-            let mut a = vec!["audit".to_string()];
-            for (flag, v) in [("--ack", ack), ("--reason", reason), ("--until", until)] {
-                if let Some(v) = v {
-                    a.extend([flag.to_string(), v]);
-                }
+        // the project side takes them as arguments: --ack ID --reason TEXT [--until DATE]
+        // first, or --fix [--force]
+        Command::Audit { cmd: Some(AuditCommand::Ack { id, reason, until, offline, .. }), .. } => in_project("audit", true, |c| {
+            let mut a: Vec<String> = ["audit", "--ack", &id, "--reason", &reason].map(String::from).to_vec();
+            if let Some(u) = until {
+                a.extend(["--until".to_string(), u]);
             }
+            if offline {
+                a.push("--offline".into());
+            }
+            project::run_from_main_cli(c, a)
+        }),
+        Command::Audit { cmd: Some(AuditCommand::Fix { force, .. }), .. } => in_project("audit", true, |c| {
+            let mut a = vec!["audit".to_string(), "--fix".to_string()];
+            if force {
+                a.push("--force".into());
+            }
+            project::run_from_main_cli(c, a)
+        }),
+        Command::Audit { json, short, offline, fix, force, .. } => in_project("audit", true, |c| {
+            let mut a = vec!["audit".to_string()];
             if fix {
                 a.push("--fix".into());
             }
