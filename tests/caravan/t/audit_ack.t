@@ -55,7 +55,7 @@ my $before = $toml->slurp;
 for my $case (
     [["CPANSA-Try-Tiny-9001", "--reason", "again"], qr{^error: CPANSA-Try-Tiny-9001 is acknowledged already, at \S+/caravan\.toml:2$}m, "acknowledged already"],
     [["CVE-2026-9001", "--reason", "again"], qr{^error: CPANSA-Try-Tiny-9001 is acknowledged already}m, "acknowledged already, by its CVE"],
-    [["CPANSA-Nope-1", "--reason", "r"], qr/^error: CPANSA-Nope-1 isn't an advisory affecting cpanfile\.snapshot/m, "an id that affects nothing"],
+    [["CPANSA-Nope-1", "--reason", "r"], qr/^error: CPANSA-Nope-1 isn't a known advisory$/m, "an id that names no advisory"],,
     [["CPANSA-Try-Tiny-9002", "--reason", "  "], qr/^error: --reason is empty/m, "an empty reason"],
     [["CPANSA-Try-Tiny-9002", "--reason", "r", "--until", "2020-01-01"], qr/^error: --until 2020-01-01 isn't after today/m, "an until that has passed"],
     [["CPANSA-Try-Tiny-9002", "--reason", "r", "--until", "2027-02-30"], qr/^error: --until must be a date such as 2027-06-30, not "2027-02-30"$/m, "an until that isn't a date"],
@@ -86,6 +86,7 @@ $feeds->child('release.json')->spew("{}\n");
 $app->run("audit", "--ack", "CPANSA-Try-Tiny-9002", "--reason", "not used", "--until", "2099-12-31", "--offline");
 $feeds->child('release.json')->spew($release);
 is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr/\ncaravan audit reports it again from 2099-12-31 \(UTC\)\n\z/, "says when it's reported again";
 is $toml->slurp, qq{# reviewed by the security team\n[perl]\ndownload = false\n\n$before\n[[audit.ignore]]\nid = "CPANSA-Try-Tiny-9002"\nreason = "not used"\nuntil = "2099-12-31"\n};
 
 # an advisory with only a CVE id keeps it
@@ -116,13 +117,13 @@ $feeds->child('live.json')->spew("{}\n");
 $toml->spew(qq{[[audit.ignore]]\nid = "CPANSA-Try-Tiny-9003"\nreason = "r"\n});
 $app->run("audit", "--ack", "CVE-2026-5000", "--reason", "not built with it");
 is $app->exit_code, 0 or diag $app->stderr;
-like $app->stdout, qr/^Acknowledged CPANSA-Test-Fatal-9100 \(CVE-2026-5000, Test-Fatal [\d.]+\) in caravan\.toml\n\z/, "the advisory still open";
+like $app->stdout, qr/^Acknowledged CPANSA-Test-Fatal-9100 \(CVE-2026-5000, Test-Fatal [\d.]+\) in caravan\.toml\nSkipped 1 that caravan\.toml acknowledges already\n\z/, "the advisory still open";
 $app->run("audit", "--ack", "CVE-2026-5000", "--reason", "again");
 like $app->stderr, qr/^error: CPANSA-(?:Try-Tiny-9003|Test-Fatal-9100) is acknowledged already/m, "then all are";
 # with none acknowledged, each advisory's own id: never the shared CVE
 $toml->remove;
 $app->run("audit", "--ack", "CVE-2026-5000", "--reason", "not built with it");
-like $app->stdout, qr/^Acknowledged 2 advisories \(CVE-2026-5000, Test-Fatal [\d.]+, Try-Tiny 0\.31\) in caravan\.toml\n\z/;
+like $app->stdout, qr/^Acknowledged 2 advisories in caravan\.toml:\n  CPANSA-Test-Fatal-9100 \(Test-Fatal [\d.]+\)\n  CPANSA-Try-Tiny-9003 \(Try-Tiny 0\.31\)\n\z/, "lists each";
 is_deeply [$toml->slurp =~ /^id = "(.*)"$/mg], ["CPANSA-Test-Fatal-9100", "CPANSA-Try-Tiny-9003"], "each advisory's id";
 
 
@@ -140,13 +141,15 @@ JSON
 $toml->spew(qq{[[audit.ignore]]\nid = "CPANSA-Try-Tiny-2026-2"\nreason = "r"\n});
 $app->run("audit", "--ack", "CPANSA-Try-Tiny-*", "--reason", "sandboxed");
 is $app->exit_code, 0 or diag $app->stderr;
-is $app->stdout, "Acknowledged 2 advisories (Try-Tiny 0.31) in caravan.toml\n";
+is $app->stdout, "Acknowledged 2 advisories in caravan.toml:\n  CPANSA-Try-Tiny-2026-1 (Try-Tiny 0.31)\n  CPANSA-Try-Tiny-2026-3 (Try-Tiny 0.31)\nSkipped 1 that caravan.toml acknowledges already\n";
 is $toml->slurp, qq{[[audit.ignore]]\nid = "CPANSA-Try-Tiny-2026-2"\nreason = "r"\n\n[[audit.ignore]]\nid = "CPANSA-Try-Tiny-2026-1"\nreason = "sandboxed"\n\n[[audit.ignore]]\nid = "CPANSA-Try-Tiny-2026-3"\nreason = "sandboxed"\n};
 $app->run("audit");
 like $app->stdout, qr/^- \[\w+\] CPANSA-Test-Fatal-2026-1/m, "another dist's advisory is still reported";
 $app->run("audit", "--ack", "CPANSA-Try-Tiny-*", "--reason", "again");
-like $app->stderr, qr/^error: caravan\.toml acknowledges every advisory CPANSA-Try-Tiny-\* matches already \(3 of them\)$/m, "then all are";
+like $app->stderr, qr/^error: All 3 advisories matching CPANSA-Try-Tiny-\* are acknowledged already in caravan\.toml$/m, "then all are";
 $app->run("audit", "--ack", "CPANSA-Nope-*", "--reason", "r");
-like $app->stderr, qr/^error: CPANSA-Nope-\* isn't an advisory affecting/m, "a pattern that names nothing";
+like $app->stderr, qr/^error: CPANSA-Nope-\* isn't a known advisory$/m, "a pattern that names nothing";
+$app->run("audit", "--ack", "CPANSA-Try-Tiny-2020-9", "--reason", "r");
+like $app->stderr, qr/^error: CPANSA-Try-Tiny-2020-9 doesn't affect cpanfile\.snapshot \(Try-Tiny 0\.31 isn't affected\), so there's nothing to acknowledge$/m, "an advisory the snapshot's version isn't affected by";
 
 done_testing;

@@ -175,10 +175,10 @@ enum Command {
         #[arg(long, value_name = "ID", requires = "reason", conflicts_with_all = ["fix", "force", "json", "short"])]
         ack: Option<String>,
         /// With --ack, why the advisory doesn't apply (required)
-        #[arg(long, value_name = "TEXT", requires = "ack", conflicts_with_all = ["fix", "force", "json", "short"])]
+        #[arg(long, value_name = "TEXT", requires = "ack")]
         reason: Option<String>,
         /// With --ack, the date (YYYY-MM-DD, after today) to report the advisory again from
-        #[arg(long, value_name = "DATE", requires = "ack", conflicts_with_all = ["fix", "force", "json", "short"])]
+        #[arg(long, value_name = "DATE", requires = "ack")]
         until: Option<String>,
         /// Not taken: caravan audit --fix doesn't run dependencies' tests (caravan test-deps does)
         #[arg(long = "test", short = 't', hide = true)]
@@ -1490,6 +1490,13 @@ fn real_main() -> ExitCode {
     // -i in a cluster): an error, never a value that's then ignored
     if let Some(e) = stripped_left(&cli.command) {
         return e.print();
+    }
+    // clap leaves out `requires` when another option conflicts (`--reason r --fix`): --reason
+    // and --until without --ack would run the audit or the fix
+    if let Command::Audit { ack: None, reason, until, .. } = &cli.command
+        && (reason.is_some() || until.is_some())
+    {
+        return UsageError::missing_required("--ack <ID>", "Usage: caravan audit [OPTIONS]").print();
     }
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {

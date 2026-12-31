@@ -297,14 +297,24 @@ impl App {
         data.acks = now.audit_ignore.iter().map(|i| crate::audit::Ack { id: i.id.clone(), reason: i.reason.clone(), until: i.until.clone(), at: now.at(i.line) }).collect();
         let named = data.named_in(snapshot, id);
         if named.is_empty() {
+            // a known advisory the snapshot's version isn't affected by, or a typo
+            let known: std::collections::BTreeSet<&str> = data.advisories.values().flatten().filter(|a| crate::audit::id_matches(id, &a.id) || a.cves.iter().any(|c| crate::audit::id_matches(id, c))).map(|a| a.dist.as_str()).collect();
+            if !known.is_empty() {
+                let dists: Vec<String> = known.iter().map(|d| match snapshot.dists.iter().map(crate::audit::dist_version).find(|(n, _)| n == d) {
+                    Some((_, v)) => format!("{d} {v} isn't affected"),
+                    None => format!("cpanfile.snapshot has no {d}"),
+                }).collect();
+                bail!("{id} doesn't affect cpanfile.snapshot ({}), so there's nothing to acknowledge\n", dists.join("; "));
+            }
             let maybe = if data.partial || !data.missing.is_empty() { " (an advisory feed couldn't be read, so it may be in that one)" } else { "" };
-            bail!("{id} isn't an advisory affecting cpanfile.snapshot, so there's nothing to acknowledge{maybe}\n");
+            bail!("{id} isn't a known advisory{maybe}\n");
         }
         // a CVE of a bundled library can name advisories of several dists: the ones no entry
         // names yet
         let open: Vec<_> = named.iter().filter(|(a, _, _)| !data.acks.iter().any(|k| k.names(a))).collect();
         if open.is_empty() && id.contains('*') {
-            bail!("caravan.toml acknowledges every advisory {id} matches already ({} of them)\n", named.len());
+            let n = named.iter().map(|(a, _, _)| a.id.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+            bail!("{} matching {id} {} acknowledged already in caravan.toml\n", if n == 1 { "The 1 advisory".to_string() } else { format!("All {n} advisories") }, if n == 1 { "is" } else { "are" });
         }
         if open.is_empty() {
             // the entry in effect, else the expired one
@@ -322,22 +332,31 @@ impl App {
         let new = crate::audit::with_acks(&old, &written, reason, until);
         crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan audit --ack would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
         crate::atomic::write_atomic(&path, &new, false).map_err(|e| anyhow!("{}: {e}\n", path.display()))?;
-        let mut what: Vec<String> = vec![];
-        if !written.contains(&id) && !id.contains('*') {
-            what.push(id.to_string());
-        }
-        for (_, dist, version) in &open {
-            let d = format!("{dist} {version}");
-            if !what.contains(&d) {
-                what.push(d);
+        let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let dist_of = |w: &str| open.iter().find(|(a, _, _)| a.id == w).map(|(_, d, v)| format!("{d} {v}")).unwrap_or_default();
+        let again = |them: &str| until.map(|u| format!("caravan audit reports {them} again from {u} (UTC)")).unwrap_or_default();
+        match written.as_slice() {
+            [one] => {
+                let via = if *one != id && !id.contains('*') { format!("{id}, ") } else { String::new() };
+                println!("Acknowledged {one} ({via}{}) in {name}", dist_of(one));
+                if until.is_some() {
+                    println!("{}", again("it"));
+                }
+            }
+            many => {
+                println!("Acknowledged {} advisories in {name}:", many.len());
+                for w in many {
+                    println!("  {w} ({})", dist_of(w));
+                }
+                if until.is_some() {
+                    println!("{}", again("them"));
+                }
             }
         }
-        let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        let shown = match written.as_slice() {
-            [one] => one.to_string(),
-            many => format!("{} advisories", many.len()),
-        };
-        println!("Acknowledged {shown} ({}) in {name}", what.join(", "));
+        let skipped = named.iter().map(|(a, _, _)| a.id.as_str()).collect::<std::collections::BTreeSet<_>>().len() - written.len();
+        if skipped > 0 {
+            println!("Skipped {skipped} that caravan.toml acknowledges already");
+        }
         Ok(())
     }
 
