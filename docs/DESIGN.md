@@ -104,7 +104,13 @@ context.rs              Ctx: per-install project context, settings, perl, and fe
 caravan_toml.rs            caravan.toml parser, allowlist validation, and precedence helpers (pick, env_bool)
 settings.rs             Settings: disable, perl.download, cooldown, timeouts, retries, index-max-age
 options.rs              Options: what a project's builder and caravan lib install ask of the engine
-engine.rs               builder: the tasks of a run (resolve, fetch, dependencies, configure, build, test), import into the artifact repository
+engine.rs               builder: a run's options, state and report
+engine/tasks.rs         tasks: one per module or dist asked for, from the request to its outcome
+engine/build.rs         one dist's build, step by step: unpack, configure, dependencies, make, record
+engine/deps.rs          a build's dependencies: read from its metadata, asked for, and waited on
+engine/checks.rs        whether a module or perl already satisfies a requirement
+engine/artifacts.rs     builds in the artifact repository: reuse, and import of a new one (`save_meta`)
+engine/priority.rs      which build runs next, by how long it's expected to take and what waits on it
 engine/sched.rs         task scheduler on a fixed worker pool
 engine/lookahead.rs     I/O lookahead for fetching and unpacking declared META requires
 engine/fetch.rs         a release's download, the download cache, vendor/cache archives, unpack
