@@ -65,7 +65,7 @@ mkdir /home/ci/work && tar -xf /in/src.tar -C /home/ci/work && cd /home/ci/work 
 P542=/opt/hostedtoolcache/perl/5.42.2/x64/bin
 P524=/opt/hostedtoolcache/perl/5.24.4/x64/bin
 export PATH="$P542:$PATH"
-scratch=$(sed -n 's/^ *SCRATCH_PERL_VERSION: *"\([^"]*\)".*/\1/p' .github/workflows/ci.yml | head -1)
+scratch=$(sed -n 's/^ *SCRATCH_PERL_VERSION: *"\([^"]*\)".*/\1/p' .github/workflows/{suites,ci}.yml 2>/dev/null | head -1)
 scratch=${scratch:-5.36.0.1}
 summary=/out/summary.txt
 : > "$summary"

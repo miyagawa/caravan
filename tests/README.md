@@ -36,6 +36,10 @@ A whole suite (`t` among prove's arguments, and no single `.t` file) runs its sl
 first, by the times prove saved in `tests/.tmp/<suite>.prove` the last time (`--state=slow,save`),
 so a long file doesn't start last and run on alone. Remove the file to go back to name order.
 
+If you set `CARAVAN_TEST_SHARD=2/3`, `tests/bin/prove` runs the second of three parts of each
+whole suite: every third test file in name order, starting from the second. CI runs the
+parts on separate machines (`.github/workflows/ci.yml`).
+
 The real tools come from `CARAVAN_TEST_CPANM`, `CARAVAN_TEST_CARMEL` and `CARAVAN_TEST_CPM` (optionally with
 `*_LIB`, a `:`-separated list of lib dirs for a checkout's lib/ and its deps), or from PATH. cpanm defaults to the fatpacked
 `~/dev/cpanminus/App-cpanminus/cpanm`, the version the tests were written for.
