@@ -407,6 +407,7 @@ for my $rel (qw(requires recommends suggests conflicts)) {
         die "Usage: feature 'identifier', 'Description' => sub { ... }" . main::_at(0);
     }
     die "feature can't be declared inside an osname block: write osname inside the feature" . main::_at(0) if $in_osname;
+    die "feature can't be declared inside a mirror block: give the requirements the mirror option" . main::_at(0) if defined $mirror_block;
     my($f) = grep { $_->{name} eq $id } @{$r{features}};
     push @{$r{features}}, $f = { name => $id, prereqs => {} } unless $f;
     $f->{description} = defined $desc ? $desc : $id;
@@ -417,8 +418,9 @@ for my $rel (qw(requires recommends suggests conflicts)) {
 *mirror = sub {
     my($url, @rest) = @_;
     die "mirror needs a URL" . main::_at(0) unless defined $url && !ref $url && $url ne '';
+    # it applies to every requirement (or those in its block), so it's written at the top level
+    die "mirror can be used only at the top level of a cpanfile" . main::_at(0) if $in_on || $feature || $scoped;
     if (@rest == 1 && ref $rest[0] eq 'CODE') {
-        die "mirror '" . main::_shown($url) . "' inside the block of mirror '" . main::_shown($mirror_block) . "'" . main::_at(0) if defined $mirror_block && $mirror_block ne $url;
         local $mirror_block = $url;
         local $scoped = 1;
         return $rest[0]->();
@@ -432,6 +434,7 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     my $at = main::_at(0);
     die "osname takes a name or an array reference of names, and a code reference: osname [ 'darwin', 'freebsd' ] => sub { ... }$at"
         unless @_ == 2 && ref $_[1] eq 'CODE' && (ref $_[0] eq '' || ref $_[0] eq 'ARRAY');
+    die "osname can't be used inside another osname block: give the platforms in one$at" if $in_osname;
     my($names, $code) = @_;
     my @n = ref $names ? @$names : ($names);
     die "osname needs a platform name$at" if !@n || grep { !defined || ref || $_ eq '' || $_ eq '!' } @n;
@@ -814,6 +817,8 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
             ("osname [] => sub { requires 'A' };", "osname needs a platform name"),
             ("osname '!' => sub { requires 'A' };", "osname needs a platform name"),
             ("osname 'darwin';", "osname takes a name"),
+            ("osname 'NoSuchOS' => sub { osname '!linux' => sub { requires 'A' } };", "osname can't be used inside another osname block: give the platforms in one"),
+            ("osname 'darwin' => sub { osname 'darwin' => sub { requires 'A' } };", "osname can't be used inside another osname block"),
             ("osname 'NoSuchOS' => sub { feature 'f' => sub { requires 'A' } };", "feature can't be declared inside an osname block: write osname inside the feature"),
         ] {
             let e = eval(&format!("\n{text}\n")).unwrap_err().to_string();
@@ -832,9 +837,15 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         for (text, want) in [
             ("mirror 'https://a/', 'https://b/';", "mirror takes one URL: write one mirror line for each"),
             ("mirror;", "mirror needs a URL"),
+            ("on test => sub { mirror 'https://d/' };", "mirror can be used only at the top level of a cpanfile"),
+            ("feature 'f' => sub { mirror 'https://d/' };", "mirror can be used only at the top level"),
+            ("osname 'NoSuchOS' => sub { mirror 'https://d/' };", "mirror can be used only at the top level"),
+            ("mirror 'https://d/' => sub { mirror 'https://e/' };", "mirror can be used only at the top level"),
             ("mirror 'https://d/' => sub { requires 'A', url => 'https://x/A-1.tar.gz' };", "A: mirror can't be given with url (it's in a mirror block)"),
             ("mirror 'https://d/' => sub { requires 'A', mirror => 'https://e/' };", "A: mirror => 'https://e/' inside the block of mirror 'https://d/'"),
-            ("mirror 'https://d/' => sub { mirror 'https://e/' => sub { requires 'A' } };", "mirror 'https://e/' inside the block of mirror 'https://d/'"),
+            ("mirror 'https://d/' => sub { mirror 'https://e/' => sub { requires 'A' } };", "mirror can be used only at the top level of a cpanfile"),
+            ("on test => sub { mirror 'https://d/' => sub { requires 'A' } };", "mirror can be used only at the top level of a cpanfile"),
+            ("mirror 'https://d/' => sub { feature 'f' => sub { requires 'A' } };", "feature can't be declared inside a mirror block"),
         ] {
             let e = eval(&format!("\n{text}\n")).unwrap_err().to_string();
             assert!(e.contains(want) && e.contains("cpanfile line 2."), "{text}: {e}");

@@ -532,7 +532,8 @@ Main CLI project commands search upward from the working directory for `cpanfile
   - a module whose requirements give different sources, or different values of any other option;
   - `mirror` with more than one URL;
   - an `osname` with names as separate arguments, an empty array, or names with and without `!` mixed.
-  - a `feature` inside an `osname` block (an `osname` inside a `feature` is fine).
+  - `osname` or `feature` inside an `osname` block (an `osname` inside a `feature`, `on` or `mirror` block is fine);
+  - `mirror`, with or without a block, anywhere but the top level, and `feature` inside a `mirror` block.
 - **Options per module**: If one requirement on a module gives an option, the option applies to every requirement on it. (Module::CPANfile's `options_for_module` returns the first declaration's options, even when it has none.)
 - **`osname`**: A block runs when `$^O` is one of its names, or, when every name starts with `!`, none of them. Another platform's block runs too, into a throwaway feature, so its mistakes are found on every platform, as Module::CPANfile (which reads every block) finds them. Pin keeping for other OSes still evaluates the whole cpanfile with `$^O` set to each.
 - **`mirror` blocks**: Each requirement in the block gets the block's URL as its `mirror` option. The URL isn't added to the cpanfile's mirrors.

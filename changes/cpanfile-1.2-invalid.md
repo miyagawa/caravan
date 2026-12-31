@@ -2,4 +2,5 @@
   - a module whose requirements give it different sources or options;
   - a requirement with two sources, `ref` without `git`, or `mirror` with `url`, `git` or `path`;
   - `mirror` with more than one URL. Write one `mirror` line for each.
-  - a `feature` inside an `osname` block. Write the `osname` block inside the feature.
+  - `feature` or another `osname` inside an `osname` block. Write the `osname` block inside the feature, and give the platforms in one `osname`.
+  - `mirror` inside an `on`, `feature`, `osname` or `mirror` block. Write it at the top level of the cpanfile.
