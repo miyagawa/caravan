@@ -115,11 +115,17 @@ impl Engine {
             return None;
         }
         crate::trace::mark(|| format!("fetched {name} (ahead)"));
+        // nothing of a forged archive is unpacked, where a good one goes next. The dist's own
+        // fetch gets the same answer, and reports it
+        if dist.pathname.as_ref().is_some_and(|p| self.checks_archive(p, uri)) {
+            let got = crate::perls::sha256_file(&dest).ok()?;
+            self.check_archive(dist, uri, &got)?.ok()?;
+        }
         let udir = self.unpack_dir(name);
         let _ = std::fs::create_dir_all(&udir);
         let dir = {
             let _g = self.unpack_sem.acquire_at(level);
-            crate::unpack::unpack(&dest, &udir, &self.opts.settings).ok()?
+            crate::unpack::unpack(&dest, &udir, &self.opts.settings).inspect_err(|_| _ = std::fs::remove_dir_all(&udir)).ok()?
         };
         crate::trace::mark(|| format!("unpacked {name} (ahead)"));
         Some(dir)

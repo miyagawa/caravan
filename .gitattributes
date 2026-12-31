@@ -1,0 +1,2 @@
+# signed files, kept byte for byte (no CRLF on Windows)
+/src/testdata/CHECKSUMS.* -text

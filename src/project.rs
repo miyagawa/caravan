@@ -1201,6 +1201,9 @@ impl App {
                 engine.check_cached_builds();
             }
             engine.set_integrity(read_integrity(&self.integrity_path())?);
+            if integrity_enabled() && !self.frozen.get() {
+                engine.check_sums(self.only_public(), self.requires_signatures());
+            }
         }
         Ok(Builder { engine, tmp, counted: 0 })
     }
@@ -2011,6 +2014,7 @@ impl App {
             // before anything is written (MySetup, snapshot, local/)
             let arts: Vec<&Artifact> = graph.artifacts().map(|(a, _)| a).collect();
             self.locked_hashes(&arts)?;
+            self.check_signatures(&arts)?;
         }
         Ok(graph)
     }
@@ -2144,7 +2148,8 @@ impl App {
                         lines.push(e);
                     }
                 }
-                bail!("{}", lines.concat());
+                let said = lines.concat();
+                bail!("{said}{}", crate::pause::install_note(&said));
             }
             asked.extend(new.map.iter().map(|(m, v)| (m.clone(), v.clone())));
             let b = match &mut builder {

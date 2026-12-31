@@ -524,7 +524,8 @@ pub fn count(advisories: &[&Advisory]) -> String {
 }
 
 /// `caravan audit [--json] [--offline]`: Ok(true) when a dist is affected
-pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, json_out: bool) -> Result<bool> {
+pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, archives: Option<&Archives>, json_out: bool) -> Result<bool> {
+    let forged = archives.is_some_and(|a| !a.failed.is_empty());
     for m in &data.missing {
         eprintln!("! {m}: checking with the other source only");
     }
@@ -545,8 +546,12 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, json_out: bool) ->
             eprintln!("! {}: audit.ignore {} matches no advisory affecting cpanfile.snapshot; the entry can go", k.at, k.id);
         }
         let acked: Vec<Value> = acked.iter().map(|a| json!({"id": a.advisory.id, "dist": a.dist, "version": a.version, "pathname": a.pathname, "reason": a.ack.reason, "until": a.ack.until})).collect();
-        println!("{}", serde_json::to_string_pretty(&json!({"checked": checked, "affected": dists, "acknowledged": acked, "sources": sources}))?);
-        return Ok(!hits.is_empty());
+        let mut out = json!({"checked": checked, "affected": dists, "acknowledged": acked, "sources": sources});
+        if let Some(a) = archives {
+            out["archives"] = a.to_json();
+        }
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(!hits.is_empty() || forged);
     }
     for (dist, ver, _, adv) in &hits {
         println!("{dist} {ver}");
@@ -588,7 +593,51 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, json_out: bool) ->
     if !src.is_empty() {
         println!("(CPAN Security Group advisories: {})", src.join(", "));
     }
-    Ok(!hits.is_empty())
+    if let Some(a) = archives {
+        a.print();
+    }
+    Ok(!hits.is_empty() || forged)
+}
+
+/// cpanfile.snapshot.sha256's entries against PAUSE's signed CHECKSUMS (`pause`), by pathname
+#[derive(Default)]
+pub struct Archives {
+    /// how many PAUSE signed
+    pub signed: usize,
+    /// not checked, and why
+    pub unchecked: Vec<(String, String)>,
+    /// another hash than PAUSE's, or no signature that says it's right
+    pub failed: Vec<(String, String)>,
+}
+
+impl Archives {
+    fn to_json(&self) -> Value {
+        let why = |l: &[(String, String)]| l.iter().map(|(p, w)| json!({"pathname": p, "reason": w})).collect::<Vec<_>>();
+        json!({"signed": self.signed, "unchecked": why(&self.unchecked), "failed": why(&self.failed)})
+    }
+
+    fn print(&self) {
+        const SHOWN: usize = 10;
+        let archives = |n: usize| if n == 1 { "1 archive".to_string() } else { format!("{n} archives") };
+        let total = self.signed + self.unchecked.len() + self.failed.len();
+        if total == 0 {
+            return;
+        }
+        println!("{} of the {} in cpanfile.snapshot.sha256 {} PAUSE's signed CHECKSUMS", self.signed, archives(total), if self.signed == 1 { "matches" } else { "match" });
+        if !self.unchecked.is_empty() {
+            println!("{} not checked:", archives(self.unchecked.len()));
+            self.unchecked.iter().take(SHOWN).for_each(|(p, w)| println!("  {p}: {w}"));
+            if self.unchecked.len() > SHOWN {
+                println!("  and {} more (--json lists them)", self.unchecked.len() - SHOWN);
+            }
+        }
+        // the ones to act on: all of them
+        if !self.failed.is_empty() {
+            println!("{} FAILED the check:", archives(self.failed.len()));
+            self.failed.iter().for_each(|(p, w)| println!("  {p}: {w}"));
+            print!("{}", self.failed.iter().map(|(_, w)| crate::pause::key_note(w)).find(|n| !n.is_empty()).unwrap_or_default());
+        }
+    }
 }
 
 /// `caravan debug audit-match FILE`: for each dist in a release file and each release version

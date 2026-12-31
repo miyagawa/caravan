@@ -434,15 +434,21 @@ impl Http {
     pub fn with_retries(retries: u32) -> Http {
         static NETRC: std::sync::OnceLock<std::sync::Arc<crate::netrc::Netrc>> = std::sync::OnceLock::new();
         let netrc = NETRC.get_or_init(|| std::sync::Arc::new(crate::netrc::Netrc::load(&|k| std::env::var(k).ok()))).clone();
-        Http::with_env(|k| std::env::var(k).ok(), netrc, retries)
+        Http::with_env(|k| std::env::var(k).ok(), netrc, retries, (30, 120))
     }
 
-    fn with_env(env: impl Fn(&str) -> Option<String>, netrc: std::sync::Arc<crate::netrc::Netrc>, retries: u32) -> Http {
+    /// A client for what a run can do without: one try, and seconds rather than minutes to
+    /// connect and to answer
+    pub fn quick() -> Http {
+        Http::with_env(|k| std::env::var(k).ok(), Default::default(), 0, (5, 10))
+    }
+
+    fn with_env(env: impl Fn(&str) -> Option<String>, netrc: std::sync::Arc<crate::netrc::Netrc>, retries: u32, (connect, read): (u64, u64)) -> Http {
         let builder = || {
             ureq::AgentBuilder::new()
                 .user_agent(concat!("caravan/", env!("CARGO_PKG_VERSION")))
-                .timeout_connect(Duration::from_secs(30))
-                .timeout_read(Duration::from_secs(120))
+                .timeout_connect(Duration::from_secs(connect))
+                .timeout_read(Duration::from_secs(read))
                 .try_proxy_from_env(false)
                 // redirects are followed in `call`, which decides where a login may go
                 .redirects(0)
@@ -1214,7 +1220,7 @@ mod tests {
         let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let env = move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let netrc = std::sync::Arc::new(crate::netrc::Netrc::load(&env));
-        super::Http::with_env(env, netrc, crate::settings::RETRIES)
+        super::Http::with_env(env, netrc, crate::settings::RETRIES, (30, 120))
     }
 
     #[test]

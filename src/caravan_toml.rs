@@ -90,6 +90,8 @@ pub struct Config {
     pub pure_perl: Option<Setting<bool>>,
     /// installs pin the dependencies' test requirements in cpanfile.snapshot
     pub lock_test_deps: Option<Setting<bool>>,
+    /// public CPAN's archives must have PAUSE's signature (`pause`)
+    pub verify_pause_signatures: Option<Setting<bool>>,
     pub perl_download: Option<Setting<bool>>,
     pub keep_perl5lib: Option<Setting<bool>>,
     /// `[[audit.ignore]]`: the advisories the project acknowledges, in file order
@@ -171,6 +173,7 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("index-max-age", "CARAVAN_INDEX_MAX_AGE"),
             ("pure-perl", "CARAVAN_PURE_PERL"),
             ("lock-test-deps", "CARAVAN_LOCK_TEST_DEPS"),
+            ("verify-pause-signatures", "CARAVAN_VERIFY_PAUSE_SIGNATURES"),
         ],
     ),
     ("perl", &[("download", "CARAVAN_NO_PERL_DOWNLOAD")]),
@@ -519,6 +522,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                 ("install", "show-logs") => flag(&mut c.show_logs, &mut errors),
                 ("install", "pure-perl") => flag(&mut c.pure_perl, &mut errors),
                 ("install", "lock-test-deps") => flag(&mut c.lock_test_deps, &mut errors),
+                ("install", "verify-pause-signatures") => flag(&mut c.verify_pause_signatures, &mut errors),
                 ("install", "configure-timeout" | "build-timeout" | "test-timeout") => match val {
                     DeValue::Integer(i) if let Ok(n) = u64::from_str_radix(i.as_str(), i.radix()) => {
                         let s = Some(Setting { value: n, line: kline });
@@ -670,7 +674,8 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 15);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 16);
+        assert_eq!(p("[install]\nverify-pause-signatures = true\n").unwrap().verify_pause_signatures, Some(Setting { value: true, line: 2 }));
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
         assert_eq!(c.build_timeout.map(|s| s.value), Some(0));
@@ -704,7 +709,7 @@ mod tests {
     #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\npure-perl = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/caravan.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps");
+        assert_eq!(e, "/p/caravan.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps, verify-pause-signatures");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");
