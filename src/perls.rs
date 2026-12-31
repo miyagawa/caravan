@@ -22,7 +22,7 @@ pub static AUTO_INSTALL: AtomicBool = AtomicBool::new(false);
 pub static READ_ONLY: AtomicBool = AtomicBool::new(false);
 
 pub fn perls_dir() -> PathBuf {
-    crate::caravan_home().join("perls")
+    crate::dirs::caravan_home().join("perls")
 }
 
 #[derive(Debug, Clone)]
@@ -596,7 +596,7 @@ fn platform_asset() -> Result<String> {
 /// relocatable-perl releases with an asset for this platform, newest first. The API
 /// answer is cached for an hour (unauthenticated GitHub API calls are rate limited).
 pub fn releases() -> Result<Vec<Release>> {
-    let cache = crate::cache_dir().join("perls-releases.json");
+    let cache = crate::dirs::cache_dir().join("perls-releases.json");
     let fresh = std::fs::metadata(&cache).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 3600);
     let body = if fresh {
         std::fs::read_to_string(&cache)?
@@ -855,7 +855,7 @@ pub fn main(args: &[String]) -> Result<()> {
     // (for a command there is: `caravan perl bogus --help` is an unknown command)
     let known = matches!(cmd, "list" | "ls" | "install" | "find" | "which" | "pin" | "uninstall" | "remove");
     if !known && !matches!(cmd, "help" | "-h" | "--help") {
-        return Err(crate::UsageError::unrecognized_subcommand(cmd, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], &crate::help::usage(&["perl"])).into());
+        return Err(crate::errors::UsageError::unrecognized_subcommand(cmd, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], &crate::help::usage(&["perl"])).into());
     }
     if known && rest.iter().any(|a| a == "-h" || a == "--help") {
         let _ = crate::help::print_for(&["perl", cmd], rest);
@@ -935,7 +935,7 @@ pub fn main(args: &[String]) -> Result<()> {
             let mut latest = None;
             let mut path = None;
             if spec != "system" {
-                let cpanfile = crate::find_project().map(|r| r.join("cpanfile")).filter(|f| f.is_file());
+                let cpanfile = crate::locate::find_project().map(|r| r.join("cpanfile")).filter(|f| f.is_file());
                 // a version the cpanfile's `requires 'perl'` rules out isn't downloaded
                 if let Some(cf) = &cpanfile
                     && let Some(v) = parse_version(spec).filter(|v| v.len() >= 3 && find_installed(spec).is_none())
@@ -959,7 +959,7 @@ pub fn main(args: &[String]) -> Result<()> {
             }
             let spec = &latest.unwrap_or_else(|| pin_name(spec));
             // in a project, the pin goes at its root (where caravan looks for it)
-            let file = crate::find_project().unwrap_or_default().join(".perl-version");
+            let file = crate::locate::find_project().unwrap_or_default().join(".perl-version");
             std::fs::write(&file, format!("{spec}\n"))?;
             // as caravan init --perl says it: the perl's path, and the file from here
             let here = std::env::current_dir().ok().is_some_and(|d| file.parent() == Some(d.as_path()));
@@ -992,7 +992,7 @@ pub fn main(args: &[String]) -> Result<()> {
             let _ = crate::help::print(&["perl"], cmd != "-h");
             Ok(())
         }
-        c => Err(crate::UsageError::unrecognized_subcommand(c, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], &crate::help::usage(&["perl"])).into()),
+        c => Err(crate::errors::UsageError::unrecognized_subcommand(c, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], &crate::help::usage(&["perl"])).into()),
     }
 }
 

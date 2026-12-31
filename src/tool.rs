@@ -81,7 +81,7 @@ pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
     match cmd {
         ToolCommand::Install { .. } | ToolCommand::Upgrade { .. } if crate::platform::unsupported("caravan tool install").is_some() => {
             // a tool's launcher is a shell script; Windows needs a .bat or an .exe one
-            crate::print_error(format!("{}. Use `caravan lib install`, or a project and `caravan exec`.", crate::platform::unsupported("caravan tool install").unwrap_or_default()));
+            crate::errors::print_error(format!("{}. Use `caravan lib install`, or a project and `caravan exec`.", crate::platform::unsupported("caravan tool install").unwrap_or_default()));
             ExitCode::from(2)
         }
         ToolCommand::Install { module, with, perl, force, pure_perl, .. } => install(&module, &with, perl.as_deref(), force, pure_perl),
@@ -92,7 +92,7 @@ pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
 }
 
 pub(crate) fn tools_dir() -> PathBuf {
-    crate::caravan_home().join("tools")
+    crate::dirs::caravan_home().join("tools")
 }
 
 /// Where launchers go: $CARAVAN_TOOL_BIN_DIR, $CARAVAN_HOME/bin when CARAVAN_HOME is set (tests and
@@ -215,7 +215,7 @@ fn app_hint(name: &str) -> Option<String> {
     let guess = format!("App::{}{}", c.next()?.to_ascii_uppercase(), c.as_str());
     let set = crate::indexes::outside_project();
     let urls = set.download_mirrors();
-    let (http, cache) = (crate::http::Http::with_retries(0), crate::cache_dir());
+    let (http, cache) = (crate::http::Http::with_retries(0), crate::dirs::cache_dir());
     let listed = |m: &str| urls.iter().any(|u| crate::index::mirror_index(&http, &cache, u, std::time::Duration::MAX, true).is_ok_and(|i| i.lookup(m).is_some()));
     (!listed(name) && listed(&guess)).then(|| format!("Did you mean: caravan tool install {guess}"))
 }
@@ -305,7 +305,7 @@ fn discard(staging: &Path) {
 /// `pure_perl`: --pure-perl, or the tool's record (None: the shell's PUREPERL_ONLY=1 decides).
 fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: Option<bool>) -> Result<Built, ExitCode> {
     let fail = |msg: String, code: u8| {
-        crate::print_error(msg);
+        crate::errors::print_error(msg);
         ExitCode::from(code)
     };
     let mut cpanfile = format!("# caravan tool's environment for {spec}\n");
@@ -395,7 +395,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
     if !conflicts.is_empty() && !force {
         crate::event::release_summary(false);
         let list: String = conflicts.iter().map(|c| format!("\n  {c}")).collect();
-        crate::print_error(format!("{} isn't installed: remove these, or use --force to replace them:{list}", b.dist));
+        crate::errors::print_error(format!("{} isn't installed: remove these, or use --force to replace them:{list}", b.dist));
         discard(&b.staging);
         return ExitCode::from(2);
     }
@@ -458,7 +458,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
     // what the build installed, said once the tool is in place; nothing when it isn't
     crate::event::release_summary(res.is_ok());
     if let Err(e) = res {
-        crate::print_error(format!("installing {} into {}: {e}", b.dist, final_dir.display()));
+        crate::errors::print_error(format!("installing {} into {}: {e}", b.dist, final_dir.display()));
         discard(&b.staging);
         return ExitCode::from(1);
     }
@@ -505,7 +505,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
 fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
     let dir = tools_dir();
     std::fs::create_dir_all(&dir).and_then(|_| crate::atomic::FileLock::take(&dir.join(".lock"))).map_err(|e| {
-        crate::print_error(format!("{}: {e}", dir.display()));
+        crate::errors::print_error(format!("{}: {e}", dir.display()));
         ExitCode::from(1)
     })
 }
@@ -513,7 +513,7 @@ fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
 fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_perl: bool) -> ExitCode {
     let spec = normalize(spec);
     if let Err(e) = crate::script::with_line(&spec) {
-        crate::print_error(e.replace("--with ", ""));
+        crate::errors::print_error(e.replace("--with ", ""));
         return ExitCode::from(2);
     }
     let module = module_of(&spec).to_string();
@@ -522,7 +522,7 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_pe
     let perl = match Perl::find_unpinned(perl) {
         Ok(p) => p,
         Err(e) => {
-            crate::print_error(format!("{e:#}"));
+            crate::errors::print_error(format!("{e:#}"));
             return ExitCode::from(1);
         }
     };
@@ -627,7 +627,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
     let p = match perl {
         Some(p) => Perl::find_unpinned(Some(p)),
         None if !t.perl_path().is_file() => {
-            crate::print_error(format!("{}'s perl {} is gone: caravan tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist()));
+            crate::errors::print_error(format!("{}'s perl {} is gone: caravan tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist()));
             return ExitCode::from(1);
         }
         None => Perl::detect_cached(&t.perl_path()).and_then(Perl::check_minimum),
@@ -635,7 +635,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
     let p = match p {
         Ok(p) => p,
         Err(e) => {
-            crate::print_error(format!("{e:#}"));
+            crate::errors::print_error(format!("{e:#}"));
             return ExitCode::from(1);
         }
     };
@@ -700,7 +700,7 @@ fn uninstall(all: bool, force: bool, names: &[String]) -> ExitCode {
         if t.dir.starts_with(tools_dir())
             && let Err(e) = std::fs::remove_dir_all(&t.dir)
         {
-            crate::print_error(format!("{}: {e}", t.dir.display()));
+            crate::errors::print_error(format!("{}: {e}", t.dir.display()));
             code = ExitCode::from(1);
             continue;
         }

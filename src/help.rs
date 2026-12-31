@@ -1,6 +1,6 @@
 //! The main CLI's help, in one place: `caravan CMD -h` (short), `caravan CMD --help` and
 //! `caravan help CMD` (long), and the man pages (`caravan generate man DIR`) all come from the
-//! clap definitions here and in main.rs, libs.rs and tool.rs.
+//! clap definitions here and in cli.rs, libs.rs and tool.rs.
 //!
 //! Some commands parse their own arguments (add, remove, update, prune, diff, test-deps, exec, run,
 //! perl): clap can't say what they take (caravan run's script arguments, add's `--test` that
@@ -325,7 +325,7 @@ enum PerlHelp {
 /// The main CLI's clap command with the help of every command: what `-h`, `--help`,
 /// `caravan help` and the man pages show
 pub(crate) fn command() -> clap::Command {
-    let mut cmd = crate::Cli::command();
+    let mut cmd = crate::cli::Cli::command();
     // the commands keep their order when mut_subcommand moves one to the end
     let names: Vec<String> = cmd.get_subcommands().map(|s| s.get_name().to_string()).collect();
     for (i, n) in names.iter().enumerate() {
@@ -351,7 +351,7 @@ pub(crate) fn command() -> clap::Command {
             }
         });
     }
-    crate::fix_usage(cmd)
+    crate::cli::fix_usage(cmd)
 }
 
 /// The command at `path` (`["lib", "install"]`; aliases too)
@@ -400,15 +400,15 @@ pub(crate) fn options(path: &[&str]) -> Vec<String> {
 }
 
 /// A usage error for an option the command at `path` doesn't take
-pub(crate) fn unexpected(arg: &str, path: &[&str]) -> crate::UsageError {
+pub(crate) fn unexpected(arg: &str, path: &[&str]) -> crate::errors::UsageError {
     let known = options(path);
-    crate::UsageError::unexpected(arg, &known.iter().map(String::as_str).collect::<Vec<_>>(), &usage(path))
+    crate::errors::UsageError::unexpected(arg, &known.iter().map(String::as_str).collect::<Vec<_>>(), &usage(path))
 }
 
 /// A usage error for a command at `path` given none of the arguments it needs (`what`:
 /// as its usage names them, `<MODULE>...`)
-pub(crate) fn missing(what: &str, path: &[&str]) -> crate::UsageError {
-    crate::UsageError::missing_required(what, &usage(path))
+pub(crate) fn missing(what: &str, path: &[&str]) -> crate::errors::UsageError {
+    crate::errors::UsageError::missing_required(what, &usage(path))
 }
 
 /// The main CLI's commands that have a man page: (path, man page name)
@@ -444,7 +444,7 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
     if let [w, extra, ..] = words
         && (w == "env" || w == "toml")
     {
-        return crate::UsageError::unexpected(extra, &[], &format!("Usage: {} help {w}", crate::NAME)).print();
+        return crate::errors::UsageError::unexpected(extra, &[], &format!("Usage: {} help {w}", crate::NAME)).print();
     }
     if let [w] = words
         && let Some((section, doc)) = match w.as_str() {
@@ -466,12 +466,12 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
     for w in words {
         // `caravan help install bogus`: install has no commands
         if c.get_subcommands().next().is_none() {
-            return crate::UsageError::unexpected(w, &[], &format!("Usage: {} help [COMMAND]...", crate::NAME)).print();
+            return crate::errors::UsageError::unexpected(w, &[], &format!("Usage: {} help [COMMAND]...", crate::NAME)).print();
         }
         let names: Vec<String> = c.get_subcommands().filter(|s| !s.is_hide_set()).map(|s| s.get_name().to_string()).collect();
         let usage = c.render_usage().to_string();
         let Some(sub) = c.find_subcommand_mut(w) else {
-            return crate::UsageError::unrecognized_subcommand(w, &names.iter().map(String::as_str).collect::<Vec<_>>(), &usage).print();
+            return crate::errors::UsageError::unrecognized_subcommand(w, &names.iter().map(String::as_str).collect::<Vec<_>>(), &usage).print();
         };
         path.push(sub.get_name().to_string());
         // a front end's help is its own short page
@@ -510,7 +510,7 @@ pub(crate) fn generate_main(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                crate::print_error(format!("can't write the man pages into {dir}: {e}"));
+                crate::errors::print_error(format!("can't write the man pages into {dir}: {e}"));
                 ExitCode::from(1)
             }
         },
@@ -1703,7 +1703,7 @@ mod tests {
     fn help_command_is_valid() {
         // clap's own checks, which release builds skip
         super::command().debug_assert();
-        crate::cli_command().debug_assert();
+        crate::cli::cli_command().debug_assert();
     }
 
     #[test]

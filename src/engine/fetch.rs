@@ -29,7 +29,7 @@ pub(super) fn offline_archive(url: &str, pathname: &str) -> Option<PathBuf> {
         let root = v.join("authors/id");
         crate::dist::contained(&root, &root.join(&path)).ok()
     });
-    let root = crate::cache_dir().join("dists");
+    let root = crate::dirs::cache_dir().join("dists");
     let cached = crate::dist::contained(&root, &root.join(cache_namespace(url)).join(&path)).ok();
     vendored.into_iter().chain(cached).find(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() > 0))
 }
@@ -63,7 +63,7 @@ pub(crate) fn url_archive_is(url: &str, pathname: &str, sha256: Option<&str>, va
         None if !url.contains("://") => Some(PathBuf::from(url)),
         None if offline() => offline_archive(url, pathname),
         None => {
-            let root = crate::cache_dir().join("dists");
+            let root = crate::dirs::cache_dir().join("dists");
             crate::dist::contained(&root, &root.join(cache_namespace(url)).join(crate::dist::expand_pause_path(pathname))).ok()
         }
     };

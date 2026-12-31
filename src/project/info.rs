@@ -77,7 +77,7 @@ impl App {
             }
             (None, None) => {
                 let names: Vec<&str> = snapshot.iter().flat_map(|s| s.dists.iter().flat_map(|d| d.provides.keys().map(String::as_str))).collect();
-                let hint = crate::did_you_mean(module, &names).map(|m| format!("\nDid you mean: caravan info {m}")).unwrap_or_default();
+                let hint = crate::errors::did_you_mean(module, &names).map(|m| format!("\nDid you mean: caravan info {m}")).unwrap_or_default();
                 bail!("{module} isn't in this project. caravan lib info {module} looks it up on the index.{hint}\n")
             }
         };

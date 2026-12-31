@@ -217,7 +217,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
             "--develop" | "--dev" => "develop".into(),
             "--build" => "build".into(),
             "--configure" => "configure".into(),
-            "--phase" => it.next().ok_or_else(|| crate::UsageError::missing_value("--phase <NAME>"))?.clone(),
+            "--phase" => it.next().ok_or_else(|| crate::errors::UsageError::missing_value("--phase <NAME>"))?.clone(),
             s if s.starts_with("--phase=") => s["--phase=".len()..].to_string(),
             s if s.starts_with('-') => return Err(unknown_option("add", s)),
             s => {
@@ -235,7 +235,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
         return Err(crate::help::missing("<MODULE>...", &["add"]).into());
     }
     if !matches!(phase.as_str(), "runtime" | "test" | "develop" | "build" | "configure") {
-        return Err(crate::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure").into());
+        return Err(crate::errors::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure").into());
     }
     let mut specs = vec![];
     for a in &raw {
@@ -437,7 +437,7 @@ fn command(app: &App, cmd: &str, args: &[String]) -> Option<Result<()>> {
     })
 }
 
-use crate::{cache_dir, caravan_home};
+use crate::dirs::{cache_dir, caravan_home};
 use crate::context::Ctx;
 
 fn cwd() -> PathBuf {
@@ -605,7 +605,7 @@ impl App {
         self.perl.get_or_init(|| match Perl::find_in(None, Some(&self.ctx)) {
             Ok(p) => p,
             Err(e) => {
-                crate::print_error(format!("{e:#}"));
+                crate::errors::print_error(format!("{e:#}"));
                 std::process::exit(1);
             }
         })
@@ -1021,7 +1021,7 @@ impl App {
         match r {
             Ok(set) => set.as_ref(),
             Err(e) => {
-                crate::print_error(e);
+                crate::errors::print_error(e);
                 std::process::exit(2)
             }
         }
@@ -1615,7 +1615,7 @@ impl App {
         if !args.is_empty() {
             // a usage error, exit 2, as `caravan install Foo` is
             let usage = crate::help::usage(&["prune"]);
-            return Err(crate::UsageError(format!("error: caravan prune takes no modules: it rewrites the whole cpanfile.snapshot. Run `caravan prune` alone\n\n{}\n\nFor more information, try '--help'.\n", usage.lines().next().unwrap_or(&usage))).into());
+            return Err(crate::errors::UsageError(format!("error: caravan prune takes no modules: it rewrites the whole cpanfile.snapshot. Run `caravan prune` alone\n\n{}\n\nFor more information, try '--help'.\n", usage.lines().next().unwrap_or(&usage))).into());
         }
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to prune: run `caravan install` first\n", self.snapshot_name()))?;
         self.prune.set(true);

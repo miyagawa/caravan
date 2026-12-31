@@ -3,7 +3,10 @@
 //! Everything is built into the artifact repository through a staging lib, then the
 //! targets' runtime closure is installed into the lib (`InstallExtra::dest`).
 
-use crate::*;
+use crate::dirs::{cache_dir, caravan_home};
+use crate::errors::print_error;
+use crate::{engine, event, indexes, libs, log, options, perl, store, trace};
+use std::process::ExitCode;
 
 /// What `caravan lib install` installs modules with
 #[derive(Default)]

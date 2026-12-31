@@ -48,7 +48,7 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
             "--write" => r.write = true,
             "--dry-run" => r.dry_run = true,
             "--frozen" => r.frozen = true,
-            "--test" | "--no-test" => return Err(crate::no_install_tests("run")),
+            "--test" | "--no-test" => return Err(crate::cli::no_install_tests("run")),
             "-q" | "--quiet" => r.quiet = true,
             "-v" | "--verbose" => r.verbose += 1,
             "-vv" => r.verbose += 2,
@@ -203,7 +203,7 @@ fn env_dir(cpanfile: &str) -> PathBuf {
         None => h.update(path_perl().as_bytes()),
     }
     let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    crate::caravan_home().join("scripts").join(hex)
+    crate::dirs::caravan_home().join("scripts").join(hex)
 }
 
 /// The PATH perl, as a script environment's name: its path, version and archname ("" when
@@ -266,7 +266,7 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         match with_line(spec) {
             Ok(l) => cpanfile.push_str(&l),
             Err(e) => {
-                crate::print_error(&e);
+                crate::errors::print_error(&e);
                 return ExitCode::from(2);
             }
         }
@@ -277,27 +277,27 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         match crate::scan::cpanfile_lines(&a.added) {
             Ok(l) => cpanfile.push_str(&l),
             Err(e) => {
-                crate::print_error(&e);
+                crate::errors::print_error(&e);
                 return ExitCode::from(2);
             }
         }
     }
     let dir = env_dir(&cpanfile);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        crate::print_error(format!("{}: {e}", dir.display()));
+        crate::errors::print_error(format!("{}: {e}", dir.display()));
         return ExitCode::from(1);
     }
     // one install at a time per environment: a second run waits, then finds it installed
     let _lock = match crate::atomic::FileLock::take(&dir.join(".lock")) {
         Ok(l) => l,
         Err(e) => {
-            crate::print_error(format!("{}: {e}", dir.display()));
+            crate::errors::print_error(format!("{}: {e}", dir.display()));
             return ExitCode::from(1);
         }
     };
     let env = dir.join(".caravan/env.json");
     if let Err(e) = write_cpanfile(&dir, &cpanfile) {
-        crate::print_error(&e);
+        crate::errors::print_error(&e);
         return ExitCode::from(1);
     }
     if r.refresh {
@@ -324,7 +324,7 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         if let Some(p) = &perl
             && let Err(e) = check_with_perl(&r.with, p, "the script runs with perl")
         {
-            crate::print_error(e);
+            crate::errors::print_error(e);
             return ExitCode::from(1);
         }
         let code = install_for(&ctx, perl, block.is_none() && r.with.is_empty() && auto.as_ref().is_none_or(|a| a.added.is_empty()));
@@ -485,7 +485,7 @@ pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
     let target = match write_target(r) {
         Ok(t) => t,
         Err(e) => {
-            crate::print_error(&e);
+            crate::errors::print_error(&e);
             return ExitCode::from(2);
         }
     };
@@ -516,7 +516,7 @@ pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            crate::print_error(&e);
+            crate::errors::print_error(&e);
             ExitCode::from(1)
         }
     }
@@ -534,7 +534,7 @@ pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
 pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     let p = project.project();
     let fail = |msg: String, code: u8| {
-        crate::print_error(msg);
+        crate::errors::print_error(msg);
         ExitCode::from(code)
     };
     let (Ok(cpanfile_text), Ok(snapshot_bytes)) = (std::fs::read_to_string(&p.cpanfile), std::fs::read(&p.snapshot)) else {
@@ -663,7 +663,7 @@ fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_
         h.update(b"\0");
     }
     let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    crate::caravan_home().join("scripts").join(hex)
+    crate::dirs::caravan_home().join("scripts").join(hex)
 }
 
 /// What the environment `--with` adds to a project must keep: every dist the project's
@@ -757,7 +757,7 @@ impl Builds {
 pub(crate) fn perl_for(target: &str, script: bool) -> Vec<String> {
     let path = Path::new(target);
     let file = path.is_file();
-    let perl = script || (file && caravan_shebang(path).is_some()) || crate::runs_with_perl(target);
+    let perl = script || (file && caravan_shebang(path).is_some()) || crate::script::runs_with_perl(target);
     if !perl {
         vec![]
     } else if file && !perl_shebang(path) {
@@ -825,7 +825,7 @@ pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     args.extend(RUN_VERBOSITY.get().into_iter().flatten().cloned());
     let cwd = std::env::current_dir().ok();
     if let Err(e) = std::env::set_current_dir(&dir) {
-        crate::print_error(format!("{}: {e}", dir.display()));
+        crate::errors::print_error(format!("{}: {e}", dir.display()));
         return ExitCode::from(1);
     }
     use std::io::Write;
@@ -839,6 +839,26 @@ pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         let _ = std::env::set_current_dir(c);
     }
     code
+}
+
+/// `caravan run X`: X goes to the project's perl when it's a perl switch (-e, -MFoo), a .pl or
+/// .t file, or a file starting with a perl #! (which may name another perl); otherwise it's a
+/// command, as with exec
+fn runs_with_perl(arg: &str) -> bool {
+    if arg.starts_with('-') {
+        return true;
+    }
+    let path = std::path::Path::new(arg);
+    if !path.is_file() {
+        return false;
+    }
+    if matches!(path.extension().and_then(|e| e.to_str()), Some("pl" | "t")) {
+        return true;
+    }
+    let mut head = [0u8; 128];
+    let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+    let first = String::from_utf8_lossy(&head[..n]);
+    first.starts_with("#!") && first.lines().next().is_some_and(|l| l.contains("perl"))
 }
 
 #[cfg(test)]

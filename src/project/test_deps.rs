@@ -26,14 +26,14 @@ impl TestDepsArgs {
         let mut it = args.iter();
         while let Some(a) = it.next() {
             if a == "--timeout" {
-                let v = it.next().ok_or_else(|| crate::UsageError::missing_value("--timeout <SECONDS>"))?;
-                let secs: u64 = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--timeout <SECONDS>", "it's a number of seconds"))?;
+                let v = it.next().ok_or_else(|| crate::errors::UsageError::missing_value("--timeout <SECONDS>"))?;
+                let secs: u64 = v.parse().map_err(|_| crate::errors::UsageError::invalid_value(v, "--timeout <SECONDS>", "it's a number of seconds"))?;
                 timeout = Some(secs).filter(|s| *s > 0).map(std::time::Duration::from_secs);
             } else if a == "-j" || a == "--jobs" {
-                let v = it.next().ok_or_else(|| crate::UsageError::missing_value("--jobs <JOBS>"))?;
-                jobs = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
+                let v = it.next().ok_or_else(|| crate::errors::UsageError::missing_value("--jobs <JOBS>"))?;
+                jobs = v.parse().map_err(|_| crate::errors::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
             } else if let Some(v) = a.strip_prefix("-j") {
-                jobs = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
+                jobs = v.parse().map_err(|_| crate::errors::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
             } else if a == "--frozen" {
                 frozen = true;
             } else if a.starts_with('-') {
@@ -43,7 +43,7 @@ impl TestDepsArgs {
             }
         }
         if frozen && !ctx.lock_test_deps() {
-            return Err(anyhow::Error::new(crate::UsageError::message("caravan test-deps --frozen needs lock-test-deps = true in caravan.toml: test requirements aren't pinned otherwise")));
+            return Err(anyhow::Error::new(crate::errors::UsageError::message("caravan test-deps --frozen needs lock-test-deps = true in caravan.toml: test requirements aren't pinned otherwise")));
         }
         Ok(TestDepsArgs { jobs, only, frozen, timeout })
     }
@@ -152,7 +152,7 @@ impl App {
         // directories of this run's own, as an engine run's are
         let workdir = crate::engine::new_run_dir(&caravan_home().join("work"), "test-deps-", now)?;
         // CARAVAN_LOG_DIR: the logs there, the suites' workspaces in the work directory
-        let logdir = match crate::log_dir() {
+        let logdir = match crate::dirs::log_dir() {
             Some(d) => crate::engine::new_run_dir(&d, "test-deps-", now).with_context(|| format!("CARAVAN_LOG_DIR: can't make a directory in {}", d.display()))?,
             None => workdir.clone(),
         };

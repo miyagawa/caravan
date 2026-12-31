@@ -498,7 +498,7 @@ pub fn open_dir_lock(dir: &Path) -> std::io::Result<File> {
     use sha2::{Digest, Sha256};
     let real = std::fs::canonicalize(dir)?;
     let key: String = Sha256::digest(real.to_string_lossy().to_lowercase().as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
-    let locks = crate::caravan_home().join("locks");
+    let locks = crate::dirs::caravan_home().join("locks");
     std::fs::create_dir_all(&locks)?;
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{key}.lock")))
 }

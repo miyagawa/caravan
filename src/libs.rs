@@ -307,7 +307,7 @@ pub(crate) fn main(cmd: LibCommand) -> ExitCode {
 }
 
 fn fail(e: anyhow::Error) -> ExitCode {
-    crate::print_error(format!("{e:#}"));
+    crate::errors::print_error(format!("{e:#}"));
     ExitCode::from(1)
 }
 
@@ -419,16 +419,16 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
     if let Some(dir) = dest.dir() {
         for mark in [".caravan-rollout", ".carmel"] {
             if dir.join(mark).exists() {
-                crate::print_error(format!("{} is a project's local::lib copy ({mark}): the project's next `caravan install` or rollout\nreplaces it, and what caravan lib adds would be lost. Pick another directory.", dir.display()));
+                crate::errors::print_error(format!("{} is a project's local::lib copy ({mark}): the project's next `caravan install` or rollout\nreplaces it, and what caravan lib adds would be lost. Pick another directory.", dir.display()));
                 return Err(ExitCode::from(2));
             }
         }
     }
     if crate::platform::is_root() {
-        let home = crate::caravan_home();
+        let home = crate::dirs::caravan_home();
         let owner = std::fs::metadata(&home).ok().map(|m| crate::platform::owned_by_root(&m));
         if std::env::var_os("SUDO_USER").is_some() && owner.is_some_and(|root| !root) {
-            crate::print_error(format!(
+            crate::errors::print_error(format!(
                 "caravan lib is running under sudo, and {} belongs to another user:\nroot-owned builds would end up in their artifact repository. Run caravan as that user,\nwith -l DIR or a perl you can write to (caravan perl install), or set CARAVAN_HOME for root.",
                 home.display()
             ));
@@ -437,7 +437,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
         eprintln!("! Running as root: modules installed into a system perl can change what its other programs load.");
     }
     if !layout.writable() && !install_nothing {
-        crate::print_error(format!(
+        crate::errors::print_error(format!(
             "can't write to {} (the site library of {})\nInstall into a local::lib, or into a perl of your own:\n  caravan lib install -l ~/perl5 MODULE\n  caravan perl install 5.44 && caravan lib install --perl 5.44 MODULE",
             where_,
             perl.path.display()
@@ -672,18 +672,18 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             let file = format!("{}.pm", m.replace("::", "/"));
             let core = [perl.cfg("privlibexp"), perl.cfg("archlibexp")].iter().filter(|d| !d.is_empty()).any(|d| Path::new(d).join(&file).is_file());
             if core {
-                crate::print_error(format!("{m} is part of perl itself (core): caravan lib uninstall removes only what was installed into {where_}"));
+                crate::errors::print_error(format!("{m} is part of perl itself (core): caravan lib uninstall removes only what was installed into {where_}"));
             } else if [&layout.arch, &layout.lib].iter().any(|d| d.join(&file).is_file()) {
-                crate::print_error(format!("{m} is in {where_}, but with no .packlist: caravan can't tell which files are its"));
+                crate::errors::print_error(format!("{m} is in {where_}, but with no .packlist: caravan can't tell which files are its"));
             } else {
-                crate::print_error(format!("{m} isn't installed in {where_}"));
+                crate::errors::print_error(format!("{m} isn't installed in {where_}"));
             }
             ok = false;
             continue;
         };
         let label = r.dist.clone().unwrap_or_else(|| r.name.clone());
         let Some(packlist) = &r.packlist else {
-            crate::print_error(format!("{label} in {where_} has no .packlist: caravan can't tell which files are its"));
+            crate::errors::print_error(format!("{label} in {where_} has no .packlist: caravan can't tell which files are its"));
             ok = false;
             continue;
         };
@@ -691,7 +691,7 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
         let outside: Vec<&PathBuf> = files.iter().filter(|f| !inside(f, &roots)).collect();
         if !outside.is_empty() {
             let list: String = outside.iter().map(|f| format!("\n  {}", f.display())).collect();
-            crate::print_error(format!("{label}'s .packlist lists files outside {where_}; nothing removed:{list}"));
+            crate::errors::print_error(format!("{label}'s .packlist lists files outside {where_}; nothing removed:{list}"));
             ok = false;
             continue;
         }
@@ -722,7 +722,7 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             if let Err(e) = std::fs::remove_file(f)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                crate::print_error(format!("{}: {e}", f.display()));
+                crate::errors::print_error(format!("{}: {e}", f.display()));
                 failed = true;
             }
         }
@@ -732,7 +732,7 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             if let Err(e) = std::fs::remove_file(packlist)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                crate::print_error(format!("{}: {e}", packlist.display()));
+                crate::errors::print_error(format!("{}: {e}", packlist.display()));
                 failed = true;
             }
             for d in &r.meta {

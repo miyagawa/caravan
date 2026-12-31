@@ -44,7 +44,7 @@ fn target(arg: &str) -> Result<(String, Option<String>), String> {
 /// a private module's name isn't sent to public CPAN unnoticed. The cpanfile is read as
 /// text for its `mirror` lines, never run: `caravan lib` runs no code of the project's.
 fn project_indexes_note(module: &str) {
-    let Some(root) = crate::find_project() else { return };
+    let Some(root) = crate::locate::find_project() else { return };
     let toml = crate::caravan_toml::load(&root).ok().flatten();
     let mirror_line = |l: &str| l.trim_start().strip_prefix("mirror").is_some_and(|rest| rest.starts_with([' ', '\t', '(', '\'', '"']));
     let in_cpanfile = std::fs::read_to_string(root.join("cpanfile")).is_ok_and(|text| text.lines().any(mirror_line));
@@ -59,7 +59,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
         Err(e) => return crate::info::usage_error(&["lib", "info"], &e).print(),
     };
     let fail = |e: String| {
-        crate::print_error(e);
+        crate::errors::print_error(e);
         ExitCode::from(1)
     };
     let mut perl = match crate::perl::Perl::find_unpinned(a.perl.as_deref()) {
@@ -84,7 +84,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
     }
     let opts = crate::options::Options { indexes: set.clone(), dev_release: a.dev && !a.offline, metadb_newest_first: true, offline: a.offline, ..Default::default() };
     let cooldown = || opts.settings.cooldown();
-    let mut picker = Picker::from_options(&opts, crate::cache_dir());
+    let mut picker = Picker::from_options(&opts, crate::dirs::cache_dir());
     if a.offline {
         picker.services.mode = crate::sources::Mode::Offline;
     }
@@ -160,7 +160,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
         }
         // the cooldown holds a developer release back as it does any other
         let exact = version.as_deref().is_some_and(|r| r.trim_start().starts_with("=="));
-        let cooled = !exact && cooldown().applies(&module, Some(&crate::cooldown::dist_name(&d.distfile))) && !crate::cooldown::release_date(&http, &crate::cache_dir(), &crate::dist::expand_pause_path(&d.distfile), true).is_some_and(|t| !cooldown().too_new(t));
+        let cooled = !exact && cooldown().applies(&module, Some(&crate::cooldown::dist_name(&d.distfile))) && !crate::cooldown::release_date(&http, &crate::dirs::cache_dir(), &crate::dist::expand_pause_path(&d.distfile), true).is_some_and(|t| !cooldown().too_new(t));
         (!cooled).then_some(d)
     };
     let fits = |f: &Found, v: &str| crate::requirements::Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")));
@@ -200,7 +200,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
     };
     info.source = Source { kind: "index", index: Some(crate::log::redact_uri(&index)), index_shown: Some(shown(&index)), public: Some(crate::indexes::public_cpan(&index)), pathname: Some(found.distfile.clone()), ..Default::default() };
     if public && !a.offline {
-        info.release_date = crate::cooldown::release_date(&http, &crate::cache_dir(), &crate::dist::expand_pause_path(&found.distfile), true).map(crate::info::ymd);
+        info.release_date = crate::cooldown::release_date(&http, &crate::dirs::cache_dir(), &crate::dist::expand_pause_path(&found.distfile), true).map(crate::info::ymd);
     }
     if let Some(o) = &owner {
         let latest = crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&o.found.distfile));
@@ -209,7 +209,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
         let passed = !a.offline && public && v(o.found.version.as_deref()) > v(found.version.as_deref()) && version.as_deref().is_none_or(|r| fits(&o.found, r));
         let held = if passed && cooldown().applies(&module, Some(&latest.dist)) {
             let cool = cooldown().human();
-            match crate::cooldown::release_date(&http, &crate::cache_dir(), &crate::dist::expand_pause_path(&o.found.distfile), true) {
+            match crate::cooldown::release_date(&http, &crate::dirs::cache_dir(), &crate::dist::expand_pause_path(&o.found.distfile), true) {
                 Some(date) if cooldown().too_new(date) => Some(format!("the cooldown ({} old; cooldown {cool})", crate::cooldown::age(date))),
                 Some(_) => None,
                 None => Some(format!("the cooldown ({}; cooldown {cool})", crate::cooldown::unknown_date())),
@@ -264,7 +264,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
     }
 
     // the release's metadata, from a build of it for this perl
-    let builds = crate::caravan_home().join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname));
+    let builds = crate::dirs::caravan_home().join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname));
     let repo = crate::store::Repository::load(&builds, &opts.settings);
     let build = repo.by_distname(&di.distvname).find(|b| crate::resolve::same_pause_path(b.pathname(), &found.distfile) && b.build_key().is_none());
     match build {
@@ -286,7 +286,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
             info.build = Some(b.path.clone());
         }
         None => {
-            info.no_metadata = Some(format!("none of {} in {}: the abstract, license and requirements come from a build", di.distvname, crate::event::tilde(&crate::caravan_home().join("builds").display().to_string())));
+            info.no_metadata = Some(format!("none of {} in {}: the abstract, license and requirements come from a build", di.distvname, crate::event::tilde(&crate::dirs::caravan_home().join("builds").display().to_string())));
         }
     }
     // what an install would do

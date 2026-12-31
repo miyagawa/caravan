@@ -637,7 +637,7 @@ impl Engine {
         let base = new_work_dir(&home.join("work"), now)?;
         // CARAVAN_LOG_DIR (CI keeping the logs as artifacts): a directory of the run's own
         // there, named as the work directory is; what's kept there is the caller's to clear
-        let log_dir = match crate::log_dir() {
+        let log_dir = match crate::dirs::log_dir() {
             Some(d) => new_work_dir(&d, now).with_context(|| format!("CARAVAN_LOG_DIR: can't make a directory in {}", d.display()))?,
             None => base.clone(),
         };

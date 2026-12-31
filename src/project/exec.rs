@@ -182,13 +182,13 @@ impl Runner {
         let (prog, rest) = cmd.split_first()?;
         // perl's exec/system with a single string goes through the shell if it has metachars
         let mut c = if rest.is_empty() && prog.contains(|c: char| c.is_whitespace() || "$&*(){}[]'\";\\|?<>~`\n".contains(c)) {
-            crate::platform::shell(crate::arg_to_os(prog))
+            crate::platform::shell(crate::cli::arg_to_os(prog))
         } else {
-            let mut c = std::process::Command::new(crate::arg_to_os(prog));
+            let mut c = std::process::Command::new(crate::cli::arg_to_os(prog));
             if is_perl(prog) {
                 c.args(self.isolate_switches(rest));
             }
-            c.args(rest.iter().map(|a| crate::arg_to_os(a)));
+            c.args(rest.iter().map(|a| crate::cli::arg_to_os(a)));
             c
         };
         for (k, v) in self.env_for(true) {
@@ -256,7 +256,7 @@ impl Runner {
         let Some(mut c) = self.command(cmd) else { return Ok(127) };
         let err = crate::platform::exec(&mut c);
         let msg = format!("Can't exec \"{}\": {}", cmd.iter().find(|s| s.as_str() != "--").cloned().unwrap_or_default(), err);
-        crate::print_error(msg);
+        crate::errors::print_error(msg);
         Ok(127)
     }
 

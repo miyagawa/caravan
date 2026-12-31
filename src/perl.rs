@@ -184,7 +184,7 @@ impl Perl {
     /// environment that changes @INC. The perl it ran ($^X) is checked too: a wrapper script
     /// or a symlink keeps its own stat when the perl it runs is replaced or retargeted.
     pub fn detect_cached(path: &Path) -> Result<Perl> {
-        Perl::detect_cached_in(path, &crate::cache_dir())
+        Perl::detect_cached_in(path, &crate::dirs::cache_dir())
     }
 
     fn detect_cached_in(path: &Path, cache: &Path) -> Result<Perl> {
@@ -559,7 +559,7 @@ impl CoreList {
         let mut h = std::hash::DefaultHasher::new();
         let exts = (perl.config.get("known_extensions"), perl.config.get("extensions"));
         std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target, &installed, exts), &mut h);
-        let file = crate::cache_dir().join("perl").join(format!("corelist6-{:016x}.tsv", std::hash::Hasher::finish(&h)));
+        let file = crate::dirs::cache_dir().join("perl").join(format!("corelist6-{:016x}.tsv", std::hash::Hasher::finish(&h)));
         let text = match std::fs::read_to_string(&file) {
             Ok(t) if t.starts_with("KNOWN\t1") => t,
             _ => {

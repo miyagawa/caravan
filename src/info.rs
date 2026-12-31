@@ -573,8 +573,8 @@ pub(crate) fn short_path(p: &str) -> String {
 
 /// A `caravan info` or `caravan lib info` argument that's more than a module name: the usage
 /// error (exit 2) that says what each command takes
-pub(crate) fn usage_error(path: &[&str], msg: &str) -> crate::UsageError {
-    crate::UsageError(format!("error: {msg}\n\n{}\n\nFor more information, try '--help'.\n", crate::help::usage(path)))
+pub(crate) fn usage_error(path: &[&str], msg: &str) -> crate::errors::UsageError {
+    crate::errors::UsageError(format!("error: {msg}\n\n{}\n\nFor more information, try '--help'.\n", crate::help::usage(path)))
 }
 
 #[cfg(test)]

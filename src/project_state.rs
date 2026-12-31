@@ -356,7 +356,7 @@ pub(crate) fn install_if_stale(ctx: &Ctx, frozen: bool, cmd: &str) -> Result<(),
         return Ok(());
     }
     let _lock = lock(ctx).map_err(|e| {
-        crate::print_error(format!("{}: {e}", ctx.in_root(PROJECT_STATE_DIR).join("lock").display()));
+        crate::errors::print_error(format!("{}: {e}", ctx.in_root(PROJECT_STATE_DIR).join("lock").display()));
         ExitCode::from(1)
     })?;
     // another run may have installed it while this one waited

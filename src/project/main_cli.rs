@@ -77,7 +77,7 @@ pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
     // here would: with its caravan.toml (its indexes, a default that replaces CPAN)
     let root = cwd();
     let toml = crate::caravan_toml::load(&root).map_err(|e| {
-        crate::print_error(&e);
+        crate::errors::print_error(&e);
         ExitCode::from(2)
     })?;
     App::new(false, Ctx::project_at(&root, None, toml)).check_add_names(&a.specs).map_err(die)
@@ -166,12 +166,12 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
 /// A command's error: exit 1, with one `error: ` before the message; a usage error as
 /// clap's, exit 2
 fn die(e: anyhow::Error) -> ExitCode {
-    if let Some(u) = e.downcast_ref::<crate::UsageError>() {
+    if let Some(u) = e.downcast_ref::<crate::errors::UsageError>() {
         return u.print();
     }
     let msg = e.to_string();
     if !msg.trim().is_empty() {
-        crate::print_error(&msg);
+        crate::errors::print_error(&msg);
     } else if msg.ends_with('\n') {
         eprint!("{msg}");
     } else {
