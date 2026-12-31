@@ -2,7 +2,7 @@
 //! out for the commands that parse their own.
 
 use super::no_install_tests;
-use crate::errors::print_error;
+use crate::errors::exit_with;
 use crate::{cooldown, indexes, log, module_name, platform, target};
 use std::process::ExitCode;
 
@@ -268,8 +268,7 @@ pub(super) fn take_indexes(argv: Vec<String>) -> Result<Vec<String>, String> {
 /// project install runs no dependency tests. Nothing after `--` is looked at.
 pub(super) fn refuse_test(cmd: &str, args: &[String], test_too: bool) -> Result<(), ExitCode> {
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--no-test" || (test_too && a == "--test")) {
-        print_error(no_install_tests(cmd));
-        return Err(ExitCode::from(2));
+        return Err(exit_with(2, no_install_tests(cmd)));
     }
     Ok(())
 }

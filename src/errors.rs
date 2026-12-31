@@ -149,6 +149,12 @@ pub(crate) fn print_error(msg: impl std::fmt::Display) {
     eprint!("{}", error_text(&msg.to_string()));
 }
 
+/// Print a fatal error of the main CLI, for the status to exit with
+pub(crate) fn exit_with(status: u8, msg: impl std::fmt::Display) -> ExitCode {
+    print_error(msg);
+    ExitCode::from(status)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

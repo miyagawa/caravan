@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use crate::context::Ctx;
+use crate::event::Verbosity;
+use crate::project::ProjectCommand;
 
 /// What `caravan run` takes before its target.
 #[derive(Debug, Default, PartialEq)]
@@ -235,12 +237,12 @@ fn caller_perl(ctx: &Ctx) -> Option<PathBuf> {
 fn install_for(ctx: &Ctx, perl: Option<PathBuf>, empty: bool) -> ExitCode {
     // an environment with no modules (`caravan run -e ...` outside a project) has no summary
     // worth a line: "Installed 0 dists"
-    let args = || if empty && RUN_VERBOSITY.get().is_none_or(|v| v.is_empty()) { vec!["install".into(), "-q".into()] } else { vec!["install".into()] };
-    let Some(perl) = perl else { return install_quietly(ctx.clone(), args()) };
+    let level = if empty && run_level() == Verbosity::Normal { Verbosity::Quiet } else { run_level() };
+    let Some(perl) = perl else { return install_quietly(ctx.clone(), level, false) };
     let saved = std::env::var_os("CARAVAN_PERL");
     // SAFETY: caravan runs no other thread between installs
     unsafe { std::env::set_var("CARAVAN_PERL", &perl) };
-    let code = install_quietly(ctx.clone(), args());
+    let code = install_quietly(ctx.clone(), level, false);
     match saved {
         Some(v) => unsafe { std::env::set_var("CARAVAN_PERL", v) },
         None => unsafe { std::env::remove_var("CARAVAN_PERL") },
@@ -266,8 +268,7 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         match with_line(spec) {
             Ok(l) => cpanfile.push_str(&l),
             Err(e) => {
-                crate::errors::print_error(&e);
-                return ExitCode::from(2);
+                return crate::errors::exit_with(2, &e);
             }
         }
     }
@@ -277,28 +278,24 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         match crate::scan::cpanfile_lines(&a.added) {
             Ok(l) => cpanfile.push_str(&l),
             Err(e) => {
-                crate::errors::print_error(&e);
-                return ExitCode::from(2);
+                return crate::errors::exit_with(2, &e);
             }
         }
     }
     let dir = env_dir(&cpanfile);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        crate::errors::print_error(format!("{}: {e}", dir.display()));
-        return ExitCode::from(1);
+        return crate::errors::exit_with(1, format!("{}: {e}", dir.display()));
     }
     // one install at a time per environment: a second run waits, then finds it installed
     let _lock = match crate::atomic::FileLock::take(&dir.join(".lock")) {
         Ok(l) => l,
         Err(e) => {
-            crate::errors::print_error(format!("{}: {e}", dir.display()));
-            return ExitCode::from(1);
+            return crate::errors::exit_with(1, format!("{}: {e}", dir.display()));
         }
     };
     let env = dir.join(".caravan/env.json");
     if let Err(e) = write_cpanfile(&dir, &cpanfile) {
-        crate::errors::print_error(&e);
-        return ExitCode::from(1);
+        return crate::errors::exit_with(1, &e);
     }
     if r.refresh {
         let _ = std::fs::remove_file(dir.join("cpanfile.snapshot"));
@@ -324,8 +321,7 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
         if let Some(p) = &perl
             && let Err(e) = check_with_perl(&r.with, p, "the script runs with perl")
         {
-            crate::errors::print_error(e);
-            return ExitCode::from(1);
+            return crate::errors::exit_with(1, e);
         }
         let code = install_for(&ctx, perl, block.is_none() && r.with.is_empty() && auto.as_ref().is_none_or(|a| a.added.is_empty()));
         if code != ExitCode::SUCCESS {
@@ -351,10 +347,10 @@ pub fn run(r: RunArgs, block: Option<String>, auto: Option<AutoFound>) -> ExitCo
     // a file with a block is a perl script, whatever its name and #! line; with --auto, the
     // script can come after perl's switches, and its #! line still counts
     let script = auto.as_ref().and_then(|_| crate::scan::command_line(&r.rest).script);
-    let mut args = vec!["exec".to_string()];
-    args.extend(perl_for(script.as_deref().unwrap_or(target), r.script || block.is_some() || auto.is_some()));
-    args.extend(r.rest);
-    crate::project::run_from_main_cli(ctx, args)
+    let mut argv: Vec<String> = vec![];
+    argv.extend(perl_for(script.as_deref().unwrap_or(target), r.script || block.is_some() || auto.is_some()));
+    argv.extend(r.rest);
+    crate::project::run(ctx, ProjectCommand::Exec { argv })
 }
 
 /// What `--auto` found in a script: the modules it adds to the block
@@ -485,8 +481,7 @@ pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
     let target = match write_target(r) {
         Ok(t) => t,
         Err(e) => {
-            crate::errors::print_error(&e);
-            return ExitCode::from(2);
+            return crate::errors::exit_with(2, &e);
         }
     };
     let result = (|| -> Result<Vec<String>, String> {
@@ -516,8 +511,7 @@ pub fn write(r: &RunArgs, block: Option<&str>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            crate::errors::print_error(&e);
-            ExitCode::from(1)
+            crate::errors::exit_with(1, &e)
         }
     }
 }
@@ -620,11 +614,10 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     let Some(target) = r.rest.first() else {
         return fail("error: caravan run needs a script or a command to run".into(), 2);
     };
-    let mut args = vec!["exec".to_string()];
-    args.extend(perl_for(target, false));
-    args.extend(r.rest);
+    let mut argv = perl_for(target, false);
+    argv.extend(r.rest);
     ctx.prepared = true;
-    crate::project::run_from_main_cli(ctx, args)
+    crate::project::run(ctx, ProjectCommand::Exec { argv })
 }
 
 /// `--with 'perl>=5.36'` against the perl the environment is built for, which caravan names to
@@ -803,36 +796,34 @@ pub(crate) fn write_cpanfile(dir: &Path, text: &str) -> Result<(), String> {
     std::fs::write(&cf, text).map_err(|e| format!("{}: {e}", cf.display()))
 }
 
-/// `caravan run`'s -q / -v, as the install it makes first takes them
-static RUN_VERBOSITY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+/// `caravan run`'s -q / -v: the installs it makes say as much as it says
+static RUN_LEVEL: std::sync::OnceLock<Verbosity> = std::sync::OnceLock::new();
 
-/// Set once, from `caravan run`'s options: the installs it makes say as much as they say
 pub fn set_run_verbosity(r: &RunArgs) {
-    let mut flags = vec![];
-    if r.quiet {
-        flags.push("-q".to_string());
-    }
-    flags.extend(std::iter::repeat_n("-v".to_string(), r.verbose as usize));
-    crate::project::set_main_cli_verbosity(&flags);
-    let _ = RUN_VERBOSITY.set(flags);
+    let level = Verbosity::from_flags(r.quiet, r.verbose);
+    crate::event::set_verbosity(level);
+    let _ = RUN_LEVEL.set(level);
 }
 
-/// An install of `ctx`'s project, from its root (`args`: caravan install's), with what it prints
+/// `caravan run`'s output level; the default, when this isn't a run
+pub(crate) fn run_level() -> Verbosity {
+    RUN_LEVEL.get().copied().unwrap_or(Verbosity::Normal)
+}
+
+/// An install of `ctx`'s project, from its root, with what it prints
 /// on stderr: stdout is the script's. For a script's environment, and `caravan run` installing
-/// its project first; with `caravan run`'s -q or -v.
-pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
+/// its project first.
+pub(crate) fn install_quietly(ctx: Ctx, level: Verbosity, frozen: bool) -> ExitCode {
     let dir = ctx.root();
-    args.extend(RUN_VERBOSITY.get().into_iter().flatten().cloned());
     let cwd = std::env::current_dir().ok();
     if let Err(e) = std::env::set_current_dir(&dir) {
-        crate::errors::print_error(format!("{}: {e}", dir.display()));
-        return ExitCode::from(1);
+        return crate::errors::exit_with(1, format!("{}: {e}", dir.display()));
     }
     use std::io::Write;
     let _ = std::io::stdout().flush();
     // stdout is restored before anything else writes to it
     let to_stderr = crate::platform::StdoutToStderr::start();
-    let code = crate::project::run_from_main_cli(ctx, args);
+    let code = crate::project::run_at(ctx, level, Ok(ProjectCommand::Install { frozen }));
     let _ = std::io::stdout().flush();
     drop(to_stderr);
     if let Some(c) = cwd {

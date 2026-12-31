@@ -17,11 +17,9 @@ enum Subject<'a> {
 }
 
 impl App {
-    /// `caravan info [--all] [--outdated [--dev]] [--path] [--json] MODULE`
-    pub(super) fn cmd_info(&self, args: &[String]) -> Result<()> {
-        let flag = |f: &str| args.iter().any(|a| a == f);
-        let (all, outdated, dev, path, json) = (flag("--all"), flag("--outdated"), flag("--dev"), flag("--path"), flag("--json"));
-        let arg = args.iter().find(|a| !a.starts_with('-')).ok_or_else(|| anyhow!("Usage: caravan info Module\n"))?;
+    pub(super) fn cmd_info(&self, args: &InfoArgs) -> Result<()> {
+        let InfoArgs { module: arg, all, outdated, dev, path, json } = args;
+        let (all, outdated, dev, path, json) = (*all, *outdated, *dev, *path, *json);
         let module = crate::target::module_file(arg).into_owned();
         if !crate::module_name::is_package(&module) {
             let msg = if arg.contains(['@', '<', '>', '=', '~', '!']) {

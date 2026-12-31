@@ -1,9 +1,10 @@
 //! Starting a project: `caravan init`, and `caravan add` where there's none yet.
 
-use super::argv::absolute_sources;
-use super::{in_project, with_pure_perl};
+use super::argv::{absolute_sources, refuse_test, take_pure_perl};
+use super::in_project_with;
 use crate::context::Ctx;
-use crate::errors::print_error;
+use crate::errors::exit_with;
+use crate::event::Verbosity;
 use crate::locate::{find_project, parent_project};
 use crate::{event, perls, project, project_state, runner};
 use std::process::ExitCode;
@@ -162,40 +163,33 @@ impl Started {
     }
 }
 
-/// `caravan add` outside a project: start one here when the directory allows it, and take it
+/// `caravan add`: outside a project, start one here when the directory allows it, and take it
 /// back if the add fails
-pub(super) fn add_main(args: Vec<String>, pp: Option<bool>) -> ExitCode {
-    // `caravan add --version`: the version, wherever the option is, and nothing started
+pub(super) fn add_main(args: Vec<String>) -> Result<ExitCode, ExitCode> {
+    refuse_test("add", &args, false)?;
+    // `caravan add --version` starts nothing, wherever the option is
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
-        return project::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
+        return Ok(project::run_at(Ctx::default(), Verbosity::Normal, project::parse_add(&Ctx::default(), &args)));
     }
-    // local SOURCEs are where caravan was started from; the add runs from the project's root
+    // a relative SOURCE is from where caravan was started; the add runs from the project's root
     let args = absolute_sources(args);
     // -q and -v first: what starting a project says follows them
-    project::set_main_cli_verbosity(&args);
-    let named = project_state::named().is_some();
-    let started = if !named && find_project().is_none() && can_start_project() {
+    let (own, level) = project::take_level(take_pure_perl(args.clone()).0);
+    event::set_verbosity(level);
+    let started = if project_state::named().is_none() && find_project().is_none() && can_start_project() {
         // arguments that would fail the add leave no project behind
-        if let Err(code) = project::check_add_args(&args) {
-            return code;
-        }
-        match start_project() {
-            Ok(s) => Some(s),
-            Err(e) => {
-                print_error(format!("{e:#}"));
-                return ExitCode::from(1);
-            }
-        }
+        project::check_new_project(&own)?;
+        Some(start_project().map_err(|e| exit_with(1, format!("{e:#}")))?)
     } else {
         None
     };
     let guard = started.as_ref().map(Started::on_signal);
-    let code = in_project("add", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("add".to_string()).chain(args).collect()));
+    let code = in_project_with("add", args, project::parse_add).unwrap_or_else(|code| code);
     drop(guard);
     if let Some(s) = started
         && code != ExitCode::SUCCESS
     {
         s.undo();
     }
-    code
+    Ok(code)
 }

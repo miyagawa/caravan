@@ -81,8 +81,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|a| a == "make") {
         if std::env::var_os("CARAVAN_MAKE_TESTING").is_none() {
-            errors::print_error("caravan make is for testing the make that Caravan's build steps use, and runs only with CARAVAN_MAKE_TESTING=1");
-            return ExitCode::from(2);
+            return errors::exit_with(2, "caravan make is for testing the make that Caravan's build steps use, and runs only with CARAVAN_MAKE_TESTING=1");
         }
         return ExitCode::from(make::main(args.map(|a| a.to_string_lossy().into_owned()).collect()) as u8);
     }

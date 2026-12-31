@@ -59,8 +59,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
         Err(e) => return crate::info::usage_error(&["lib", "info"], &e).print(),
     };
     let fail = |e: String| {
-        crate::errors::print_error(e);
-        ExitCode::from(1)
+        crate::errors::exit_with(1, e)
     };
     let mut perl = match crate::perl::Perl::find_unpinned(a.perl.as_deref()) {
         Ok(p) => p,

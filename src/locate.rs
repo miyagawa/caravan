@@ -1,7 +1,7 @@
 //! Finding the project a main CLI command acts on, and reading its caravan.toml.
 
 use crate::context::Ctx;
-use crate::errors::print_error;
+use crate::errors::exit_with;
 use crate::{caravan_toml, project_state, trace};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -70,8 +70,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
             Ctx::project_at(&root, project_state::named().map(Path::to_path_buf), c)
         }
         Err(e) => {
-            print_error(&e);
-            return Err(ExitCode::from(2));
+            return Err(exit_with(2, &e));
         }
     };
     // the cooldown in effect, caravan.toml's included, before anything runs; not for the
@@ -79,13 +78,11 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     if !matches!(cmd, "exec" | "tree" | "diff" | "audit ack")
         && let Err(e) = ctx.settings.check()
     {
-        print_error(&e);
-        return Err(ExitCode::from(2));
+        return Err(exit_with(2, &e));
     }
     ctx.settings.trace();
     if chdir && let Err(e) = std::env::set_current_dir(&root) {
-        print_error(format!("{}: {e}", root.display()));
-        return Err(ExitCode::from(1));
+        return Err(exit_with(1, format!("{}: {e}", root.display())));
     }
     Ok(ctx)
 }

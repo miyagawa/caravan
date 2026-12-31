@@ -307,8 +307,7 @@ pub(crate) fn main(cmd: LibCommand) -> ExitCode {
 }
 
 fn fail(e: anyhow::Error) -> ExitCode {
-    crate::errors::print_error(format!("{e:#}"));
-    ExitCode::from(1)
+    crate::errors::exit_with(1, format!("{e:#}"))
 }
 
 fn where_(w: &LibWhere) -> anyhow::Result<(Dest, Perl)> {
@@ -419,8 +418,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
     if let Some(dir) = dest.dir() {
         for mark in [".caravan-rollout", ".carmel"] {
             if dir.join(mark).exists() {
-                crate::errors::print_error(format!("{} is a project's local::lib copy ({mark}): the project's next `caravan install` or rollout\nreplaces it, and what caravan lib adds would be lost. Pick another directory.", dir.display()));
-                return Err(ExitCode::from(2));
+                return Err(crate::errors::exit_with(2, format!("{} is a project's local::lib copy ({mark}): the project's next `caravan install` or rollout\nreplaces it, and what caravan lib adds would be lost. Pick another directory.", dir.display())));
             }
         }
     }
@@ -428,21 +426,19 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
         let home = crate::dirs::caravan_home();
         let owner = std::fs::metadata(&home).ok().map(|m| crate::platform::owned_by_root(&m));
         if std::env::var_os("SUDO_USER").is_some() && owner.is_some_and(|root| !root) {
-            crate::errors::print_error(format!(
+            return Err(crate::errors::exit_with(2, format!(
                 "caravan lib is running under sudo, and {} belongs to another user:\nroot-owned builds would end up in their artifact repository. Run caravan as that user,\nwith -l DIR or a perl you can write to (caravan perl install), or set CARAVAN_HOME for root.",
                 home.display()
-            ));
-            return Err(ExitCode::from(2));
+            )));
         }
         eprintln!("! Running as root: modules installed into a system perl can change what its other programs load.");
     }
     if !layout.writable() && !install_nothing {
-        crate::errors::print_error(format!(
+        return Err(crate::errors::exit_with(2, format!(
             "can't write to {} (the site library of {})\nInstall into a local::lib, or into a perl of your own:\n  caravan lib install -l ~/perl5 MODULE\n  caravan perl install 5.44 && caravan lib install --perl 5.44 MODULE",
             where_,
             perl.path.display()
-        ));
-        return Err(ExitCode::from(2));
+        )));
     }
     // with -v, where and for which perl up front; else the summary names them
     if crate::event::verbose_steps() {

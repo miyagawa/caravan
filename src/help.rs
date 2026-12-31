@@ -510,8 +510,7 @@ pub(crate) fn generate_main(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                crate::errors::print_error(format!("can't write the man pages into {dir}: {e}"));
-                ExitCode::from(1)
+                crate::errors::exit_with(1, format!("can't write the man pages into {dir}: {e}"))
             }
         },
         [what] if what == "json" => {

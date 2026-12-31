@@ -356,8 +356,7 @@ pub(crate) fn install_if_stale(ctx: &Ctx, frozen: bool, cmd: &str) -> Result<(),
         return Ok(());
     }
     let _lock = lock(ctx).map_err(|e| {
-        crate::errors::print_error(format!("{}: {e}", ctx.in_root(PROJECT_STATE_DIR).join("lock").display()));
-        ExitCode::from(1)
+        crate::errors::exit_with(1, format!("{}: {e}", ctx.in_root(PROJECT_STATE_DIR).join("lock").display()))
     })?;
     // another run may have installed it while this one waited
     let env = read_env(ctx);
@@ -382,11 +381,7 @@ pub(crate) fn install_if_stale(ctx: &Ctx, frozen: bool, cmd: &str) -> Result<(),
         stale.reason(ctx),
         if has_snapshot { format!("with {snap}'s versions") } else { format!("writing {snap}") }
     );
-    let mut args = vec!["install".to_string()];
-    if frozen {
-        args.push("--frozen".into());
-    }
-    let code = crate::script::install_quietly(ctx.clone(), args);
+    let code = crate::script::install_quietly(ctx.clone(), crate::script::run_level(), frozen);
     if code != ExitCode::SUCCESS {
         return Err(code);
     }

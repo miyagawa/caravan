@@ -98,7 +98,7 @@ impl App {
     /// the pinned version, and whether the newer release fixes them. Exits 1 when
     /// any is out of date, for CI.
     pub(super) fn cmd_list_outdated(&self, dev: bool) -> Result<()> {
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `caravan install` first\n"))?;
+        let snapshot = self.written_snapshot()?;
         let rows = self.outdated_rows(&snapshot)?;
         let devs = if dev { self.dev_rows(&snapshot, &rows) } else { vec![] };
         let data = if crate::audit::passive_enabled() { self.advisory_data(crate::audit::Fetch::Refresh).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok() } else { None };
@@ -231,30 +231,14 @@ impl App {
         crate::audit::load_data(&cache_dir(), fetch, self.ctx.toml())
     }
 
-    /// `caravan audit [--json] [--offline]`: exits 1 when a dist is affected
-    pub(super) fn cmd_audit(&self, args: &[String]) -> Result<()> {
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `caravan install` first\n"))?;
-        // the main CLI passes --ack, --reason and --until first, each with its value
-        if args.first().is_some_and(|a| a == "--ack") {
-            let (mut ack, mut offline) = (BTreeMap::new(), false);
-            let mut it = args.iter();
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "--ack" | "--reason" | "--until" => {
-                        ack.insert(a.as_str(), it.next().cloned().unwrap_or_default());
-                    }
-                    "--offline" => offline = true,
-                    _ => {}
-                }
-            }
-            return self.cmd_audit_ack(&snapshot, &ack["--ack"], ack.get("--reason").map_or("", |r| r.as_str()), ack.get("--until").map(|u| u.as_str()), offline);
-        }
-        if args.iter().any(|a| a == "--fix") {
-            return self.cmd_audit_fix(&snapshot, args.iter().any(|a| a == "--force"));
-        }
-        let json = args.iter().any(|a| a == "--json");
-        let short = args.iter().any(|a| a == "--short");
-        let offline = args.iter().any(|a| a == "--offline");
+    /// The snapshot, for a command that reports on it
+    fn written_snapshot(&self) -> Result<Snapshot> {
+        self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `caravan install` first\n"))
+    }
+
+    /// `caravan audit [--json | --short] [--offline]`: exits 1 when a dist is affected
+    pub(super) fn cmd_audit(&self, json: bool, short: bool, offline: bool) -> Result<()> {
+        let snapshot = self.written_snapshot()?;
         let data = self.advisory_data(if offline { crate::audit::Fetch::CachedOnly } else { crate::audit::Fetch::Refresh })?;
         let archives = self.audit_archives(offline)?;
         if crate::audit::run(&snapshot, &data, archives.as_ref(), json, short)? {
@@ -267,7 +251,8 @@ impl App {
     /// `caravan audit ack ID --reason TEXT [--until DATE] [--offline]`: an `[[audit.ignore]]`
     /// entry added to caravan.toml for an advisory affecting the snapshot. A CVE id is written
     /// as the advisory's own id, unless it names more than one advisory.
-    fn cmd_audit_ack(&self, snapshot: &Snapshot, id: &str, reason: &str, until: Option<&str>, offline: bool) -> Result<()> {
+    pub(super) fn cmd_audit_ack(&self, id: &str, reason: &str, until: Option<&str>, offline: bool) -> Result<()> {
+        let snapshot = &self.written_snapshot()?;
         let reason = reason.trim();
         if reason.is_empty() {
             bail!("--reason is empty: say why the advisory doesn't apply\n");
@@ -365,7 +350,8 @@ impl App {
     /// below the fix is `caravan add 'Foo>=FIXED'` with --force, else a hint; one the cooldown
     /// holds back gets the --cooldown-exempt hint; one another dist caps, or with no fixed
     /// release, is reported. Exits 1 while any advisory stays open.
-    pub(super) fn cmd_audit_fix(&self, snapshot: &Snapshot, force: bool) -> Result<()> {
+    pub(super) fn cmd_audit_fix(&self, force: bool) -> Result<()> {
+        let snapshot = &self.written_snapshot()?;
         let data = self.advisory_data(crate::audit::Fetch::Refresh)?;
         let (hits, _) = crate::audit::affected(&data, snapshot);
         // what caravan.toml acknowledges is no reason to update

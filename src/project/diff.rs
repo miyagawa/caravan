@@ -3,29 +3,14 @@
 use super::*;
 
 impl App {
-
     /// `caravan diff [REF | OLD NEW] [--no-changes]`: what changed in cpanfile.snapshot since
     /// git's HEAD (or REF, or between two snapshot files), and for each upgraded or
     /// downgraded dist, what its changelog adds.
-    pub(super) fn cmd_diff(&self, args: &[String]) -> Result<()> {
-        let mut no_changes = false;
-        // --code: the code diff of the upgraded dists (Some(empty): all of them), Carmel #86
-        let mut code: Option<Vec<String>> = None;
-        let mut pos = vec![];
-        for a in args {
-            match a.as_str() {
-                "--no-changes" => no_changes = true,
-                "--code" => code = Some(vec![]),
-                s if s.starts_with("--code=") => code = Some(s["--code=".len()..].split(',').filter(|m| !m.is_empty()).map(String::from).collect()),
-                s if s.starts_with('-') => return Err(anyhow::Error::new(crate::help::unexpected(s, &["diff"]))),
-                s => pos.push(s.to_string()),
-            }
-        }
-        let (old, new, against) = match pos.as_slice() {
-            [] => (self.git_snapshot("HEAD")?, Snapshot::load(&self.snapshot_path())?, "HEAD".to_string()),
-            [r] => (self.git_snapshot(r)?, Snapshot::load(&self.snapshot_path())?, r.clone()),
-            [a, b] => (Snapshot::load(Path::new(a))?, Snapshot::load(Path::new(b))?, a.clone()),
-            _ => bail!("Usage: caravan diff [REF | OLD.snapshot NEW.snapshot] [--no-changes] [--code[=MODULE,...]]\n"),
+    pub(super) fn cmd_diff(&self, args: DiffArgs) -> Result<()> {
+        let DiffArgs { no_changes, code, what } = args;
+        let (old, new, against) = match what {
+            DiffOf::Rev(r) => (self.git_snapshot(&r)?, Snapshot::load(&self.snapshot_path())?, r),
+            DiffOf::Files(a, b) => (Snapshot::load(&a)?, Snapshot::load(&b)?, a.display().to_string()),
         };
         let changes = snapshot_changes(&old, &new);
         if changes.is_empty() {

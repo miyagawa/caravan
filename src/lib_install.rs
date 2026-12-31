@@ -4,7 +4,7 @@
 //! targets' runtime closure is installed into the lib (`InstallExtra::dest`).
 
 use crate::dirs::{cache_dir, caravan_home};
-use crate::errors::print_error;
+use crate::errors::{exit_with, print_error};
 use crate::{engine, event, indexes, libs, log, options, perl, store, trace};
 use std::process::ExitCode;
 
@@ -93,13 +93,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             p
         }
         Err(e) => {
-            print_error(format!("{e:#}"));
-            return ExitCode::from(1);
+            return exit_with(1, format!("{e:#}"));
         }
     };
     let Some(layout) = dest.layout(&perl) else {
-        print_error(format!("{} doesn't say where its site library is: use -l DIR", perl.path.display()));
-        return ExitCode::from(1);
+        return exit_with(1, format!("{} doesn't say where its site library is: use -l DIR", perl.path.display()));
     };
     if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("CARAVAN_PERL").is_ok_and(|v| !v.is_empty()), a.dry_run || a.look) {
         return code;
@@ -134,8 +132,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl, staging: staging.clone() }) {
         Ok(e) => e,
         Err(e) => {
-            print_error(format!("{e:#}"));
-            return ExitCode::from(1);
+            return exit_with(1, format!("{e:#}"));
         }
     };
     let report = engine.build_targets(a.targets);
@@ -155,8 +152,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         let failed: Vec<&str> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.as_str()).collect();
-        print_error(format!("can't {} {}", if a.look { "look at" } else { "plan" }, failed.join(", ")));
-        return ExitCode::from(1);
+        return exit_with(1, format!("can't {} {}", if a.look { "look at" } else { "plan" }, failed.join(", ")));
     }
     if ok && !a.show_logs {
         // the targets installed: a failure on the way didn't matter, so its log tail isn't news
@@ -176,8 +172,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         match store::Artifact::load(&p) {
             Ok(a) => loaded.push(a),
             Err(e) => {
-                print_error(format!("Can't read the artifact {}: {}", p.display(), e));
-                return ExitCode::from(1);
+                return exit_with(1, format!("Can't read the artifact {}: {}", p.display(), e));
             }
         }
     }

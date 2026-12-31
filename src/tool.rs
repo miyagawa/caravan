@@ -81,8 +81,7 @@ pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
     match cmd {
         ToolCommand::Install { .. } | ToolCommand::Upgrade { .. } if crate::platform::unsupported("caravan tool install").is_some() => {
             // a tool's launcher is a shell script; Windows needs a .bat or an .exe one
-            crate::errors::print_error(format!("{}. Use `caravan lib install`, or a project and `caravan exec`.", crate::platform::unsupported("caravan tool install").unwrap_or_default()));
-            ExitCode::from(2)
+            crate::errors::exit_with(2, format!("{}. Use `caravan lib install`, or a project and `caravan exec`.", crate::platform::unsupported("caravan tool install").unwrap_or_default()))
         }
         ToolCommand::Install { module, with, perl, force, pure_perl, .. } => install(&module, &with, perl.as_deref(), force, pure_perl),
         ToolCommand::List => list(),
@@ -332,7 +331,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
         }
         let mut ctx = crate::context::Ctx::env_at(&staging);
         ctx.opts.pure_perl = pure_perl;
-        let code = crate::script::install_quietly(ctx, vec!["install".into()]);
+        let code = crate::script::install_quietly(ctx, crate::event::Verbosity::Normal, false);
         if code != ExitCode::SUCCESS {
             if let Some(hint) = app_hint(module_of(spec)) {
                 eprintln!("{hint}");
@@ -505,16 +504,14 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
 fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
     let dir = tools_dir();
     std::fs::create_dir_all(&dir).and_then(|_| crate::atomic::FileLock::take(&dir.join(".lock"))).map_err(|e| {
-        crate::errors::print_error(format!("{}: {e}", dir.display()));
-        ExitCode::from(1)
+        crate::errors::exit_with(1, format!("{}: {e}", dir.display()))
     })
 }
 
 fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_perl: bool) -> ExitCode {
     let spec = normalize(spec);
     if let Err(e) = crate::script::with_line(&spec) {
-        crate::errors::print_error(e.replace("--with ", ""));
-        return ExitCode::from(2);
+        return crate::errors::exit_with(2, e.replace("--with ", ""));
     }
     let module = module_of(&spec).to_string();
     // --pure-perl, else the shell's PUREPERL_ONLY=1 / --pureperl-only
@@ -522,8 +519,7 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_pe
     let perl = match Perl::find_unpinned(perl) {
         Ok(p) => p,
         Err(e) => {
-            crate::errors::print_error(format!("{e:#}"));
-            return ExitCode::from(1);
+            return crate::errors::exit_with(1, format!("{e:#}"));
         }
     };
     if let Some(old) = installed().into_iter().find(|t| t.named(&module))
@@ -627,16 +623,14 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
     let p = match perl {
         Some(p) => Perl::find_unpinned(Some(p)),
         None if !t.perl_path().is_file() => {
-            crate::errors::print_error(format!("{}'s perl {} is gone: caravan tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist()));
-            return ExitCode::from(1);
+            return crate::errors::exit_with(1, format!("{}'s perl {} is gone: caravan tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist()));
         }
         None => Perl::detect_cached(&t.perl_path()).and_then(Perl::check_minimum),
     };
     let p = match p {
         Ok(p) => p,
         Err(e) => {
-            crate::errors::print_error(format!("{e:#}"));
-            return ExitCode::from(1);
+            return crate::errors::exit_with(1, format!("{e:#}"));
         }
     };
     let _lock = match lock() {

@@ -85,8 +85,11 @@ One crate under `src/`:
 
 ```
 main.rs                 the program's entry point
-cli.rs                  main CLI (clap): its commands and what each runs; runs an alias's translation first (argv[0] or first argument)
+cli.rs                  main CLI: from the command line to what each command runs; runs an alias's translation first (argv[0] or first argument)
+cli/args.rs             the clap commands and their options
 cli/argv.rs             the command line before clap: arguments that aren't UTF-8, options taken out for the commands that parse their own
+cli/install.rs          caravan install: its options, and the ones it refuses
+cli/run.rs              caravan run: a script's own environment, or the project's
 cli/start.rs            caravan init, and starting a project with caravan add
 cli/debug.rs            caravan debug: the test suite's hooks into the parsers
 errors.rs               error: lines and usage errors
@@ -144,7 +147,8 @@ cpanfile_edit.rs        surgical cpanfile edits for caravan add / remove / audit
 target.rs               the main CLI's target grammar (modules, paths, dist:, git+, URLs, Foo@SOURCE) and the aliases' (`legacy`), typed
 snapshot.rs             cpanfile.snapshot parser and emitter (Carton/Carmel format + git commit pathnames)
 project.rs              App: project operations (resolve, build, snapshot, add/remove/update, list, tree)
-project/main_cli.rs     main CLI project command dispatch, locking, errors, and exit codes
+project/command.rs      ProjectCommand: the project commands, typed, and the arguments of the ones that parse their own
+project/main_cli.rs     running a ProjectCommand: locking, errors, and exit codes
 project/diff.rs         caravan diff (dist, uploader, Changes, and source diffs)
 project/exec.rs         caravan exec/run environment setup and plenv shim bypass
 project/explain.rs      why a resolve failed: where a module was looked for, frozen pins, the perl ceiling
@@ -215,7 +219,7 @@ The front ends are aliases: `cli.rs` runs every front-end name (`cpanm`, `cpm`, 
 
 | Layer | Modules | Role |
 |---|---|---|
-| Command lines | `cli.rs`, `alias.rs`, `project/main_cli.rs` | Arguments, defaults, messages, and exit codes |
+| Command lines | `cli.rs`, `alias.rs`, `project/command.rs` | Arguments, defaults, messages, and exit codes |
 | Project & lib operations | `project.rs` + `project/*.rs`, `lib_install.rs` | `App` holds a project command's state; `lib_install.rs` takes the destination as `InstallExtra::dest` (`libs::Dest`: the site library, `-l DIR` or `-L DIR`) |
 | Resolver | `resolve.rs` | Walks the cpanfile and snapshot over the artifact repository |
 | Engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | Builds into the artifact repository and installs nothing: the layer above installs from it. `options::Options` passes policy as named fields (`project` for a project's builder, `final_lib`, `self_contained`, `scandeps`, etc.). Reports via events (rendered at the process-wide verbosity, `event::set_verbosity`) and decides no exit codes |

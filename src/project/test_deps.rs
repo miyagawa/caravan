@@ -3,58 +3,11 @@
 use super::*;
 use anyhow::Context as _;
 
-/// `caravan test-deps`' arguments
-pub(super) struct TestDepsArgs {
-    jobs: usize,
-    /// the modules or dists to test; empty: all
-    only: Vec<String>,
-    pub(super) frozen: bool,
-    /// a suite's time without output; None: no limit
-    timeout: Option<std::time::Duration>,
-}
-
-impl TestDepsArgs {
-    /// Err: a usage error. Read before anything is installed, so a mistyped option
-    /// changes nothing.
-    pub(super) fn parse(ctx: &Ctx, args: &[String]) -> Result<TestDepsArgs> {
-        let mut jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        let mut only: Vec<String> = vec![];
-        let mut frozen = false;
-        // a suite's time without output: caravan.toml's test-timeout (CARAVAN_TEST_TIMEOUT), 30
-        // minutes without one; 0 is no limit
-        let mut timeout = Some(ctx.settings.timeouts().test).filter(|s| *s > 0).map(std::time::Duration::from_secs);
-        let mut it = args.iter();
-        while let Some(a) = it.next() {
-            if a == "--timeout" {
-                let v = it.next().ok_or_else(|| crate::errors::UsageError::missing_value("--timeout <SECONDS>"))?;
-                let secs: u64 = v.parse().map_err(|_| crate::errors::UsageError::invalid_value(v, "--timeout <SECONDS>", "it's a number of seconds"))?;
-                timeout = Some(secs).filter(|s| *s > 0).map(std::time::Duration::from_secs);
-            } else if a == "-j" || a == "--jobs" {
-                let v = it.next().ok_or_else(|| crate::errors::UsageError::missing_value("--jobs <JOBS>"))?;
-                jobs = v.parse().map_err(|_| crate::errors::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
-            } else if let Some(v) = a.strip_prefix("-j") {
-                jobs = v.parse().map_err(|_| crate::errors::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
-            } else if a == "--frozen" {
-                frozen = true;
-            } else if a.starts_with('-') {
-                return Err(anyhow::Error::new(crate::help::unexpected(a, &["test-deps"])));
-            } else {
-                only.push(a.clone());
-            }
-        }
-        if frozen && !ctx.lock_test_deps() {
-            return Err(anyhow::Error::new(crate::errors::UsageError::message("caravan test-deps --frozen needs lock-test-deps = true in caravan.toml: test requirements aren't pinned otherwise")));
-        }
-        Ok(TestDepsArgs { jobs, only, frozen, timeout })
-    }
-}
-
 impl App {
     /// Run the test suites of the selected features' dependencies with the project's
     /// versions, and the test requirements they need on top, resolved for the run.
-    pub(super) fn cmd_test_deps(&self, args: &[String]) -> Result<()> {
-        let TestDepsArgs { jobs, only, frozen, timeout } = TestDepsArgs::parse(&self.ctx, args)?;
-
+    pub(super) fn cmd_test_deps(&self, args: TestDepsArgs) -> Result<()> {
+        let TestDepsArgs { jobs, only, frozen, timeout } = args;
         let locks = self.ctx.lock_test_deps();
         // the suites: the selected features' requirements and what they need to configure,
         // build or run. The other features' dists stay pinned, and aren't tested.
@@ -251,7 +204,7 @@ impl App {
         if let Some(g) = self.pinned_test_graph()? {
             return Ok(g);
         }
-        self.again().cmd_install(&[])?;
+        self.again().cmd_install()?;
         self.reload_repo();
         match self.pinned_test_graph()? {
             Some(g) => Ok(g),
