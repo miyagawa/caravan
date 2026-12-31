@@ -1924,7 +1924,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
         // caravan debug static-guess-build DIR...: build blib and MYMETA.json in each dist
-        // dir as CARAVAN_STATIC_GUESS=1 would, with the perl on $PATH (tests/static-guess-diff)
+        // dir as static-guess (CARAVAN_ENABLE) would, with the perl on $PATH (tests/static-guess-diff)
         Some("static-guess-build") => {
             let Ok(perl) = perl::Perl::detect_cached(std::path::Path::new("perl")) else { return ExitCode::from(1) };
             let mut ok = true;
@@ -1957,11 +1957,7 @@ fn debug_main(args: &[String]) -> ExitCode {
         Some("static") => {
             for d in &args[1..] {
                 let dir = std::path::Path::new(d);
-                if static_guess::enabled() {
-                    println!("{}\t{}\t{}", d, static_install::explain(dir), static_guess::explain(dir));
-                } else {
-                    println!("{}\t{}", d, static_install::explain(dir));
-                }
+                println!("{}\t{}\t{}", d, static_install::explain(dir), static_guess::explain(dir));
             }
             ExitCode::SUCCESS
         }

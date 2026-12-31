@@ -1,4 +1,4 @@
-//! Experimental (CARAVAN_STATIC_GUESS=1): install a pure-Perl dist without running its
+//! Experimental (CARAVAN_ENABLE=static-guess): install a pure-Perl dist without running its
 //! Makefile.PL/Build.PL or make when they could only copy files.
 //!
 //! Two kinds of dist qualify:
@@ -15,11 +15,6 @@
 use crate::meta::Meta;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-
-/// Whether the guess is on (CARAVAN_STATIC_GUESS=1)
-pub fn enabled() -> bool {
-    std::env::var("CARAVAN_STATIC_GUESS").is_ok_and(|v| v == "1")
-}
 
 /// Whether PERL_MM_OPT and PERL_MB_OPT only say where to install (local::lib's, or
 /// caravan's own INSTALL_BASE), which blib doesn't depend on

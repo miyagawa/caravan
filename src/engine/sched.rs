@@ -474,7 +474,7 @@ impl Work {
 pub(super) struct Build {
     pub meta: Meta,
     pub static_install: bool,
-    /// CARAVAN_STATIC_GUESS: how the dist is built without its build tool
+    /// static-guess (CARAVAN_ENABLE): how the dist is built without its build tool
     pub guess: Option<crate::static_guess::Guess>,
     pub skip_configure: bool,
     pub config_deps: Vec<Dep>,

@@ -91,7 +91,6 @@ pub(crate) const SETTINGS: &[Setting] = &[
     user(Some("SSL_CERT_FILE"), None, "", "the system's certificates", "A PEM file of CA certificates to trust besides Caravan's built-in ones (a company's, a TLS-inspecting proxy's). With it or SSL_CERT_DIR set, Caravan doesn't read the system's certificate store."),
     user(Some("SSL_CERT_DIR"), None, "", "the system's certificates", "Directories of PEM CA certificates, colon-separated, trusted as SSL_CERT_FILE's are."),
     // Caravan's own debugging and tests: docs/DESIGN.md
-    internal("CARAVAN_STATIC_GUESS", "1 (experimental) installs a pure-Perl distribution without running its Makefile.PL or Build.PL when it is exactly Dist::Zilla's [MakeMaker] template or a plain Module::Build::Tiny Build.PL."),
     internal("CARAVAN_TRACE", "1 prints a timeline of each build on stderr, and each caravan.toml setting in effect with where it came from."),
     internal("CARAVAN_EVENTS", "json prints progress as one JSON object per line instead of the usual output; json:FILE also appends it to FILE."),
     internal("CARAVAN_STATS", "Prints counters at exit."),
@@ -151,6 +150,7 @@ pub(crate) const DISABLE: &[(&str, &str)] = &[
 /// The names CARAVAN_ENABLE (install.enable) takes besides `all`, and what Caravan does when
 /// the name turns it on: listed, warned about and checked as `DISABLE` is
 pub(crate) const ENABLE: &[(&str, &str)] = &[
+    ("static-guess", "Caravan installs a pure-Perl distribution without running its Makefile.PL or Build.PL when the file is exactly Dist::Zilla's [MakeMaker] template (with dynamic_config 0) or a plain Module::Build::Tiny Build.PL, as if it said x_static_install: 1. Caravan copies the files ExtUtils::MakeMaker or Module::Build::Tiny would and writes the same MYMETA.json. If the distribution has XS or C files, *.PL generators, AutoLoader modules or anything else the template doesn't, or ExtUtils::MakeMaker is older than 7.44, Caravan runs its build tool. Unix only."),
     ("caravan-make", "Caravan runs a Makefile that ExtUtils::MakeMaker wrote with its own make, in the same process, instead of the system make. If its make can't run a Makefile, or the Makefile is from an ExtUtils::MakeMaker version it isn't checked with, Caravan runs the system make. Unix only."),
 ];
 

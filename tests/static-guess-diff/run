@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# Build each dist the guess takes (CARAVAN_STATIC_GUESS=1) twice: with its own Makefile.PL or
+# Build each dist the guess takes (CARAVAN_ENABLE=static-guess) twice: with its own Makefile.PL or
 # Build.PL and make/Build, as caravan runs them (man pages off), and with
 # `caravan debug static-guess-build`, and compare what each leaves: every file under blib
 # (path, mode, contents, and for blib/lib the modification time pm_to_blib copies; .exists
@@ -39,7 +39,7 @@ sub one {
   my $tmp = tempdir(CLEANUP => 1);
   my $name = (split m{/}, $d)[-1];
   system('cp', '-Rp', $d, "$tmp/guess") == 0 && system('cp', '-Rp', $d, "$tmp/real") == 0 or return "error\tcopy";
-  my $g = `cd '$tmp/guess' && CARAVAN_STATIC_GUESS=1 '$caravan' debug static-guess-build . 2>&1`;
+  my $g = `cd '$tmp/guess' && '$caravan' debug static-guess-build . 2>&1`;
   return "skip\t$g" if $g =~ /no guess/;
   return "guess-failed\t$g" if $?;
   local $ENV{PERL_MM_USE_DEFAULT} = 1;

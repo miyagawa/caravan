@@ -832,7 +832,7 @@ impl Engine {
         self.staging_arch = Path::new(base).join("lib/perl5").join(&self.perl.archname);
     }
 
-    /// For CARAVAN_STATIC_GUESS: the ExtUtils::MakeMaker a Makefile.PL would run with is
+    /// For static-guess: the ExtUtils::MakeMaker a Makefile.PL would run with is
     /// one the guess follows (PERL5LIB's directories first, then the perl's @INC)
     fn guess_eumm_ok(&self, required: &Option<String>) -> bool {
         let mut dirs: Vec<PathBuf> = self.env_get("PERL5LIB").unwrap_or_default().split(path_sep()).filter(|s| !s.is_empty()).map(PathBuf::from).collect();
@@ -2157,7 +2157,7 @@ impl Engine {
         let static_install = can_static && crate::static_install::opts_in(dir, &meta);
         // the experiment: a dist whose Makefile.PL/Build.PL could only copy files, unless
         // PERL_MM_OPT/PERL_MB_OPT or --configure-args would change what they build
-        let guess = if can_static && !static_install && crate::static_guess::enabled() && cfg!(unix) && crate::static_guess::install_opts_only(self.env_get("PERL_MM_OPT").as_deref(), self.env_get("PERL_MB_OPT").as_deref()) && job.configure_args.is_none() {
+        let guess = if can_static && !static_install && self.opts.settings.enabled("static-guess") && cfg!(unix) && crate::static_guess::install_opts_only(self.env_get("PERL_MM_OPT").as_deref(), self.env_get("PERL_MB_OPT").as_deref()) && job.configure_args.is_none() {
             match crate::static_guess::guess(dir, &meta) {
                 Ok(crate::static_guess::Guess::MakeMaker(_)) if !self.guess_eumm_ok(&config_deps_for_guess(&meta, &features, &self.opts.install_types)) => {
                     job.chat("No static guess: ExtUtils::MakeMaker older than the guess follows\n");
