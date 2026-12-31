@@ -242,13 +242,15 @@ impl SnapshotChange {
     }
 }
 
-/// The PAUSE ID a pathname's archive is in: "ETHER" for E/ET/ETHER/Try-Tiny-0.32.tar.gz.
-/// None for a pathname not laid out as PAUSE's author directories are.
-pub(super) fn pause_author(pathname: &str) -> Option<&str> {
-    let mut it = pathname.split('/');
-    let (a, b, id) = (it.next()?, it.next()?, it.next()?);
-    it.next()?;
-    (a.len() == 1 && b.len() == 2 && id.len() >= 2 && id.starts_with(b) && b.starts_with(a)).then_some(id)
+/// The PAUSE ID a pathname's archive is in, as CPAN::DistnameInfo reads it: "ETHER" for
+/// E/ET/ETHER/Try-Tiny-0.32.tar.gz or ETHER/Try-Tiny-0.32.tar.gz. None for no pathname (a dist
+/// from a url or git) or one not under an author directory.
+pub(super) fn pause_author(pathname: &str) -> Option<String> {
+    if pathname.is_empty() {
+        return None;
+    }
+    let id = crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(pathname)).cpanid;
+    (!id.is_empty()).then_some(id)
 }
 
 /// (distvname, version, pathname, git commit)

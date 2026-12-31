@@ -2940,15 +2940,16 @@ mod tests {
 
     #[test]
     fn diff_names_a_new_uploader() {
-        assert_eq!(diff::pause_author("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), Some("ETHER"));
-        assert_eq!(diff::pause_author("E/ET/ETHER/sub/Try-Tiny-0.32.tar.gz"), Some("ETHER"));
-        assert_eq!(diff::pause_author("ETHER/Try-Tiny-0.32.tar.gz"), None);
-        assert_eq!(diff::pause_author("X/ET/ETHER/Try-Tiny-0.32.tar.gz"), None);
+        assert_eq!(diff::pause_author("E/ET/ETHER/Try-Tiny-0.32.tar.gz").as_deref(), Some("ETHER"));
+        assert_eq!(diff::pause_author("E/ET/ETHER/sub/Try-Tiny-0.32.tar.gz").as_deref(), Some("ETHER"));
+        assert_eq!(diff::pause_author("ETHER/Try-Tiny-0.32.tar.gz").as_deref(), Some("ETHER"));
         assert_eq!(diff::pause_author(""), None);
         let side = |v: &str, p: &str| diff::ChangeSide { version: v.into(), pathname: p.into(), commit: None, provides: vec![] };
         let change = |o: &str, n: &str| diff::SnapshotChange { kind: 'M', dist: "Net-Server".into(), old: Some(side("2.014", o)), new: Some(side("2.015", n)) };
         let moved = change("R/RH/RHANDOM/Net-Server-2.014.tar.gz", "B/BB/BBB/Net-Server-2.015.tar.gz");
-        assert!(moved.summary().ends_with("2.015, uploader RHANDOM -> BBB)"), "{}", moved.summary());
+        assert!(moved.summary().ends_with(", uploader RHANDOM -> BBB)"), "{}", moved.summary());
+        let short = change("RHANDOM/Net-Server-2.014.tar.gz", "B/BB/BBB/Net-Server-2.015.tar.gz");
+        assert!(short.summary().ends_with(", uploader RHANDOM -> BBB)"), "{}", short.summary());
         let same = change("R/RH/RHANDOM/Net-Server-2.014.tar.gz", "R/RH/RHANDOM/Net-Server-2.015.tar.gz");
         assert!(!same.summary().contains("uploader"));
         let local = change("", "B/BB/BBB/Net-Server-2.015.tar.gz");
