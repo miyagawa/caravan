@@ -90,7 +90,8 @@ sub cpan_index {
         unless ($cached->exists) {
             $cached->parent->mkpath;
             my $tmp = "$cached.$$";
-            system("curl", "-fsSL", "-o", $tmp, "https://cpan.metacpan.org/authors/id/$path") == 0 or die "fetching $path failed";
+            # retried: one dropped connection to CPAN shouldn't fail the suite
+            system("curl", "-fsSL", "--retry", "3", "--retry-all-errors", "--retry-delay", "2", "-o", $tmp, "https://cpan.metacpan.org/authors/id/$path") == 0 or die "fetching $path failed";
             rename $tmp, $cached or die "rename $tmp: $!";
         }
         my $to = $repo->child("authors/id/$path");
