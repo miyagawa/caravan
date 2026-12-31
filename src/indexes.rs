@@ -98,6 +98,11 @@ impl IndexSet {
         self.default.as_ref().map_or(CPAN, |d| d.url.as_str())
     }
 
+    /// The base URLs asked for any module: `searched`'s, then the default's
+    pub fn urls(&self) -> Vec<String> {
+        self.searched().map(|i| i.url.clone()).chain([self.default_url().to_string()]).collect()
+    }
+
     /// The indexes asked for any module, in the order given: not the explicit ones. A public
     /// CPAN mirror in the list keeps its place (`-i https://www.cpan.org -i https://pan.corp`
     /// has CPAN own what both list).

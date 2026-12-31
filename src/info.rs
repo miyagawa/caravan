@@ -5,6 +5,7 @@
 //! apply to only one of them `null` in the other.
 
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Which command an [`Info`] is for: they word some lines differently
@@ -176,9 +177,26 @@ pub(crate) struct Info {
     pub notes: Vec<String>,
 }
 
+/// What a build says: its metadata, its requirements with what `have` says is in use for each,
+/// and the files of the modules it `provides`
+pub(crate) fn from_build(a: &crate::store::Artifact, provides: &BTreeMap<String, Option<String>>, info: &mut Info, have: &mut dyn FnMut(&str) -> Option<Have>) {
+    describe(&a.path, info);
+    let meta = a.meta();
+    if let Some(meta) = meta {
+        requirements(meta, info, have);
+    }
+    let manifest = a.manifest();
+    let file = |pkg: &str| {
+        let rel = crate::module_name::to_file(pkg);
+        meta.and_then(|m| m.provides.get(pkg)).map(|(f, _)| f.clone()).filter(|f| !f.is_empty()).or_else(|| ["lib", "arch"].iter().any(|d| manifest.files(d).contains(&rel)).then(|| format!("lib/{rel}")))
+    };
+    info.provides = provides.iter().map(|(p, v)| Provided { module: p.clone(), version: v.clone().filter(|v| !v.is_empty()), file: file(p) }).collect();
+    info.build = Some(a.path.clone());
+}
+
 /// The descriptive fields of a build's configured metadata: the first of
 /// `store::META_FILES` in `dir`, read as JSON or YAML
-pub(crate) fn describe(dir: &Path, info: &mut Info) {
+fn describe(dir: &Path, info: &mut Info) {
     let Some(name) = crate::store::META_FILES.iter().find(|n| dir.join(n).is_file()) else { return };
     let path = dir.join(name);
     let Ok(text) = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()) else { return };
@@ -212,7 +230,7 @@ pub(crate) fn describe(dir: &Path, info: &mut Info) {
 
 /// A build's requirements, every phase and relationship, with what `have` says is in use for
 /// each; the runtime requirement on perl goes to `info.perl`
-pub(crate) fn requirements(meta: &crate::meta::Meta, info: &mut Info, have: &mut dyn FnMut(&str) -> Option<Have>) {
+fn requirements(meta: &crate::meta::Meta, info: &mut Info, have: &mut dyn FnMut(&str) -> Option<Have>) {
     for ((phase, rel), map) in &meta.prereqs.map {
         for (module, req) in map {
             if module == "perl" {

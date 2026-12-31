@@ -57,7 +57,7 @@ impl App {
         let urls: Vec<String> = match &lookups.plan {
             Some(set) => match set.pin(pkg) {
                 Some(i) => vec![i.url.clone()],
-                None => set.searched().map(|i| i.url.clone()).chain([set.default_url().to_string()]).collect(),
+                None => set.urls(),
             },
             None => lookups.mirrors.clone(),
         };
@@ -352,24 +352,13 @@ impl<'a> Look<'a> {
     fn metadata(&self, d: Option<&SnapshotDist>, a: Option<&Artifact>, provides: &BTreeMap<String, Option<String>>, info: &mut Info) {
         match a {
             Some(a) => {
-                crate::info::describe(&a.path, info);
-                if let Some(meta) = a.meta() {
-                    crate::info::requirements(meta, info, &mut |m| self.have(m));
-                }
+                crate::info::from_build(a, provides, info, &mut |m| self.have(m));
                 // the perl's own copy counts only when it satisfies the requirement
                 for r in info.requires.iter_mut().filter(|r| r.relationship != "conflicts") {
                     if r.have.as_ref().is_some_and(|h| h.core) && !self.core_fits(&r.module, &r.requirement) {
                         r.have = None;
                     }
                 }
-                let meta = a.meta();
-                let manifest = a.manifest();
-                let file = |pkg: &str| {
-                    let rel = crate::module_name::to_file(pkg);
-                    meta.and_then(|m| m.provides.get(pkg)).map(|(f, _)| f.clone()).filter(|f| !f.is_empty()).or_else(|| ["lib", "arch"].iter().any(|d| manifest.files(d).contains(&rel)).then(|| format!("lib/{rel}")))
-                };
-                info.provides = provides.iter().map(|(p, v)| Provided { module: p.clone(), version: v.clone().filter(|v| !v.is_empty()), file: file(p) }).collect();
-                info.build = Some(a.path.clone());
             }
             None => {
                 // the snapshot's own record of it

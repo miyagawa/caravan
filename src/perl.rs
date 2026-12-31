@@ -161,6 +161,17 @@ impl Perl {
         Ok(perl)
     }
 
+    /// `find_unpinned`, for `caravan lib`: when CARAVAN_TEST_SITE_DIR stands in for the site
+    /// library, the real one doesn't count
+    pub fn find_for_lib(explicit: Option<&str>) -> Result<Perl> {
+        let mut perl = Perl::find_unpinned(explicit)?;
+        if crate::store::test_site_dir().is_some() {
+            let site = [perl.cfg("sitelibexp").to_string(), perl.cfg("sitearchexp").to_string()];
+            perl.inc.retain(|d| !site.iter().any(|s| !s.is_empty() && d.starts_with(s.as_str())));
+        }
+        Ok(perl)
+    }
+
     /// The perl for work outside a project (`caravan lib`, `caravan cpm install -g`): --perl, then
     /// $CARAVAN_PERL, then the perl on PATH. Never the .perl-version pin or a perl a cpanfile's
     /// `requires 'perl'` selects, as `find` takes for project commands. A plenv shim on PATH

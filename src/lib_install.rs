@@ -81,18 +81,9 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let home = caravan_home();
     let staging = home.join("tmp").join(format!("install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    // CARAVAN_TEST_SITE_DIR stands in for the site library: the real one isn't installed
-    let perl = match perl::Perl::find_unpinned(a.perl.as_deref()) {
-        Ok(mut p) => {
-            if store::test_site_dir().is_some() {
-                let site = [p.cfg("sitelibexp").to_string(), p.cfg("sitearchexp").to_string()];
-                p.inc.retain(|d| !site.iter().any(|s| !s.is_empty() && d.starts_with(s.as_str())));
-            }
-            p
-        }
-        Err(e) => {
-            return exit_with(1, format!("{e:#}"));
-        }
+    let perl = match perl::Perl::find_for_lib(a.perl.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return exit_with(1, format!("{e:#}")),
     };
     let Some(layout) = dest.layout(&perl) else {
         return exit_with(1, format!("{} doesn't say where its site library is: use -l DIR", perl.path.display()));
@@ -129,13 +120,12 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let settings = o.settings.clone();
     let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl, staging: staging.clone() }) {
         Ok(e) => e,
-        Err(e) => {
-            return exit_with(1, format!("{e:#}"));
-        }
+        Err(e) => return exit_with(1, format!("{e:#}")),
     };
     let report = engine.build_targets(a.targets);
     trace::mark(|| "engine done".into());
     let ok = report.ok();
+    let failed_targets: Vec<String> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.clone()).collect();
     if a.dry_run || a.look {
         // the plan is printed, or the shell has exited: nothing goes into the lib
         drop(engine);
@@ -143,14 +133,13 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         if !a.verbose {
             log::print_failures(a.show_logs, &settings);
         }
-        if ok {
-            if !a.quiet && a.dry_run {
-                eprintln!("Dry run: nothing was installed into {}", event::tilde(&where_));
-            }
-            return ExitCode::SUCCESS;
+        if !ok {
+            return exit_with(1, format!("can't {} {}", if a.look { "look at" } else { "plan" }, failed_targets.join(", ")));
         }
-        let failed: Vec<&str> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.as_str()).collect();
-        return exit_with(1, format!("can't {} {}", if a.look { "look at" } else { "plan" }, failed.join(", ")));
+        if !a.quiet && a.dry_run {
+            eprintln!("Dry run: nothing was installed into {}", event::tilde(&where_));
+        }
+        return ExitCode::SUCCESS;
     }
     if ok && a.show_logs != Some(true) {
         // the targets installed: a failure on the way didn't matter, so its log tail isn't news
@@ -160,9 +149,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     }
     // after the steps' own lines, which targets the failure stopped
     if !ok {
-        let failed: Vec<&str> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.as_str()).collect();
         // a target's URL as given, with its login and query values masked
-        let failed: Vec<String> = failed.iter().map(|t| log::redact_uri(t)).collect();
+        let failed: Vec<String> = failed_targets.iter().map(|t| log::redact_uri(t)).collect();
         print_error(format!("couldn't install {}", failed.join(", ")));
     }
     let mut loaded = vec![];
@@ -203,41 +191,17 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     layout.man1 = None;
     layout.man3 = None;
     let lib_perl = engine.perl().clone();
-    let perl_path = engine.perl().path.clone();
-    let job = |a: &store::Artifact, meta_only: bool| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)), meta: Some(store::meta_dir(a, &layout)), meta_only };
     // what each dist's .packlist lists there now, for what its new install leaves behind in
     // the arch directory (`drop_left_behind`)
     let before: Vec<Vec<std::path::PathBuf>> = closure.iter().map(|a| libs::read_packlist(&store::packlist_path(a, &layout))).collect();
-    let results: Vec<(&store::Artifact, anyhow::Result<Vec<std::path::PathBuf>>)> = if x.use_install_command {
-        // one at a time, dependencies first, as cpanm installs; then the install record, as
-        // cpm does after a real install. A build with no Makefile or Build (a static
-        // install) is copied.
+    let copy = Copy { engine: &engine, layout: &layout, settings: &settings };
+    let results = if x.use_install_command {
         // the install base: none for a perl's site library
         let base = final_lib.clone().map(std::path::PathBuf::from);
-        let order = graph.runtime_order(&nodes, provider);
-        // each install overwrites what an earlier one wrote: the last one's copy is used
-        let dirs: Vec<&std::path::Path> = order.iter().map(|&i| node(i).path.as_path()).collect();
-        let manifests: Vec<store::Manifest> = dirs.iter().map(|d| store::Manifest::load(d).unwrap_or_default()).collect();
-        store::warn_clashes(&dirs, &manifests, true);
-        order
-            .into_iter()
-            .map(|i| {
-                let a = node(i);
-                let r = match engine.install_command(&a.path, base.as_deref()) {
-                    Ok(true) => {
-                        let files = libs::read_packlist(&store::packlist_path(a, &layout));
-                        store::relink_installed(&a.path, &layout, &files);
-                        store::rollout_all(&perl_path, &[job(a, true)], &layout, &settings).pop().unwrap_or_else(|| Ok(vec![])).map(|_| files)
-                    }
-                    Ok(false) => store::rollout_all(&perl_path, &[job(a, false)], &layout, &settings).pop().unwrap_or_else(|| Ok(vec![])),
-                    Err(e) => Err(anyhow::anyhow!(e)),
-                };
-                (a, r)
-            })
-            .collect()
+        let order: Vec<&store::Artifact> = graph.runtime_order(&nodes, provider).into_iter().map(node).collect();
+        copy.with_install_commands(&order, base.as_deref())
     } else {
-        let jobs: Vec<store::Rollout> = closure.iter().map(|a| job(a, false)).collect();
-        closure.iter().copied().zip(store::rollout_all(&perl_path, &jobs, &layout, &settings)).collect()
+        copy.all(&closure)
     };
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
@@ -271,6 +235,49 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     }
     libs::finish(dest, &lib_perl, &layout, &installed);
     if ok && !failed_any { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+type Copied<'a> = Vec<(&'a store::Artifact, anyhow::Result<Vec<std::path::PathBuf>>)>;
+
+/// Puts builds into a lib; each one's files, or what went wrong
+struct Copy<'e> {
+    engine: &'e engine::Engine,
+    layout: &'e store::Layout,
+    settings: &'e crate::settings::Settings,
+}
+
+impl Copy<'_> {
+    fn job(&self, a: &store::Artifact, meta_only: bool) -> store::Rollout {
+        store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, self.layout)), meta: Some(store::meta_dir(a, self.layout)), meta_only }
+    }
+
+    fn all<'a>(&self, arts: &[&'a store::Artifact]) -> Copied<'a> {
+        let jobs: Vec<store::Rollout> = arts.iter().map(|a| self.job(a, false)).collect();
+        arts.iter().copied().zip(store::rollout_all(&self.engine.perl().path, &jobs, self.layout, self.settings)).collect()
+    }
+
+    fn one(&self, a: &store::Artifact, meta_only: bool) -> anyhow::Result<Vec<std::path::PathBuf>> {
+        store::rollout_all(&self.engine.perl().path, &[self.job(a, meta_only)], self.layout, self.settings).pop().unwrap_or_else(|| Ok(vec![]))
+    }
+
+    /// One at a time in `order`, dependencies first, as cpanm installs; then the install
+    /// record, as cpm does after a real install. A build with no Makefile or Build (a
+    /// static install) is copied.
+    fn with_install_commands<'a>(&self, order: &[&'a store::Artifact], base: Option<&std::path::Path>) -> Copied<'a> {
+        // each install overwrites what an earlier one wrote: the last one's copy is used
+        let dirs: Vec<&std::path::Path> = order.iter().map(|a| a.path.as_path()).collect();
+        let manifests: Vec<store::Manifest> = dirs.iter().map(|d| store::Manifest::load(d).unwrap_or_default()).collect();
+        store::warn_clashes(&dirs, &manifests, true);
+        let install = |a: &store::Artifact| {
+            if !self.engine.install_command(&a.path, base).map_err(|e| anyhow::anyhow!(e))? {
+                return self.one(a, false);
+            }
+            let files = libs::read_packlist(&store::packlist_path(a, self.layout));
+            store::relink_installed(&a.path, self.layout, &files);
+            self.one(a, true).map(|_| files)
+        };
+        order.iter().map(|&a| (a, install(a))).collect()
+    }
 }
 
 /// After a dist's install into a lib: the files its earlier install there wrote in the arch
