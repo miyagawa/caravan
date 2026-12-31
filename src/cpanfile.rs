@@ -300,9 +300,11 @@ use JSON::PP ();
 my $lines = @ARGV && $ARGV[0] eq '--lines' ? shift @ARGV : 0;
 my($file, @os) = @ARGV;
 my %r;
-our($phase, $feature, $in_on, $mirror_block) = ('runtime', undef, 0, undef);
+our($phase, $feature, $in_on, $mirror_block, $scoped) = ('runtime', undef, 0, undef, 0);
 our(@decls, @ons);
 my $canon = JSON::PP->new->canonical->allow_nonref;
+# a URL as an error says it: without a password or token in it
+sub _shown { my $v = shift; $v =~ s{^([A-Za-z][A-Za-z0-9+.-]*://)[^/\@]*\@}{$1***\@}; $v }
 # " at FILE line N.\n" of the DSL call `$depth` frames up, as perl ends its own messages
 sub _at { my(undef, $f, $l) = caller($_[0] + 1); " at $f line $l.\n" }
 my @SOURCES = qw(dist url git path);
@@ -314,7 +316,7 @@ sub _add {
     my(undef, $f, $l) = caller(1);
     my $at = _at(1);
     if (defined $mirror_block) {
-        die "$mod: mirror => '$opt{mirror}' inside the block of mirror '$mirror_block'$at" if exists $opt{mirror} && $opt{mirror} ne $mirror_block;
+        die "$mod: mirror => '" . _shown($opt{mirror}) . "' inside the block of mirror '" . _shown($mirror_block) . "'$at" if exists $opt{mirror} && $opt{mirror} ne $mirror_block;
         $opt{mirror} = $mirror_block;
     }
     my @src = grep { exists $opt{$_} } @SOURCES;
@@ -324,7 +326,7 @@ sub _add {
     if (exists $opt{path}) {
         my $p = $opt{path};
         die "$mod: path => needs a path$at" unless defined $p && !ref $p && $p ne '';
-        die "$mod: path => '$p' is a path, not a URL$at" if $p =~ m{^[A-Za-z][A-Za-z0-9+.-]+:};
+        die "$mod: path => '" . _shown($p) . "' is a path, not a URL$at" if $p =~ m{^[A-Za-z][A-Za-z0-9+.-]+:};
     }
     my $t = $feature ? $feature->{prereqs} : $r{prereqs};
     # a module declared again replaces the earlier version, as in Module::CPANfile
@@ -343,7 +345,7 @@ sub _add {
                 %have = (%have, %$mine);
                 $where{$_} = $here for keys %$mine;
             } elsif ($canon->encode($source->(\%opt)) ne $canon->encode($source->(\%have))) {
-                my $say = sub { my $o = shift; join ', ', map { exists $o->{$_} ? "$_ => '$o->{$_}'" : () } @SOURCES, 'ref' };
+                my $say = sub { my $o = shift; join ', ', map { exists $o->{$_} ? "$_ => '" . _shown($o->{$_}) . "'" : () } @SOURCES, 'ref' };
                 die "$mod: " . $say->(\%opt) . " here, and " . $say->(\%have) . " at $where{$old}: a module has one source$at";
             }
         }
@@ -362,7 +364,7 @@ sub _add {
         $r{option_at}{$mod} = \%where;
     }
     if ($lines) {
-        push @decls, { file => $f, line => $l, phase => $ph, rel => $rel, module => $mod, in_on => $in_on ? 1 : 0, feature => $feature ? (defined $feature->{name} ? $feature->{name} : '') : undef };
+        push @decls, { file => $f, line => $l, phase => $ph, rel => $rel, module => $mod, in_on => $in_on ? 1 : 0, scoped => $scoped ? 1 : 0, feature => $feature ? (defined $feature->{name} ? $feature->{name} : '') : undef };
     }
 }
 package Module::CPANfile::Environment;
@@ -379,7 +381,7 @@ for my $rel (qw(requires recommends suggests conflicts)) {
 # like CPAN::Meta::Prereqs, only the known phases (and x_*) count; the rest are dropped
 *on = sub {
     my($p, $code) = @_;
-    if ($lines && !$feature && !$in_on) {
+    if ($lines && !$feature && !$in_on && !$scoped) {
         my(undef, $f, $l) = caller(0);
         push @ons, { file => $f, line => $l, phase => $p };
     }
@@ -388,14 +390,13 @@ for my $rel (qw(requires recommends suggests conflicts)) {
         local $phase = $p;
         return $code->();
     }
-    # an unknown phase: evaluate it into a throwaway feature, so nothing is recorded
-    my %opts = %{$r{options}};
-    my %at = %{$r{option_at}};
+    # an unknown phase: evaluate it into a throwaway feature, with options of its own, so
+    # nothing is recorded
+    local $r{options} = {};
+    local $r{option_at} = {};
     local $feature = { prereqs => {} };
     local $phase = $p;
     $code->();
-    $r{options} = \%opts;
-    $r{option_at} = \%at;
 };
 # as Module::CPANfile: `feature 'id', 'Description' => sub {...}` or `feature 'id' => sub {...}`;
 # a feature declared again is the same feature, with the later description
@@ -416,8 +417,9 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     my($url, @rest) = @_;
     die "mirror needs a URL" . main::_at(0) unless defined $url && !ref $url && $url ne '';
     if (@rest == 1 && ref $rest[0] eq 'CODE') {
-        die "mirror '$url' inside the block of mirror '$mirror_block'" . main::_at(0) if defined $mirror_block && $mirror_block ne $url;
+        die "mirror '" . main::_shown($url) . "' inside the block of mirror '" . main::_shown($mirror_block) . "'" . main::_at(0) if defined $mirror_block && $mirror_block ne $url;
         local $mirror_block = $url;
+        local $scoped = 1;
         return $rest[0]->();
     }
     die "mirror takes one URL: write one mirror line for each" . main::_at(0) if @rest;
@@ -435,6 +437,7 @@ for my $rel (qw(requires recommends suggests conflicts)) {
     my $not = grep { /^!/ } @n;
     die "osname [ " . join(', ', map { "'$_'" } @n) . " ]: names with and without ! can't be mixed$at" if $not && $not != @n;
     my $here = $not ? !grep({ substr($_, 1) eq $^O } @n) : grep({ $_ eq $^O } @n);
+    local $scoped = 1;
     $code->() if $here;
     return;
 };
@@ -873,6 +876,13 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
             let e = eval(&format!("\n{text}\n")).unwrap_err().to_string();
             assert!(e.contains(want), "{text}: {e}");
         }
+        // a phase caravan drops has options of its own
+        let cf = eval("requires 'Foo', path => 'vendor/Foo';\non release => sub { requires 'Foo', path => '../Foo'; requires 'Bar', dist => 'B/Bar-1.tar.gz' };\n").unwrap();
+        assert_eq!(cf.options["Foo"].path.as_deref(), Some("vendor/Foo"));
+        assert!(cf.options_for("Bar").is_none());
+        // a URL's password isn't in the error
+        let e = eval("requires 'Foo', git => 'https://alice:secret@git.example.com/Foo.git';\ntest_requires 'Foo', path => '../Foo';\n").unwrap_err().to_string();
+        assert!(e.contains("git => 'https://***@git.example.com/Foo.git'") && !e.contains("secret"), "{e}");
     }
 
     /// where Module::CPANfile is stricter than the DSL needs, the shim is too

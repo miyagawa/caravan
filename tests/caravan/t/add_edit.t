@@ -35,6 +35,19 @@ subtest 'a top-level add after a feature block is top-level' => sub {
     is $app->stdout, "1", "and loadable";
 };
 
+subtest 'an add goes outside osname and mirror blocks' => sub {
+    my $app = cli();
+    dist($app, $_) for qw(Caravan::Test::EdOs Caravan::Test::EdNew Caravan::Test::EdRt);
+    my $cf = "osname '!NoSuchOS' => sub {\n    on test => sub {\n        requires 'Caravan::Test::EdOs', path => 'vendor/Caravan-Test-EdOs-1';\n    };\n};\n";
+    $app->write_cpanfile($cf);
+    $app->run_ok("install");
+    $app->run_ok("add", "--test", "Caravan::Test::EdNew\@./vendor/Caravan-Test-EdNew-1");
+    is $app->dir->child("cpanfile")->slurp, $cf . "\non 'test' => sub {\n    requires 'Caravan::Test::EdNew', path => 'vendor/Caravan-Test-EdNew-1';\n};\n", "a test requirement in a top-level on block, not the osname block's";
+    $app->run_ok("add", "Caravan::Test::EdOs\@./vendor/Caravan-Test-EdOs-1");
+    like $app->dir->child('cpanfile')->slurp, qr/^requires 'Caravan::Test::EdOs', path => 'vendor\/Caravan-Test-EdOs-1';$/m, "a runtime requirement for every platform, as its own line";
+    like $app->dir->child('cpanfile')->slurp, qr/^        requires 'Caravan::Test::EdOs', path/m, "the osname block's line stays";
+};
+
 subtest 'an add that replaces a requirement says it changes it' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");

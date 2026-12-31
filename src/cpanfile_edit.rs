@@ -292,6 +292,9 @@ struct Decl {
     /// the feature it's in ("" for an unknown phase's throwaway one)
     feature: Option<String>,
     in_on: bool,
+    /// inside an `osname` or `mirror` block: not what a new requirement for every platform and
+    /// mirror goes after, or replaces
+    scoped: bool,
 }
 
 /// A top-level `on` call: the line its statement ends on
@@ -326,6 +329,7 @@ impl Lines {
                     module: s(d, "module"),
                     feature: d["feature"].as_str().map(String::from),
                     in_on: d["in_on"].as_u64() == Some(1),
+                    scoped: d["scoped"].as_u64() == Some(1),
                 })
                 .collect()
         };
@@ -407,7 +411,7 @@ pub(crate) fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, 
     let mut top: Vec<String> = vec![];
     let mut blocks: Vec<(String, Vec<String>)> = vec![];
     for (phase, spec) in adds {
-        let mine = |d: &&Decl| d.phase == *phase && d.rel == "requires" && d.feature.is_none();
+        let mine = |d: &&Decl| d.phase == *phase && d.rel == "requires" && d.feature.is_none() && !d.scoped;
         // the phase's declaration in effect (the last one perl made): rewritten
         if let Some(d) = decls.current.iter().filter(mine).rfind(|d| d.module == spec.module) {
             let (l, p) = editable(d)?;
@@ -540,7 +544,8 @@ pub fn absolute_paths(text: &str, dir: &std::path::Path) -> String {
             let path = key == Some(&Lit::Word("path".into())) || key == Some(&Lit::Str("path".into()));
             if path {
                 let pb = std::path::Path::new(v);
-                if !pb.is_absolute() {
+                let url = v.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
+                if !v.is_empty() && !url && !pb.is_absolute() {
                     spans.push((*span, crate::cpanfile::slash_path(&dir.join(pb.strip_prefix("./").unwrap_or(pb)))));
                 }
                 continue;
