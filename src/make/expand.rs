@@ -14,7 +14,6 @@ pub enum Origin {
     Env,
     File,
     CmdLine,
-    Override,
 }
 
 #[derive(Clone, Debug)]
@@ -41,8 +40,6 @@ pub struct Auto {
     pub newer: String,
     /// `$*`
     pub stem: String,
-    /// `$|`
-    pub order_only: String,
 }
 
 impl Auto {
@@ -55,13 +52,12 @@ impl Auto {
             '+' => &self.plus,
             '?' => &self.newer,
             '*' => &self.stem,
-            '|' => &self.order_only,
             '%' => return (name.len() == 1).then(String::new),
             _ => return None,
         };
         match (c.next(), c.next()) {
             (None, _) => Some(base.clone()),
-            (Some('D'), None) => Some(map_words(base, |w| dir_of(w).trim_end_matches('/').to_string()).replace("\u{0}", ".")),
+            (Some('D'), None) => Some(map_words(base, |w| if dir_of(w) == "/" { "/".to_string() } else { dir_of(w).trim_end_matches('/').to_string() }).replace("\u{0}", ".")),
             (Some('F'), None) => Some(map_words(base, |w| notdir(w).to_string())),
             _ => None,
         }
@@ -82,6 +78,11 @@ pub fn words(s: &str) -> impl Iterator<Item = &str> {
 
 fn map_words(s: &str, f: impl Fn(&str) -> String) -> String {
     words(s).map(f).collect::<Vec<_>>().join(" ")
+}
+
+/// `$(patsubst)` over words: a word that becomes nothing leaves no space behind
+fn subst_words(s: &str, pattern: &str, replacement: &str) -> String {
+    words(s).map(|w| pat_subst(w, pattern, replacement)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// `$(dir)`: up to and including the last slash, `./` when there's none
@@ -127,30 +128,6 @@ pub fn glob_match(pat: &[u8], name: &[u8]) -> bool {
         None => name.is_empty(),
         Some(b'*') => (0..=name.len()).any(|i| glob_match(&pat[1..], &name[i..])),
         Some(b'?') => !name.is_empty() && glob_match(&pat[1..], &name[1..]),
-        Some(b'[') => {
-            let Some(&c) = name.first() else { return false };
-            let mut i = 1;
-            let negate = matches!(pat.get(i), Some(b'!' | b'^'));
-            if negate {
-                i += 1;
-            }
-            let mut found = false;
-            let start = i;
-            while i < pat.len() && (pat[i] != b']' || i == start) {
-                if pat.get(i + 1) == Some(&b'-') && pat.get(i + 2).is_some_and(|e| *e != b']') {
-                    found |= pat[i] <= c && c <= pat[i + 2];
-                    i += 3;
-                } else {
-                    found |= pat[i] == c;
-                    i += 1;
-                }
-            }
-            if i >= pat.len() {
-                // no closing bracket: a literal `[`
-                return c == b'[' && glob_match(&pat[1..], &name[1..]);
-            }
-            found != negate && glob_match(&pat[i + 1..], &name[1..])
-        }
         Some(b'\\') if pat.len() > 1 => name.first() == Some(&pat[1]) && glob_match(&pat[2..], &name[1..]),
         Some(&c) => name.first() == Some(&c) && glob_match(&pat[1..], &name[1..]),
     }
@@ -163,7 +140,7 @@ pub fn has_glob(s: &str) -> bool {
 /// A pattern the C library's `glob` and this one read differently: a `/` at its end (only
 /// directories, or every name with the directories marked, by the library) or two in a row
 pub fn odd_glob(s: &str) -> bool {
-    has_glob(s) && (s.ends_with('/') || s.contains("//"))
+    has_glob(s) && (s.ends_with('/') || s.contains("//") || s.contains(['[', '\\']) || s.starts_with('~') || s.split('/').any(|p| p.starts_with('.') && has_glob(p)))
 }
 
 /// The existing paths a pattern names, sorted, relative to `cwd` as the pattern is
@@ -225,7 +202,9 @@ pub fn closing(s: &str, open: u8) -> Option<usize> {
 }
 
 /// A function's arguments: split at the commas outside any reference, at most `max` of them
-fn split_args(s: &str, max: usize) -> Vec<&str> {
+/// Only the kind of bracket the call was written with is counted: the other is a character
+fn split_args(s: &str, max: usize, open: u8) -> Vec<&str> {
+    let close = if open == b'(' { b')' } else { b'}' };
     let mut out = vec![];
     let (mut depth, mut start) = (0i32, 0usize);
     let b = s.as_bytes();
@@ -238,8 +217,8 @@ fn split_args(s: &str, max: usize) -> Vec<&str> {
                     i += end + 2;
                 }
             }
-            b'(' | b'{' => depth += 1,
-            b')' | b'}' => depth -= 1,
+            c if c == open => depth += 1,
+            c if c == close => depth -= 1,
             b',' if depth <= 0 && out.len() + 1 < max => {
                 out.push(&s[start..i]);
                 start = i + 1;
@@ -294,6 +273,10 @@ const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("let", 3, 3),
     ("intcmp", 2, 5),
 ];
+
+/// The functions this make has. Any other of GNU make's is refused, wherever the
+/// Makefile has it
+pub const SUPPORTED: &[&str] = &["subst", "patsubst", "strip", "findstring", "filter", "filter-out", "sort", "word", "words", "firstword", "lastword", "dir", "notdir", "suffix", "basename", "addsuffix", "addprefix", "wildcard", "if", "error"];
 
 impl Vars {
     pub fn new(cwd: PathBuf) -> Vars {
@@ -364,7 +347,7 @@ impl Vars {
                     let Some(end) = closing(body, open as u8) else {
                         return Err(Stop::Fatal("unterminated variable reference".into()));
                     };
-                    out.push_str(&self.reference(&body[..end], auto)?);
+                    out.push_str(&self.reference(&body[..end], open as u8, auto)?);
                     rest = &body[end + 1..];
                 }
                 Some(c) => {
@@ -383,16 +366,20 @@ impl Vars {
     }
 
     /// What's between the brackets of `$(...)`
-    fn reference(&self, body: &str, auto: Option<&Auto>) -> Result<String, Stop> {
+    fn reference(&self, body: &str, open: u8, auto: Option<&Auto>) -> Result<String, Stop> {
         // a function: its name, then white space
         if let Some(sp) = body.find([' ', '\t'])
             && let Some(&(name, min, max)) = FUNCTIONS.iter().find(|(n, ..)| *n == &body[..sp])
         {
-            let args = split_args(body[sp..].trim_start_matches([' ', '\t']), if max == 0 { usize::MAX } else { max });
+            let args = split_args(body[sp..].trim_start_matches([' ', '\t']), if max == 0 { usize::MAX } else { max }, open);
             if args.len() < min {
                 return Err(Stop::Fatal(format!("insufficient number of arguments ({}) to function '{name}'", args.len())));
             }
             return self.function(name, &args, auto);
+        }
+        // a name has no white space: a function this make doesn't know, of a later make
+        if let Some(sp) = body.find([' ', '\t']).filter(|sp| !body[..*sp].contains([':', '$'])) {
+            return Err(Stop::Refuse(format!("the $({} ...) function", &body[..sp])));
         }
         // `$(VAR:a=b)`
         if let Some(colon) = top_level(body, b':')
@@ -409,7 +396,7 @@ impl Vars {
                 return Err(Stop::Refuse("a newline in the value of a substitution reference".into()));
             }
             let (from, to) = if from.contains('%') { (from, to) } else { (format!("%{from}"), format!("%{to}")) };
-            return Ok(map_words(&value, |w| pat_subst(w, &from, &to)));
+            return Ok(subst_words(&value, &from, &to));
         }
         if body.contains('$') {
             let name = self.expand(body, auto)?;
@@ -419,36 +406,22 @@ impl Vars {
     }
 
     fn function(&self, name: &str, raw: &[&str], auto: Option<&Auto>) -> Result<String, Stop> {
-        // the ones that expand their arguments as they go
-        match name {
-            "if" => {
-                let cond = self.expand(raw[0].trim_matches([' ', '\t']), auto)?;
-                return match (cond.is_empty(), raw.get(2)) {
-                    (false, _) => self.expand(raw[1], auto),
-                    (true, Some(e)) => self.expand(e, auto),
-                    (true, None) => Ok(String::new()),
-                };
-            }
-            "or" | "and" => {
-                let mut last = String::new();
-                for a in raw {
-                    last = self.expand(a.trim_matches([' ', '\t']), auto)?;
-                    if last.is_empty() != (name == "or") {
-                        return Ok(if name == "or" { last } else { String::new() });
-                    }
-                }
-                return Ok(if name == "or" { String::new() } else { last });
-            }
-            "foreach" | "call" | "eval" | "file" | "guile" | "let" | "intcmp" => {
-                // they set variables while expanding, which this reader's variables don't do
-                return Err(Stop::Refuse(format!("the $({name} ...) function")));
-            }
-            _ => {}
+        if !SUPPORTED.contains(&name) {
+            return Err(Stop::Refuse(format!("the $({name} ...) function")));
+        }
+        // `if` expands only the argument it takes
+        if name == "if" {
+            let cond = self.expand(raw[0].trim_matches([' ', '\t']), auto)?;
+            return match (cond.is_empty(), raw.get(2)) {
+                (false, _) => self.expand(raw[1], auto),
+                (true, Some(e)) => self.expand(e, auto),
+                (true, None) => Ok(String::new()),
+            };
         }
         let a: Vec<String> = raw.iter().map(|x| self.expand(x, auto)).collect::<Result<_, _>>()?;
         // GNU make 3.81 splits words at spaces and tabs only (but for `strip`), later ones at a
         // newline too
-        if !matches!(name, "strip" | "subst" | "findstring" | "error" | "shell" | "warning" | "info" | "origin" | "flavor" | "value") && a.iter().any(|x| x.contains('\n')) {
+        if !matches!(name, "strip" | "subst" | "findstring" | "error" | "shell" | "warning" | "info") && a.iter().any(|x| x.contains('\n')) {
             return Err(Stop::Refuse(format!("a newline in an argument of $({name} ...)")));
         }
         // `\%` is a plain percent sign to make
@@ -463,7 +436,7 @@ impl Vars {
                     a[2].replace(&a[0], &a[1])
                 }
             }
-            "patsubst" => map_words(&a[2], |w| pat_subst(w, &a[0], &a[1])),
+            "patsubst" => subst_words(&a[2], &a[0], &a[1]),
             "strip" => words(&a[0]).collect::<Vec<_>>().join(" "),
             "findstring" => {
                 if a[1].contains(&a[0]) {
@@ -486,11 +459,6 @@ impl Vars {
                 let n: usize = a[0].trim().parse().ok().filter(|n| *n > 0).ok_or_else(|| Stop::Fatal("first argument to 'word' function must be greater than 0".into()))?;
                 words(&a[1]).nth(n - 1).unwrap_or("").to_string()
             }
-            "wordlist" => {
-                let s: usize = a[0].trim().parse().ok().filter(|n| *n > 0).ok_or_else(|| Stop::Fatal("invalid first argument to 'wordlist' function".into()))?;
-                let e: usize = a[1].trim().parse().map_err(|_| Stop::Fatal("non-numeric second argument to 'wordlist' function".into()))?;
-                words(&a[2]).skip(s - 1).take((e + 1).saturating_sub(s)).collect::<Vec<_>>().join(" ")
-            }
             "words" => words(&a[0]).count().to_string(),
             "firstword" => words(&a[0]).next().unwrap_or("").to_string(),
             "lastword" => words(&a[0]).last().unwrap_or("").to_string(),
@@ -500,41 +468,14 @@ impl Vars {
             "basename" => map_words(&a[0], |w| suffix_at(w).map_or(w, |i| &w[..i]).to_string()),
             "addsuffix" => map_words(&a[1], |w| format!("{w}{}", a[0])),
             "addprefix" => map_words(&a[1], |w| format!("{}{w}", a[0])),
-            "join" => {
-                let (x, y): (Vec<&str>, Vec<&str>) = (words(&a[0]).collect(), words(&a[1]).collect());
-                (0..x.len().max(y.len())).map(|i| format!("{}{}", x.get(i).unwrap_or(&""), y.get(i).unwrap_or(&""))).collect::<Vec<_>>().join(" ")
-            }
             "wildcard" => {
                 if let Some(p) = words(&a[0]).find(|p| odd_glob(p)) {
                     return Err(Stop::Refuse(format!("the wildcard {p}")));
                 }
                 words(&a[0]).flat_map(|p| glob(&self.cwd, p)).collect::<Vec<_>>().join(" ")
             }
-            "abspath" => map_words(&a[0], |w| abspath(&self.cwd, w)),
-            "realpath" => words(&a[0]).filter_map(|w| std::fs::canonicalize(self.cwd.join(w)).ok().map(|p| p.to_string_lossy().into_owned())).collect::<Vec<_>>().join(" "),
-            "origin" | "flavor" | "value" if super::gnu_only_variable(&a[0]) => return Err(Stop::Refuse(format!("the variable {}", a[0]))),
-            "value" => self.raw(&a[0]).unwrap_or("").to_string(),
-            "origin" => match self.map.get(a[0].as_str()).map(|v| v.origin) {
-                None => "undefined",
-                Some(Origin::Default) => "default",
-                Some(Origin::Env) => "environment",
-                Some(Origin::File) => "file",
-                Some(Origin::CmdLine) => "command line",
-                Some(Origin::Override) => "override",
-            }
-            .to_string(),
-            "flavor" => match self.map.get(a[0].as_str()) {
-                None => "undefined",
-                Some(v) if v.recursive => "recursive",
-                Some(_) => "simple",
-            }
-            .to_string(),
-            // a command that the step's timeout and log wouldn't cover
-            "shell" => return Err(Stop::Refuse("the $(shell ...) function".into())),
             "error" => return Err(Stop::Fatal(a[0].clone())),
-            // what they print goes to make's own output, which this function doesn't have
-            "warning" | "info" => return Err(Stop::Refuse(format!("the $({name} ...) function"))),
-            _ => return Err(Stop::Refuse(format!("the $({name} ...) function"))),
+            _ => unreachable!("a supported function without a case: {name}"),
         })
     }
 }
@@ -552,21 +493,6 @@ pub fn top_level(s: &str, c: u8) -> Option<usize> {
         i += 1;
     }
     None
-}
-
-fn abspath(cwd: &Path, w: &str) -> String {
-    let full = if w.starts_with('/') { PathBuf::from(w) } else { cwd.join(w) };
-    let mut parts: Vec<&std::ffi::OsStr> = vec![];
-    for c in full.components() {
-        match c {
-            std::path::Component::Normal(p) => parts.push(p),
-            std::path::Component::ParentDir => {
-                parts.pop();
-            }
-            _ => {}
-        }
-    }
-    format!("/{}", parts.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/"))
 }
 
 #[cfg(test)]
@@ -602,10 +528,11 @@ mod tests {
         assert_eq!(e("$(subst a,A,banana)"), "bAnAnA");
         assert_eq!(e("$(strip  a   b )|$(words $(L))|$(word 2,$(L))|$(firstword $(L))|$(lastword $(L))"), "a b|4|a.o|c.c|a.o");
         assert_eq!(e("$(dir src/a.c b.c)|$(notdir src/a.c b.c)|$(suffix a.c b d/e.f.g)|$(basename a.c d.x/e)"), "src/ ./|a.c b.c|.c .g|a d.x/e");
-        assert_eq!(e("$(addsuffix .o,a b)|$(addprefix x/,a b)|$(join a b,1 2 3)"), "a.o b.o|x/a x/b|a1 b2 3");
-        assert_eq!(e("$(if $(E),yes,no)|$(if x,yes)|$(or $(E),b)|$(and a,$(E))|$(and a,b)"), "no|yes|b||b");
-        assert_eq!(e("$(findstring an,banana)|$(wordlist 2,3,a b c d)"), "an|b c");
-        assert_eq!(e("$(origin L)|$(origin NOPE)|$(flavor L)|$(value L)"), "file|undefined|recursive|c.c  a.o b.c a.o");
+        assert_eq!(e("$(addsuffix .o,a b)|$(addprefix x/,a b)"), "a.o b.o|x/a x/b");
+        assert_eq!(e("$(if $(E),yes,no)|$(if x,yes)|$(findstring an,banana)"), "no|yes|an");
+        for cut in ["$(or a,b)", "$(and a,b)", "$(wordlist 1,2,a b)", "$(join a,b)", "$(abspath a)", "$(realpath a)", "$(origin L)", "$(flavor L)", "$(value L)"] {
+            assert!(matches!(v.expand(cut, None), Err(Stop::Refuse(_))), "{cut}");
+        }
         assert!(matches!(v.expand("$(eval X=1)", None), Err(Stop::Refuse(_))));
         assert!(matches!(v.expand("$(error stop here)", None), Err(Stop::Fatal(m)) if m == "stop here"));
     }
@@ -638,7 +565,7 @@ mod tests {
     fn globs() {
         assert!(glob_match(b"*.c", b"foo.c"));
         assert!(!glob_match(b"*.c", b"foo.h"));
-        assert!(glob_match(b"f?o[a-c].[!x]", b"foob.c"));
-        assert!(!glob_match(b"f?o[a-c].[!x]", b"foob.x"));
+        assert!(glob_match(b"f?o.*", b"foo.c"));
+        assert!(odd_glob("t/[0-9]*.t"));
     }
 }

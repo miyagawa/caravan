@@ -43,6 +43,7 @@ $ENV{PERL_MM_USE_DEFAULT} = 1; $ENV{PERL_USE_UNSAFE_INC} = 1; $ENV{PERL5_CPANPLU
 $ENV{CARAVAN_SYSTEM_MAKE} = $make;
 # a make before 3.82 on macOS compares times by the second: so does caravan make here, to be
 # compared with it
+$ENV{CARAVAN_MAKE_TESTING} = 1;
 $ENV{CARAVAN_MAKE_WHOLE_SECONDS} = 1 if `$make --version 2>/dev/null` =~ /^GNU Make 3\./ && $^O eq 'darwin';
 
 sub sh { my ($dir, $log, @cmd) = @_; my $pid = fork // die; if (!$pid) { chdir $dir or POSIX::_exit(126); open STDIN, '<', '/dev/null'; open STDOUT, '>>', $log; open STDERR, '>&', \*STDOUT; exec @cmd or POSIX::_exit(127) } waitpid $pid, 0; $? >> 8 || ($? & 127 ? 128 + ($? & 127) : 0) }

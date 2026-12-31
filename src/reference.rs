@@ -95,8 +95,10 @@ pub(crate) const SETTINGS: &[Setting] = &[
     internal("CARAVAN_EVENTS", "json prints progress as one JSON object per line instead of the usual output; json:FILE also appends it to FILE."),
     internal("CARAVAN_STATS", "Prints counters at exit."),
     internal("CARAVAN_MAKE_STATS", "Prints how many of a Makefile's commands caravan make ran itself, started without a shell, and gave to the shell. 2 also lists the ones it started."),
-    internal("CARAVAN_SYSTEM_MAKE", "Set by Caravan for a Makefile's own $(MAKE): the make that caravan make runs when it can't run a Makefile itself."),
+    internal("CARAVAN_SYSTEM_MAKE", "Set by Caravan for its own make: the system make's name, which is $(MAKE) in a Makefile that doesn't set it, and the make that runs a Makefile caravan make refuses."),
     internal("CARAVAN_MAKE_NO_FALLBACK", "Test hook: caravan make never goes to the system make. It fails on a Makefile it would leave to it (at once, or part-way under -j), and runs a Makefile from any ExtUtils::MakeMaker version."),
+    internal("CARAVAN_MAKE_TESTING", "Test hook: lets caravan make run from the command line, with make's own arguments. Without it the command fails."),
+    internal("CARAVAN_MAKE_PROBE", "Set by caravan make for a make it starts in its own process only to check that it could run the Makefile. Nothing runs."),
     internal("CARAVAN_MAKE_WHOLE_SECONDS", "Test hook: caravan make compares file times by the second, as a make without sub-second times does."),
     internal("CARAVAN_HIDE_INC", "Set by Caravan for the perls it runs: the @INC directories Caravan::Isolate hides."),
     internal("CARAVAN_SERIAL_ROOTS", "Test hook: resolves the roots one at a time."),
@@ -148,7 +150,7 @@ pub(crate) const DISABLE: &[(&str, &str)] = &[
 /// The names CARAVAN_ENABLE (install.enable) takes besides `all`, and what Caravan does when
 /// the name turns it on: listed, warned about and checked as `DISABLE` is
 pub(crate) const ENABLE: &[(&str, &str)] = &[
-    ("caravan-make", "Caravan runs a Makefile that ExtUtils::MakeMaker wrote with its own make (caravan make), in the same process, instead of the system make. If its make can't run a Makefile, or the Makefile is from an ExtUtils::MakeMaker version it isn't checked with, Caravan runs the system make. Unix only."),
+    ("caravan-make", "Caravan runs a Makefile that ExtUtils::MakeMaker wrote with its own make, in the same process, instead of the system make. If its make can't run a Makefile, or the Makefile is from an ExtUtils::MakeMaker version it isn't checked with, Caravan runs the system make. Unix only."),
 ];
 
 /// The setting's list of names, for its page: indented "name  description" lines, which the

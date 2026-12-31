@@ -163,7 +163,6 @@ pub struct Options {
     pub silent: bool,
     pub ignore_errors: bool,
     pub print_dir: Option<bool>,
-    pub no_builtin_rules: bool,
     pub overrides: Vec<(String, String)>,
     pub goals: Vec<String>,
 }
@@ -203,7 +202,6 @@ impl Options {
                         ("ignore-errors", None) => o.ignore_errors = true,
                         ("print-directory", None) => o.print_dir = Some(true),
                         ("no-print-directory", None) => o.print_dir = Some(false),
-                        ("no-builtin-rules", None) => o.no_builtin_rules = true,
                         _ => return Err(Stop::Refuse(format!("the option {a}"))),
                     }
                     continue;
@@ -239,7 +237,6 @@ impl Options {
                         's' => o.silent = true,
                         'i' => o.ignore_errors = true,
                         'w' => o.print_dir = Some(true),
-                        'r' => o.no_builtin_rules = true,
                         _ => return Err(Stop::Refuse(format!("the option -{c}"))),
                     }
                 }
@@ -248,12 +245,13 @@ impl Options {
             match a.split_once('=') {
                 Some((name, value)) if is_name(name.trim_end_matches([':', '+', '?'])) && !name.ends_with(['+', '?']) => {
                     // as in a Makefile, the space before the value isn't part of it
-                    if (name.ends_with(':') && value.contains('$')) || read::makes_own_variable(name.trim_end_matches(':')) {
+                    if (name.ends_with(':') && value.contains('$')) || read::makes_own_variable(name.trim_end_matches(':')) || matches!(name.trim_end_matches(':'), "MAKE" | "SHELL") {
                         return Err(Stop::Refuse(format!("the argument {a}")));
                     }
                     o.overrides.push((name.trim_end_matches(':').to_string(), value.trim_start_matches([' ', '\t']).to_string()));
                 }
                 Some(_) => return Err(Stop::Refuse(format!("the argument {a}"))),
+                None if a.is_empty() => return Err(Stop::Refuse("an empty argument".into())),
                 None => o.goals.push(a.strip_prefix("./").filter(|g| !g.is_empty()).unwrap_or(a).to_string()),
             }
         }
@@ -275,7 +273,13 @@ impl Options {
             None => (flags, ""),
         };
         let mut args: Vec<String> = vec![];
+        let mut assigned: Vec<(String, String)> = vec![];
         for w in letters.split_whitespace() {
+            // a variable set in a MAKEFLAGS somebody wrote, with no `--` before it
+            if let Some((n, v)) = w.split_once('=').filter(|(n, _)| is_name(n) && !n.starts_with('-')) {
+                assigned.push((n.to_string(), v.to_string()));
+                continue;
+            }
             if w.starts_with("--jobserver") || w == "-j" {
                 // the parent's job pipe, which this make isn't on: one job at a time
                 continue;
@@ -284,6 +288,7 @@ impl Options {
         }
         let mut o = Options::parse(&args)?;
         o.jobs = None;
+        o.overrides.append(&mut assigned);
         let mut cur = String::new();
         let mut chars = vars.chars();
         let mut words = vec![];
@@ -339,7 +344,7 @@ pub fn os_error(e: &std::io::Error) -> String {
 /// MakeMaker's, and gets the system make
 pub(crate) fn gnu_only_variable(name: &str) -> bool {
     ["COMPILE.", "LINK.", "PREPROCESS.", "LINT.", "YACC.", "LEX."].iter().any(|p| name.starts_with(p))
-        || matches!(name, "OUTPUT_OPTION" | "CHECKOUT,v" | ".LIBPATTERNS" | ".FEATURES" | ".INCLUDE_DIRS" | "MAKEFILEPATH" | "MAKE_VERSION" | ".VARIABLES" | "GNUMAKE" | ".DEFAULT_GOAL" | "MAKE_RESTARTS" | "MAKE_TERMOUT" | "MAKE_TERMERR" | "MAKE_HOST" | ".RECIPEPREFIX" | ".SHELLFLAGS" | "VPATH" | "GPATH" | "MAKEFILES")
+        || matches!(name, "MAKE_COMMAND" | "OUTPUT_OPTION" | "CHECKOUT,v" | ".LIBPATTERNS" | ".FEATURES" | ".INCLUDE_DIRS" | "MAKEFILEPATH" | "MAKE_VERSION" | ".VARIABLES" | "GNUMAKE" | ".DEFAULT_GOAL" | "MAKE_RESTARTS" | "MAKE_TERMOUT" | "MAKE_TERMERR" | "MAKE_HOST" | ".RECIPEPREFIX" | ".SHELLFLAGS" | "VPATH" | "GPATH" | "MAKEFILES")
 }
 
 const DEFAULTS: &[(&str, &str)] = &[
@@ -372,9 +377,9 @@ const DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// How `$(MAKE)` reaches this make again from a shell
-fn make_value() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    Some(format!("{} make", crate::runner::shell_quote(exe.to_str()?)))
+/// `$(MAKE)` where the Makefile doesn't set it: the system make, as that make would have it
+fn default_make(env: &[(OsString, OsString)]) -> String {
+    env_get(env, "CARAVAN_SYSTEM_MAKE").filter(|m| !m.is_empty()).unwrap_or_else(|| "make".into())
 }
 
 fn env_get(env: &[(OsString, OsString)], key: &str) -> Option<String> {
@@ -422,19 +427,12 @@ pub fn run(req: Request) -> Outcome {
     let level: u32 = env_get(&req.env, "MAKELEVEL").and_then(|l| l.parse().ok()).unwrap_or(0);
     let prog = if level > 0 { format!("caravan make[{level}]") } else { "caravan make".to_string() };
     let mut started = false;
-    let mut result = Ok(0);
-    // again when a Makefile was remade; a Makefile that's remade every time is an error
-    // make doesn't catch either
-    for _ in 0..10 {
-        let mut restart = false;
-        result = run_inner(req.clone(), level, &mut started, &mut restart);
-        if !restart {
-            break;
-        }
-    }
+    let probe = env_get(&req.env, PROBE).is_some();
+    let result = run_inner(req, level, &mut started);
     match result {
         Ok(status) => Outcome::Done(status),
         Err(Stop::Refuse(why)) => Outcome::Refused { why, started },
+        Err(Stop::Fatal(_)) if probe => Outcome::Done(2),
         Err(Stop::Fatal(msg)) => {
             let line = if msg.contains("***") { msg.lines().map(|l| format!("{prog}: {l}\n")).collect() } else { format!("{prog}: *** {msg}.  Stop.\n") };
             host.write(true, line.as_bytes());
@@ -443,13 +441,20 @@ pub fn run(req: Request) -> Outcome {
     }
 }
 
-fn run_inner(req: Request, level: u32, started: &mut bool, restart: &mut bool) -> Result<i32, Stop> {
+fn run_inner(req: Request, level: u32, started: &mut bool) -> Result<i32, Stop> {
     let mut opts = Options::parse(&req.args)?;
     if let Some(flags) = env_get(&req.env, "MAKEFLAGS") {
         let inherited = Options::from_makeflags(&flags)?;
+        if !inherited.dirs.is_empty() || inherited.makefile.is_some() {
+            return Err(Stop::Refuse("-C or -f in MAKEFLAGS".into()));
+        }
+        if let Some((n, _)) = inherited.overrides.iter().find(|(n, _)| !is_name(n) || n == "MAKE" || n == "SHELL" || read::makes_own_variable(n)) {
+            return Err(Stop::Refuse(format!("{n} set in MAKEFLAGS")));
+        }
         opts.dry_run |= inherited.dry_run;
         opts.silent |= inherited.silent;
         opts.ignore_errors |= inherited.ignore_errors;
+        opts.print_dir = opts.print_dir.or(inherited.print_dir);
         let mut overrides = inherited.overrides;
         overrides.retain(|(n, _)| !opts.overrides.iter().any(|(m, _)| m == n));
         overrides.append(&mut opts.overrides);
@@ -458,11 +463,16 @@ fn run_inner(req: Request, level: u32, started: &mut bool, restart: &mut bool) -
     if opts.makefile.as_deref() == Some("-") {
         return Err(Stop::Refuse("a Makefile on standard input".into()));
     }
-    let mut cwd = req.cwd.clone();
+    // as make's getcwd has it: the directory's real path
+    let mut cwd = if cfg!(unix) { std::fs::canonicalize(&req.cwd).unwrap_or_else(|_| req.cwd.clone()) } else { req.cwd.clone() };
     for d in &opts.dirs {
-        cwd = cwd.join(d);
+        // as make's chdir and getcwd have it: the directory's real path, or no make at all
+        cwd = std::fs::canonicalize(cwd.join(d)).ok().filter(|p| p.is_dir()).ok_or_else(|| {
+            let e = std::fs::read_dir(cwd.join(d)).err().map_or_else(|| "Not a directory".to_string(), |e| os_error(&e));
+            Stop::Fatal(format!("{d}: {e}"))
+        })?;
     }
-    if let Some(v) = ["MAKEFILES", "GNUMAKEFLAGS", "MAKEFILE_LIST"].iter().find(|k| env_get(&req.env, k).is_some_and(|v| !v.is_empty())) {
+    if let Some(v) = ["MAKEFILES", "GNUMAKEFLAGS", "MAKEFILE_LIST", "VPATH", "GPATH"].iter().find(|k| env_get(&req.env, k).is_some_and(|v| !v.is_empty())) {
         return Err(Stop::Refuse(format!("the environment variable {v}")));
     }
     let makefile = match &opts.makefile {
@@ -471,7 +481,10 @@ fn run_inner(req: Request, level: u32, started: &mut bool, restart: &mut bool) -
             // by the names as the directory has them: `makefile` isn't `Makefile` on a
             // file system that ignores case
             let names: Vec<OsString> = std::fs::read_dir(&cwd).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
-            ["GNUmakefile", "makefile", "Makefile"].iter().find(|f| names.iter().any(|n| n == *f) && cwd.join(f).is_file()).map(|f| f.to_string()).ok_or_else(|| Stop::Fatal("No targets specified and no makefile found".into()))?
+            ["GNUmakefile", "makefile", "Makefile"].iter().find(|f| names.iter().any(|n| n == *f) && cwd.join(f).is_file()).map(|f| f.to_string()).ok_or_else(|| {
+                // with a goal, make's built-in rules may make it
+                if opts.goals.is_empty() { Stop::Fatal("No targets specified and no makefile found".into()) } else { Stop::Refuse("no Makefile".into()) }
+            })?
         }
     };
 
@@ -490,18 +503,19 @@ fn run_inner(req: Request, level: u32, started: &mut bool, restart: &mut bool) -
         if matches!(k, "SHELL" | "MAKEFLAGS" | "MAKELEVEL" | "MFLAGS" | "MAKEOVERRIDES") || k.is_empty() || k.contains(['$', '(', ')', ' ', '=', ':', '#']) {
             continue;
         }
-        vars.set(k, v.to_string(), false, Origin::Env);
+        vars.set(k, v.to_string(), true, Origin::Env);
         vars.map.get_mut(k).unwrap().export = Some(true);
     }
     for (k, v) in &opts.overrides {
         vars.set(k, v.clone(), true, Origin::CmdLine);
         vars.map.get_mut(k.as_str()).unwrap().export = Some(true);
     }
-    let make_value = make_value().ok_or_else(|| Stop::Refuse("caravan's own path isn't known".into()))?;
+    if env_get(&req.env, "MAKE").is_some() {
+        return Err(Stop::Refuse("the environment variable MAKE".into()));
+    }
     let flags = opts.makeflags();
-    // set as the command line would, so the Makefile's `MAKE = make` doesn't replace it
-    vars.set("MAKE", make_value.clone(), false, Origin::Override);
-    vars.set("MAKE_COMMAND", make_value.clone(), false, Origin::Default);
+    // the Makefile's own `MAKE = make` (or gmake, gnumake: mm-make) replaces it, as it does the system make's
+    vars.set("MAKE", default_make(&req.env), false, Origin::Default);
     vars.set("CURDIR", cwd.to_string_lossy().into_owned(), false, Origin::File);
     vars.set("MAKEFLAGS", flags.clone(), false, Origin::File);
     vars.set("MFLAGS", if flags.is_empty() || flags.starts_with(' ') { String::new() } else { format!("-{}", flags.split(' ').next().unwrap_or("")) }, false, Origin::File);
@@ -513,7 +527,13 @@ fn run_inner(req: Request, level: u32, started: &mut bool, restart: &mut bool) -
     read::read(&mut db, &mut vars, &cwd, &makefile)?;
     db.finish();
     read::precheck(&db, &vars)?;
-    for w in &db.warnings {
+    // a line with `$(MAKE)` that doesn't run in this process starts that make
+    let make_value = vars.value("MAKE", None)?;
+    if make_value.is_empty() || !make_value.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+".contains(&b)) {
+        return Err(Stop::Refuse("a MAKE that isn't one plain word".into()));
+    }
+    let probe = env_get(&req.env, PROBE).is_some();
+    for w in db.warnings.iter().filter(|_| !probe) {
         req.host.write(true, format!("{w}\n").as_bytes());
     }
 
@@ -539,19 +559,28 @@ fn run_inner(req: Request, level: u32, started: &mut bool, restart: &mut bool) -
         }
         let export = match v.export {
             Some(e) => e,
-            None => v.origin == Origin::CmdLine || (db.export_all && v.origin != Origin::Default),
+            None => v.origin == Origin::CmdLine,
         };
         if export {
             // unchanged from the environment: nothing to do
             if v.origin == Origin::Env {
                 continue;
             }
-            put(&mut env, name, vars.value(name, None)?);
+            // make expands it again for each recipe (its `$@`, a `$(wildcard)` of files a
+            // recipe made): the environment here is one for all of them
+            if v.recursive && v.value.contains('$') {
+                return Err(Stop::Refuse(format!("the exported variable {name}, whose value has a reference")));
+            }
+            let value = vars.value(name, None)?;
+            put(&mut env, name, value);
         } else if v.export == Some(false) {
             env.retain(|(k, _)| k.to_str() != Some(name.as_str()));
         }
     }
     let shell = vars.value("SHELL", None)?;
+    if shell.contains([' ', '\t']) {
+        return Err(Stop::Refuse("a SHELL with arguments".into()));
+    }
     // run by a parallel make in this process: as many jobs as its slots allow
     let jobs = if db.not_parallel {
         1
@@ -571,28 +600,29 @@ fn run_inner(req: Request, level: u32, started: &mut bool, restart: &mut bool) -
         shell: if shell.is_empty() { "/bin/sh".into() } else { shell },
         host: req.host.clone(),
         dry_run: opts.dry_run,
-        remaking: std::sync::atomic::AtomicBool::new(false),
         silent: opts.silent || db.silent_all,
         ignore_errors: opts.ignore_errors || db.ignore_all,
         make_value,
         eumm: eumm_version(&cwd, &makefile),
         level,
+        probe,
         delete_on_error: db.delete_on_error,
+        precious: db.precious.clone(),
+        killed: Default::default(),
         slots,
         jobs,
         which: Mutex::new(HashMap::new()),
         list_started: std::env::var_os("CARAVAN_MAKE_STATS").is_some_and(|v| v == "2"),
         stats: Default::default(),
     });
-    let print_dir = opts.print_dir.unwrap_or(level > 0 || !opts.dirs.is_empty()) && !opts.silent;
+    let print_dir = opts.print_dir.unwrap_or(level > 0 || !opts.dirs.is_empty()) && !opts.silent && !probe;
     if print_dir {
         ctx.say(&format!("{}: Entering directory '{}'\n", ctx.prog(), cwd.display()));
     }
-    let mut make = remake::Make::new(db, vars, ctx.clone(), opts.no_builtin_rules);
+    let mut make = remake::Make::new(db, vars, ctx.clone());
     let result = make.run(&opts.goals);
     *started |= make.commands_started > 0;
-    *restart = make.restart;
-    if std::env::var_os("CARAVAN_MAKE_STATS").is_some() {
+    if std::env::var_os("CARAVAN_MAKE_STATS").is_some() && !probe {
         let n = |i: usize| ctx.stats[i].load(std::sync::atomic::Ordering::Relaxed);
         ctx.complain(&format!("{}: {} commands in process, {} without a shell, {} through the shell\n", ctx.prog(), n(0), n(1), n(2)));
     }
@@ -644,10 +674,19 @@ impl Host for Terminal {
 pub fn exit_code(status: std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
     if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
-        return 128 + sig;
+        return SIGNALLED + sig;
     }
     status.code().unwrap_or(1)
 }
+
+/// Set in the environment of a make that only checks whether it could run the Makefile: it
+/// reads it, checks every recipe it would reach, and runs nothing (`Outcome::Done(0)` when
+/// it could)
+pub const PROBE: &str = "CARAVAN_MAKE_PROBE";
+
+/// What `Host::wait` adds to the number of the signal that ended a command. No exit status
+/// is that high
+pub const SIGNALLED: i32 = 1000;
 
 /// The system make to run when this make refuses a Makefile: the one Caravan names, or
 /// `make` on PATH; None when there's none, or it's this program again
@@ -757,18 +796,63 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn less_common_makefile_text() {
+        let refused = |name: &str, mk: &str| match make(name, mk, &[], &[]) {
+            (out, Outcome::Refused { why, started: false }) => {
+                assert_eq!(out, "", "{name}: nothing ran before it was refused");
+                why
+            }
+            (out, _) => panic!("{name} wasn't refused: {out}"),
+        };
+        // each `::` rule goes by the time the target had before any of them ran
+        let (out, _) = make("dc-time", "all: gen\ngen :: b\n\t@echo one > $@\ngen :: a\n\t@echo two\n", &["a", "b"], &[]);
+        assert_eq!(out, "two\n");
+        // a word that $(patsubst) empties leaves no space
+        let (out, _) = make("patsubst", "F = -Ia -Ib\nall:\n\t@echo '[$(patsubst -I%,,$(F))$(F:-I%=)]'\n", &[], &[]);
+        assert_eq!(out, "[]\n");
+        // refused before any recipe runs
+        assert!(refused("shell-late", "all: a b\na:\n\t@echo a\nb:\n\t@echo $(shell uname)\n").contains("shell"));
+        assert!(refused("ref-newline", "all:\n\t@echo $(if \\\n\t$(X),a,b)\n").contains("backslash-newline"));
+        assert!(refused("space", "all: a\\ b\na\\ b:\n\t@echo $@\n").contains("space"));
+        assert!(refused("shell-args", "SHELL = /bin/sh -e\nall:\n\t@echo ok\n").contains("SHELL"));
+        // a recipe a signal ended: its target goes, as a .PRECIOUS one doesn't with .DELETE_ON_ERROR
+        let (out, outcome) = make("killed", "all: out\nout:\n\t@touch out\n\t@perl -e kill+9,$$$$\n\t@ls out\n", &[], &[]);
+        assert!(matches!(outcome, Outcome::Done(2)) && out.contains("*** [Makefile:3: out] Killed") && out.contains("Deleting file 'out'"), "{out}");
+        let (out, _) = make("precious", ".DELETE_ON_ERROR:\n.PRECIOUS: keep\nall: keep\nkeep:\n\t@touch keep; false\n", &[], &[]);
+        assert!(!out.contains("Deleting"), "{out}");
+        // a Makefile that ends in a backslash and a newline keeps its last line
+        let (out, _) = make("last-line", "all:\n\t@echo $(FOO)\nFOO = a \\\n  b \\\n", &[], &[]);
+        assert_eq!(out, "a b\n");
+        // a line of only a tab is an empty recipe: no suffix rule is looked for
+        let (out, _) = make("tab-only", ".SUFFIXES: .c .o\n.c.o:\n\t@echo suffix rule\nall: foo.o\nfoo.o: foo.c\n\t\n", &["foo.c"], &[]);
+        assert_eq!(out, "caravan make: Nothing to be done for 'all'.\n");
+        // the other kind of bracket is a character in a function's arguments
+        let (out, _) = make("brackets", "X = a{b\nall:\n\t@echo '$(subst {,[,$(X))' '$(if $(Y),{a,b)'\n", &[], &[]);
+        assert_eq!(out, "a[b b\n");
+        // a program that can't be started fails its line, which `-` ignores
+        let (out, outcome) = make("no-exec", "all:\n\t-./nothing-here-to-run\n\t@echo after\n", &[], &[]);
+        assert!(matches!(outcome, Outcome::Done(0)) && out.contains("Error 127 (ignored)") && out.ends_with("after\n"), "{out}");
+        assert!(refused("comment", "all: a b\na:\n\t@echo a\nb:\n\t@# note \\\n\techo hi\n").contains("backslash-newline"));
+        assert!(refused("export-auto", "export OUT = build/$@\nall:\n\t@echo $$OUT\n").contains("has a reference"));
+        assert!(refused("origin", "all:\n\t@echo $(origin CC)\n").contains("origin"));
+        // what the run would only meet after `a` has run is refused before it
+        let ahead = |name: &str, mk: &str, files: &[&str], args: &[&str]| match make(name, mk, files, args) {
+            (out, Outcome::Refused { why, started: false }) if out.is_empty() => why,
+            (out, _) => panic!("{name} wasn't refused before anything ran: {out}"),
+        };
+        assert!(ahead("builtin-rule", "all: a foo.o\na:\n\t@echo a\n", &["foo.c"], &[]).contains("built-in rule"));
+        assert!(ahead("cycle", "all: a b\na:\n\t@echo a\nb: c\nc: b\n\t@echo c\n", &[], &[]).contains("circular"));
+        assert!(ahead("sub-make", "all: a b\na:\n\t@echo a\nb:\n\t$(MAKE) -f other.mk > log\n", &[], &["-j2"]).contains("$(MAKE)"));
+        let (out, outcome) = make("no-dir", "all:\n\t@echo no\n", &[], &["-C", "missing"]);
+        assert!(matches!(outcome, Outcome::Done(2)) && out.contains("*** missing: No such file or directory.  Stop."), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn recipes_as_gnu_make_runs_them() {
-        // a prefix written before a variable is for each of its lines; one inside it isn't
-        let mk = "define TWO\necho hello\necho world\nendef\ndefine ONE\n@echo hello\necho world\nendef\nall: a b c\na: ; @$(TWO)\nb: ; $(ONE)\nc: ; -@$(FAIL)\ndefine FAIL\nfalse\necho after\nendef\n.PHONY: all a b c\n";
-        let (out, outcome) = make("prefix", mk, &[], &[]);
+        let (out, outcome) = make("prefix", "ONE = false\nall: a b\na: ; -@$(ONE)\nb: ; @echo after\n.PHONY: all a b\n", &[], &[]);
         assert!(matches!(outcome, Outcome::Done(0)), "{out}");
-        assert_eq!(out, "hello\nworld\nhello\necho world\nworld\ncaravan make: [Makefile:12: c] Error 1 (ignored)\nafter\n");
-        // `$|` hasn't a prerequisite that is a normal one too
-        let mk = "foo: bar | baz qux qux\n\t@echo '$| / $^'\nfoo: baz\nbar baz qux: ; @:\n.PHONY: foo bar baz qux\n";
-        assert_eq!(make("order", mk, &[], &[]).0, "qux / bar baz\n");
-        // the recipe after a `;` keeps its backslash-newlines for the shell
-        let mk = "all:;@echo fa\\\n\tst; echo \"dq\\\n\t  uote\"\n";
-        assert_eq!(make("inline", mk, &[], &[]).0, "fast\ndq  uote\n");
+        assert_eq!(out, "caravan make: [Makefile:3: a] Error 1 (ignored)\nafter\n");
         // a suffix rule with prerequisites is a suffix rule, without them
         let mk = ".SUFFIXES:\n.SUFFIXES: .biz .baz\n.baz.biz: foo.bar ; @echo $@ from $^\n";
         assert_eq!(make("suffix", mk, &["foo.baz"], &["foo.biz"]).0, "foo.biz from foo.baz\n");
@@ -777,10 +861,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dry_run_and_plus() {
-        // under -n a `+` line runs, and so do the lines after it from the same variable;
-        // a recipe of such lines only doesn't count as having made its target
-        let mk = "define P\necho a\n+echo b\necho c\nendef\nall: x\n\t$(P)\n\techo d\nx: ; $(P)\n.PHONY: all x\n";
-        assert_eq!(make("plus", mk, &[], &["-n"]).0, "echo a\necho b\nb\necho c\nc\necho a\necho b\nb\necho c\nc\necho d\n");
+        // under -n a `+` line runs; a recipe of such lines only doesn't count as having
+        // made its target
+        let mk = "all: x\n\techo a\n\t+echo b\nx: ; +echo c\n.PHONY: all x\n";
+        assert_eq!(make("plus", mk, &[], &["-n"]).0, "echo c\nc\necho a\necho b\nb\n");
         let mk = "PLUS = +$(NOTHING)\na: b ; echo remade > $@\nb: c ; $(PLUS)\n";
         // b's recipe is only a `+`: it ran, b is as old as it was, and a is newer
         let (out, outcome) = make("plus2", mk, &["b", "a", "c"], &["-n"]);
@@ -797,7 +881,6 @@ mod tests {
         };
         // hello.c is only another target's prerequisite: GNU make 4.4 looks further
         assert!(refused("ought", "all: hello\nunrelated: hello.c\n", &["hello.f"]).contains("only another target names"));
-        assert!(refused("phony", "all: ; @true\ninclude inc.mk\ninc.mk: ; touch $@\n.PHONY: inc.mk\n", &["inc.mk"]).contains("phony"));
         assert!(refused("quote", "all:\n\t@echo 'squ\\\n\tote'\n", &[]).contains("backslash-newline"));
     }
 
@@ -812,6 +895,10 @@ mod tests {
         let gnu = Options::from_makeflags(" -j --jobserver-fds=3,4 -- X=1").unwrap();
         assert_eq!((gnu.jobs, gnu.overrides.len()), (None, 1));
         assert_eq!(Options::from_makeflags("w").unwrap().print_dir, Some(true));
+        // written by hand, with no `--` before the variable
+        let hand = Options::from_makeflags("-s CC=clang").unwrap();
+        assert_eq!((hand.silent, hand.overrides), (true, vec![("CC".to_string(), "clang".to_string())]));
+        assert!(matches!(Options::from_makeflags("r"), Err(Stop::Refuse(_))));
     }
 
     #[test]

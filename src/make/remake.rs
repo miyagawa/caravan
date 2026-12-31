@@ -82,15 +82,17 @@ pub struct Make {
     ctx: Arc<Ctx>,
     nodes: HashMap<String, Node>,
     dirs: HashMap<PathBuf, Option<HashSet<OsString>>>,
-    no_builtin_rules: bool,
     /// compare times by the second, as a make without sub-second times does (macOS's
     /// GNU make 3.81): for comparing the two (CARAVAN_MAKE_WHOLE_SECONDS)
     whole_seconds: bool,
+    /// a recipe failed while the run was being given up
+    failed_meanwhile: bool,
+    /// a part-made target that couldn't be removed for the system make to make again
+    stuck: Option<String>,
     /// only ask whether anything would run (the Makefile's own rule)
     question: bool,
     pub commands_started: usize,
     /// a Makefile was remade: it's to be read again
-    pub restart: bool,
     running: usize,
     /// a job is running on this make's own slot
     own_slot_busy: bool,
@@ -122,33 +124,116 @@ impl Drop for Make {
 }
 
 impl Make {
-    pub fn new(db: Db, vars: Vars, ctx: Arc<Ctx>, no_builtin_rules: bool) -> Make {
+    pub fn new(db: Db, vars: Vars, ctx: Arc<Ctx>) -> Make {
         let (tx, rx) = channel();
         let slot_line = Arc::new(std::sync::Mutex::new(Some(tx.clone())));
         let whole_seconds = ctx.env_get("CARAVAN_MAKE_WHOLE_SECONDS").is_some();
-        Make { db, vars, ctx, whole_seconds, nodes: HashMap::new(), dirs: HashMap::new(), no_builtin_rules, question: false, commands_started: 0, restart: false, running: 0, own_slot_busy: false, waiting: VecDeque::new(), tx, rx, slot_line, asked: false, granted: 0, held: 0 }
+        Make { db, vars, ctx, whole_seconds, failed_meanwhile: false, stuck: None, nodes: HashMap::new(), dirs: HashMap::new(), question: false, commands_started: 0, running: 0, own_slot_busy: false, waiting: VecDeque::new(), tx, rx, slot_line, asked: false, granted: 0, held: 0 }
     }
 
     /// Make the goals (the Makefile's first target when none is named): make's exit status
     pub fn run(&mut self, goals: &[String]) -> Result<i32, Stop> {
-        self.ctx.remaking.store(true, std::sync::atomic::Ordering::SeqCst);
-        let r = self.run_makefiles();
-        self.ctx.remaking.store(false, std::sync::atomic::Ordering::SeqCst);
-        let r = match r {
-            Ok(None) => self.run_goals(goals),
-            Ok(Some(status)) => Ok(status),
-            Err(e) => Err(e),
-        };
+        // what would be refused part-way is refused now, while nothing has run
+        self.check_ahead(goals)?;
+        if self.ctx.probe {
+            return Ok(0);
+        }
+        let r = self.check_makefiles().and_then(|()| self.run_goals(goals));
         // whatever ended it, no job outlives the make: another make may take over
         self.drain();
+        if matches!(r, Err(Stop::Refuse(_))) {
+            // a recipe that failed meanwhile is how the run ended: the system make might
+            // not run it again. So is a target that couldn't be taken back
+            if self.failed_meanwhile {
+                return Ok(2);
+            }
+            if let Some(name) = self.stuck.take() {
+                return Err(Stop::Fatal(format!("{name} was left part-made, and no other make can take over from here")));
+            }
+        }
         r
     }
 
-    /// The Makefiles themselves: Some(status) when that ends the run
-    fn run_makefiles(&mut self) -> Result<Option<i32>, Stop> {
-        // make brings the Makefiles themselves up to date first, and starts over when one
-        // changed (MakeMaker's rule runs Makefile.PL again and then fails, for the user
-        // to look). make does this with -n too: that's left to the system make
+    /// Go through every rule the goals could reach, and expand its recipe as it would be
+    /// run: a refusal that would come when the run got there comes here, before any
+    /// recipe has changed the tree. What can only be known later (a file a recipe makes)
+    /// is still refused then.
+    fn check_ahead(&mut self, goals: &[String]) -> Result<(), Stop> {
+        let makefiles: HashSet<String> = self.db.makefiles.iter().map(|m| m.trim_start_matches("./").to_string()).collect();
+        let mut todo: Vec<String> = makefiles.iter().cloned().collect();
+        if goals.is_empty() {
+            todo.extend(self.db.default_goal.clone());
+        } else {
+            todo.extend(goals.iter().cloned());
+        }
+        let hands_over = self.ctx.hands_over_sub_makes();
+        let mut seen: HashSet<String> = HashSet::new();
+        // (a file, how many of its prerequisites are still to be looked at): the files
+        // being looked at, each a prerequisite of the one before
+        let mut path: Vec<(String, usize)> = vec![];
+        while let Some(name) = todo.pop() {
+            while path.last().is_some_and(|p| p.1 == 0) {
+                path.pop();
+            }
+            if let Some(p) = path.last_mut() {
+                p.1 -= 1;
+            }
+            if path.iter().any(|p| p.0 == name) {
+                // make drops the prerequisite, from `$^` too
+                return Err(Stop::Refuse(format!("a circular dependency on {name}")));
+            }
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let mut pushed = 0;
+            let (phony, rules) = match self.db.files.get(&name) {
+                Some(f) if !f.rules.is_empty() => (f.phony, f.rules.clone()),
+                Some(f) => (f.phony, vec![Default::default()]),
+                None => (false, vec![Default::default()]),
+            };
+            for rule in rules {
+                let implicit = if !phony && rule.recipe.is_none() { self.search_implicit(&name, &rule.prereqs)? } else { None };
+                let recipe = rule.recipe.clone().or_else(|| implicit.as_ref().and_then(|c| c.recipe.clone()));
+                let mut deps: Vec<String> = implicit.iter().map(|c| c.source.clone()).collect();
+                deps.extend(rule.prereqs.iter().cloned());
+                todo.extend(deps.iter().cloned());
+                pushed += deps.len();
+                let Some(recipe) = recipe else {
+                    // one of make's built-in rules
+                    if let Some(c) = &implicit {
+                        return Err(Stop::Refuse(format!("make's built-in rule that makes {name} from {}", c.source)));
+                    }
+                    continue;
+                };
+                let newer: Vec<&str> = deps.iter().map(String::as_str).collect();
+                let job = match self.job(&name, &deps, &newer, implicit.as_ref(), &recipe) {
+                    Ok(job) => job,
+                    Err(Stop::Refuse(why)) => return Err(Stop::Refuse(why)),
+                    // an error of the Makefile's own is make's to report, if the recipe runs
+                    Err(Stop::Fatal(_)) => continue,
+                };
+                // the Makefile's own rule is past by the time the goals are made
+                if !hands_over || makefiles.contains(&name) {
+                    continue;
+                }
+                for line in &job.lines {
+                    let cmd = line.text.trim_start_matches(['@', '-', '+', ' ', '\t']);
+                    if self.ctx.names_make(cmd) && !self.ctx.sub_make_would_run(cmd) {
+                        return Err(Stop::Refuse("a $(MAKE) line that this make can't run in its own process, with -j".into()));
+                    }
+                }
+            }
+            path.push((name, pushed));
+        }
+        // a recipe may make any file: what was looked up is looked up again
+        self.dirs.clear();
+        Ok(())
+    }
+
+    /// make brings the Makefiles themselves up to date first, and starts over when one
+    /// changed (MakeMaker's rule runs Makefile.PL again and then fails, for the user to
+    /// look): a Makefile that is out of date is the system make's
+    fn check_makefiles(&mut self) -> Result<(), Stop> {
         for m in self.db.makefiles.clone() {
             let name = m.trim_start_matches("./").to_string();
             let own_rule = self.db.files.get(&name).is_some_and(|f| f.double_colon && f.rules.iter().all(|r| r.prereqs.is_empty()));
@@ -159,33 +244,14 @@ impl Make {
                 // GNU make 4.4 leaves it alone, older ones run its recipe
                 return Err(Stop::Refuse(format!("{name} is a phony target")));
             }
-            if self.ctx.dry_run {
-                self.question = true;
-                let r = self.update(&name, None);
-                self.question = false;
-                if let Err(Stop::Refuse(why)) = r {
-                    return Err(Stop::Refuse(format!("{name} is out of date ({why})")));
-                }
-                continue;
-            }
-            let (started, before) = (self.commands_started, self.mtime(&name));
-            let ok = loop {
-                match self.update(&name, None)? {
-                    Progress::Done(ok) => break ok,
-                    Progress::Pending => self.wait_for_one(),
-                }
-            };
-            if !ok {
-                self.drain();
-                return Ok(Some(2));
-            }
-            if self.commands_started > started && self.mtime(&name) != before {
-                self.drain();
-                self.restart = true;
-                return Ok(Some(0));
+            self.question = true;
+            let r = self.update(&name, None);
+            self.question = false;
+            if !matches!(r, Ok(Progress::Done(true))) {
+                return Err(Stop::Refuse(format!("{name} is out of date")));
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     fn run_goals(&mut self, goals: &[String]) -> Result<i32, Stop> {
@@ -200,6 +266,7 @@ impl Make {
             let ok = loop {
                 match self.update(goal, None) {
                     Ok(Progress::Done(ok)) => break Ok(ok),
+                    Ok(Progress::Pending) if self.idle() => break Ok(false),
                     Ok(Progress::Pending) => self.wait_for_one(),
                     Err(e) => break Err(e),
                 }
@@ -233,6 +300,11 @@ impl Make {
         Ok(0)
     }
 
+    /// Nothing runs and nothing waits to: what's still pending was dropped after a failure
+    fn idle(&self) -> bool {
+        self.running == 0 && self.waiting.is_empty()
+    }
+
     /// Let the running jobs end; the waiting ones never start. A recipe that failed or gave
     /// up meanwhile has nobody to ask how it ended: its target goes as it would have
     fn drain(&mut self) {
@@ -241,19 +313,28 @@ impl Make {
             self.wait_for_one();
         }
         let left: Vec<(String, usize, bool)> = self.nodes.iter().flat_map(|(name, n)| n.rules.iter().enumerate().filter_map(move |(i, r)| match &r.finished {
-            Some(Ok(false)) => Some((name.to_string(), i, false)),
+            Some(Ok(false) | Err(Stop::Fatal(_))) => Some((name.to_string(), i, false)),
             Some(Err(Stop::Refuse(_))) => Some((name.to_string(), i, true)),
             _ => None,
         })).collect();
         for (name, i, refused) in left {
-            if refused || self.ctx.delete_on_error {
-                self.discard_partial(&name, i, !refused);
+            self.failed_meanwhile |= !refused;
+            if refused {
+                self.discard_partial(&name, i, false);
+            } else if self.deletes(&name) {
+                self.discard_partial(&name, i, true);
             }
             // once: a later drain has nothing left to do for it
             if let Some(r) = self.nodes.get_mut(&name).and_then(|n| n.rules.get_mut(i)) {
                 r.finished = None;
             }
         }
+    }
+
+    /// Whether make removes this target when its recipe failed: with .DELETE_ON_ERROR, or
+    /// when a signal ended the recipe, and never a .PRECIOUS one
+    fn deletes(&self, name: &str) -> bool {
+!self.ctx.precious.iter().any(|p| p == name) && (self.ctx.delete_on_error || self.ctx.killed.lock().unwrap().contains(name))
     }
 
     /// Remove a target its recipe changed and didn't finish: as .DELETE_ON_ERROR has it
@@ -266,8 +347,15 @@ impl Make {
         let Some(before) = self.nodes.get(name).and_then(|n| n.rules.get(i)).map(|r| r.this_mtime) else { return };
         self.nodes.get_mut(name).unwrap().mtime = None;
         let now = self.mtime(name);
-        if now != before && now != Mtime::Missing && std::fs::remove_file(self.ctx.cwd.join(name)).is_ok() && say {
-            self.ctx.complain(&format!("{}: *** Deleting file '{name}'\n", self.ctx.prog()));
+        if now == before || now == Mtime::Missing {
+            return;
+        }
+        match std::fs::remove_file(self.ctx.cwd.join(name)) {
+            Ok(()) if say => self.ctx.complain(&format!("{}: *** Deleting file '{name}'\n", self.ctx.prog())),
+            Ok(()) => {}
+            // a directory, most likely. Left there, the system make would find it made
+            Err(_) if !say => self.stuck = Some(name.to_string()),
+            Err(_) => {}
         }
     }
 
@@ -292,6 +380,10 @@ impl Make {
                         self.ctx.slots.give();
                     } else {
                         self.own_slot_busy = false;
+                    }
+                    // after a failure no other recipe starts, as make without -k has it
+                    if !matches!(result, Ok(true)) {
+                        self.waiting.clear();
                     }
                     if let Some(n) = self.nodes.get_mut(&name) {
                         n.rules[rule].finished = Some(result);
@@ -427,9 +519,6 @@ impl Make {
         let mut out = vec![];
         let known_suffix = self.db.suffixes.iter().any(|s| base.len() > s.len() && base.ends_with(s.as_str()));
         for r in &self.db.implicit {
-            if r.recipe.is_none() && self.no_builtin_rules {
-                continue;
-            }
             if r.target.is_empty() {
                 // `%: %.c` makes anything, but not a name with a suffix make knows
                 if !known_suffix {
@@ -440,7 +529,11 @@ impl Make {
                 out.push(Chosen { source: format!("{stem}{}", r.source), stem: stem.to_string(), recipe: r.recipe.clone() });
             }
         }
-        if !self.no_builtin_rules {
+        // make's built-in `%.out: %`
+        if let Some(stem) = name.strip_suffix(".out").filter(|s| !s.is_empty() && !s.ends_with('/')) {
+            out.push(Chosen { source: stem.to_string(), stem: stem.to_string(), recipe: None });
+        }
+        {
             // the built-in rules that check a file out of RCS or SCCS
             let dir = &name[..base_at];
             for source in [format!("{name},v"), format!("{dir}RCS/{base},v"), format!("{dir}RCS/{base}"), format!("{dir}s.{base}"), format!("{dir}SCCS/s.{base}")] {
@@ -455,7 +548,7 @@ impl Make {
     fn search_implicit(&mut self, name: &str, explicit: &[String]) -> Result<Option<Chosen>, Stop> {
         let candidates = self.candidates(name);
         for (n, c) in candidates.iter().enumerate() {
-            let terminal = c.recipe.is_none() && n + 5 >= candidates.len() && !self.no_builtin_rules;
+            let terminal = c.recipe.is_none() && n + 5 >= candidates.len();
             if self.exists(&c.source) {
                 return Ok(Some(c.clone()));
             }
@@ -500,8 +593,8 @@ impl Make {
             return Ok(Progress::Done(ok));
         }
         if self.nodes[name].rules[i].stage == Stage::New {
-            let this_mtime = self.file_mtime(name);
-            let implicit = if !phony && rule.recipe.is_none() { self.search_implicit(name, &[&rule.prereqs[..], &rule.order_only[..]].concat())? } else { None };
+            let this_mtime = if double && i > 0 { self.nodes[name].rules[0].this_mtime } else { self.file_mtime(name) };
+            let implicit = if !phony && rule.recipe.is_none() { self.search_implicit(name, &rule.prereqs)? } else { None };
             let st = &mut self.nodes.get_mut(name).unwrap().rules[i];
             st.this_mtime = this_mtime;
             st.implicit = implicit;
@@ -524,13 +617,13 @@ impl Make {
             self.nodes.get_mut(name).unwrap().updating = true;
             let mut pending = false;
             let mut failed = false;
-            for (n, d) in deps.iter().chain(&rule.order_only).enumerate() {
+            for (n, d) in deps.iter().enumerate() {
                 self.node(d);
                 if self.nodes[d.as_str()].updating {
                     self.ctx.complain(&format!("{}: Circular {name} <- {d} dependency dropped.\n", self.ctx.prog()));
                     continue;
                 }
-                if n < deps.len() && self.nodes[name].rules[i].before[n].is_none() {
+                if self.nodes[name].rules[i].before[n].is_none() {
                     let t = self.mtime(d);
                     self.nodes.get_mut(name).unwrap().rules[i].before[n] = Some(t);
                 }
@@ -601,7 +694,7 @@ impl Make {
             if self.question {
                 return Err(Stop::Refuse(format!("its recipe at {}:{} would run", recipe.file, recipe.line)));
             }
-            let job = self.job(name, &rule.prereqs, &rule.order_only, &deps, &newer, implicit.as_ref(), &recipe)?;
+            let job = self.job(name, &deps, &newer, implicit.as_ref(), &recipe)?;
             self.commands_started += 1;
             let pretend = self.ctx.dry_run && job.lines.iter().any(|l| !l.runs_with_n());
             let state = &mut self.nodes.get_mut(name).unwrap().rules[i];
@@ -624,7 +717,7 @@ impl Make {
                 Err(e)
             }
             Some(Ok(ok)) => {
-                if !ok && self.ctx.delete_on_error {
+                if !ok && self.deletes(name) {
                     self.discard_partial(name, i, true);
                 }
                 Ok(self.finish(name, i, ok, true))
@@ -642,6 +735,9 @@ impl Make {
             // `$(MAKE)` one, which ran
             node.mtime = None;
             node.pretend_new |= node.rules[i].pretend;
+        }
+        if ran {
+            // a recipe may have made any file, a phony target's too
             self.dirs.clear();
         }
         Progress::Done(ok)
@@ -649,7 +745,7 @@ impl Make {
 
     /// The recipe's lines, expanded for this target
     #[allow(clippy::too_many_arguments)]
-    fn job(&self, name: &str, listed: &[String], order_only: &[String], deps: &[String], newer: &[&str], implicit: Option<&Chosen>, recipe: &Arc<Recipe>) -> Result<Job, Stop> {
+    fn job(&self, name: &str, deps: &[String], newer: &[&str], implicit: Option<&Chosen>, recipe: &Arc<Recipe>) -> Result<Job, Stop> {
         let mut all: Vec<&str> = vec![];
         for d in deps {
             if !all.contains(&d.as_str()) {
@@ -661,15 +757,7 @@ impl Make {
             // an explicit rule's `$*`: the target without a suffix make knows
             None => self.db.suffixes.iter().find(|s| name.len() > s.len() && name.ends_with(s.as_str())).map(|s| name[..name.len() - s.len()].to_string()).unwrap_or_default(),
         };
-        let _ = listed;
-        // `$|`: each once, and not one that's a normal prerequisite too
-        let mut only: Vec<&str> = vec![];
-        for d in order_only {
-            if !deps.contains(d) && !only.contains(&d.as_str()) {
-                only.push(d);
-            }
-        }
-        let auto = Auto { target: name.to_string(), first: deps.first().cloned().unwrap_or_default(), all: all.join(" "), plus: deps.join(" "), newer: newer.join(" "), stem, order_only: only.join(" ") };
+        let auto = Auto { target: name.to_string(), first: deps.first().cloned().unwrap_or_default(), all: all.join(" "), plus: deps.join(" "), newer: newer.join(" "), stem };
         let silent = self.db.silent.iter().any(|s| s == name);
         let ignore = self.db.ignore.iter().any(|s| s == name);
         let mut lines = vec![];
@@ -683,6 +771,9 @@ impl Make {
                 Stop::Fatal(m) => Stop::Fatal(format!("{}:{}: *** {m}.  Stop.", recipe.file, recipe.line)),
                 Stop::Refuse(m) => Stop::Refuse(format!("{}:{}: {m}", recipe.file, recipe.line)),
             })?;
+            if job::several_commands(&text) {
+                return Err(Stop::Refuse(format!("{}:{}: a line that expands to several commands", recipe.file, recipe.line)));
+            }
             if job::continuation_kept_by_shell(&text) {
                 return Err(Stop::Refuse(format!("{}:{}: a backslash-newline inside single quotes, a comment or a here-document", recipe.file, recipe.line)));
             }

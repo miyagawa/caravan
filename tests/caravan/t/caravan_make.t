@@ -267,15 +267,15 @@ subtest "a recipe that fails" => sub {
     like $app->stderr, qr/caravan make: \*\*\* \[Makefile:\d+: broken\] Error 7/, "and make's line for it" or diag $app->stderr;
 };
 
-subtest "a recipe that caravan make leaves part-way" => sub {
-    # with -j, a $(MAKE) line with a redirection is the system make's; the target the
-    # recipe had begun mustn't look made to it
+subtest "a recipe with a line that caravan make leaves to the system make" => sub {
+    # with -j, a $(MAKE) line with a redirection is the system make's, which runs the
+    # whole Makefile: no part of the recipe has run before that
     my $dir = Path::Tiny->tempdir;
     $dir->child('sub')->mkpath;
     $dir->child('sub/Makefile')->spew("x:\n\t\@echo sub\n");
     $dir->child('Makefile')->spew("all: gen\n\ngen:\n\techo a > \$\@\n\tcd sub && \$(MAKE) x > log\n\techo b >> \$\@\n");
     my $bin = Caravan::Test::caravan_bin();
-    my $out = `cd "$dir" && "$bin" make -j2 2>&1`;
+    my $out = `cd "$dir" && CARAVAN_MAKE_TESTING=1 "$bin" make -j2 2>&1`;
     is $?, 0, "the system make finishes it" or diag $out;
     is $dir->child('gen')->slurp, "a\nb\n", "with the whole recipe run";
 };

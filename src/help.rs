@@ -893,22 +893,6 @@ pub(crate) const CARAVAN_EXAMPLES: &str = "Examples:
 pub(crate) const VERSION_LONG: &str = "Print caravan's version, the same as caravan --version (or -V): the
 program's name and its version number.";
 
-pub(crate) const MAKE_LONG: &str = "Run a Makefile's targets, as make does. Caravan's own build steps run a
-Makefile that ExtUtils::MakeMaker wrote this way, in the caravan process, so an
-install starts far fewer processes.
-
-caravan make takes make's command line: targets, NAME=value, -f FILE, -C DIR,
--jN, -n, -s and -i. It reads the Makefile syntax that MakeMaker writes: variables,
-explicit and double-colon rules, suffix rules, include and conditionals.
-
-If a Makefile uses more of GNU make than that (a pattern rule, for example),
-caravan make runs the make on your PATH with the same arguments. With -jN, it
-does the same if a recipe starts another make that can't share its jobs. If
-there is no make on your PATH, it fails and says what the Makefile needs.
-
-Caravan's own build steps run the system make. To have them run caravan make,
-set CARAVAN_ENABLE=caravan-make.";
-
 pub(crate) const INIT_LONG: &str = "Create an empty cpanfile in the current directory.
 
 Without --perl, the project uses the perl on your PATH and no .perl-version is
@@ -1722,7 +1706,7 @@ mod tests {
         // the public commands, listed here and not taken from the parser, so a command
         // hidden by mistake fails
         let mut want: Vec<String> = ["caravan.1", "caravan-toml.5", "caravan-env.7"].map(String::from).to_vec();
-        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "make", "package", "prune", "remove", "run", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
+        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "prune", "remove", "run", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
             want.push(format!("caravan-{c}.1"));
         }
         for (c, subs) in [("lib", &["info", "install", "list", "look", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {

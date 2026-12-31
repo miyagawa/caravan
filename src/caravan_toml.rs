@@ -677,7 +677,7 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/caravan.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 16);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 17);
         assert_eq!(p("[install]\nverify-pause-signatures = true\n").unwrap().verify_pause_signatures, Some(Setting { value: true, line: 2 }));
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));

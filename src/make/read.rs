@@ -3,7 +3,7 @@
 //! with `Stop::Refuse`, and the Makefile goes to the system make.
 
 use super::Stop;
-use super::expand::{Origin, Vars, closing, has_glob, odd_glob, top_level, words};
+use super::expand::{Origin, Vars, closing, has_glob, top_level, words};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -19,7 +19,6 @@ pub struct Recipe {
 #[derive(Debug, Default, Clone)]
 pub struct Rule {
     pub prereqs: Vec<String>,
-    pub order_only: Vec<String>,
     pub recipe: Option<Arc<Recipe>>,
 }
 
@@ -56,11 +55,11 @@ pub struct Db {
     pub ignore_all: bool,
     pub ignore: Vec<String>,
     pub delete_on_error: bool,
+    /// `.PRECIOUS`'s prerequisites: .DELETE_ON_ERROR leaves them
+    pub precious: Vec<String>,
     pub export_all: bool,
     /// the Makefiles read, in order
     pub makefiles: Vec<String>,
-    /// files an `-include` named that aren't there: make would make one that has a rule
-    pub absent_includes: Vec<String>,
     /// what make says while reading (a target given two recipes)
     pub warnings: Vec<String>,
 }
@@ -89,7 +88,6 @@ struct Reader<'a> {
     vars: &'a mut Vars,
     file: Arc<str>,
     open: Option<Open>,
-    depth: usize,
     /// the line being read had a comment taken off
     comment_cut: bool,
 }
@@ -97,9 +95,10 @@ struct Reader<'a> {
 /// One logical line: where it starts, and its physical lines
 fn logical_lines(text: &str) -> Vec<(usize, Vec<&str>)> {
     let mut out: Vec<(usize, Vec<&str>)> = vec![];
-    let mut cont = false;
+    let (mut cont, mut joined) = (false, false);
     for (i, line) in text.split('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
+        joined = cont;
         if cont {
             out.last_mut().unwrap().1.push(line);
         } else {
@@ -107,7 +106,9 @@ fn logical_lines(text: &str) -> Vec<(usize, Vec<&str>)> {
         }
         cont = line.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
     }
-    if text.ends_with('\n') {
+    // what follows the last newline isn't a line, unless a backslash before it made it
+    // the end of one
+    if text.ends_with('\n') && !joined {
         out.pop();
     }
     out
@@ -179,25 +180,6 @@ fn hash_in_reference(s: &str) -> bool {
     false
 }
 
-/// A rule's line that goes on over several lines after its `;`: the line up to the `;`,
-/// and the recipe with its backslash-newlines, as make keeps them there (and only there)
-fn continued_inline_recipe(parts: &[&str]) -> Option<(String, String)> {
-    let raw = parts.join("\n");
-    let semi = top_level(&raw, b';')?;
-    if !raw[semi..].contains('\n') {
-        return None;
-    }
-    let head: Vec<&str> = raw[..semi].split('\n').collect();
-    let mut recipe = String::new();
-    for (i, p) in raw[semi + 1..].split('\n').enumerate() {
-        if i > 0 {
-            recipe.push('\n');
-        }
-        recipe.push_str(if i == 0 { p.trim_start_matches([' ', '\t']) } else { p.strip_prefix('\t').unwrap_or(p) });
-    }
-    Some((join(&head), recipe))
-}
-
 /// The variables GNU make itself reads or runs the Makefile by: a value for one of them
 /// changes what make does in ways this make doesn't follow
 pub fn makes_own_variable(name: &str) -> bool {
@@ -247,15 +229,8 @@ fn assignment(line: &str) -> Option<(&str, &str, &str)> {
 }
 
 pub fn read(db: &mut Db, vars: &mut Vars, cwd: &Path, name: &str) -> Result<(), Stop> {
-    read_depth(db, vars, cwd, name, 0)
-}
-
-fn read_depth(db: &mut Db, vars: &mut Vars, cwd: &Path, name: &str, depth: usize) -> Result<(), Stop> {
-    // the Makefile the run was given: make says why it can't read it, then that nothing makes it
-    let bytes = std::fs::read(cwd.join(name)).map_err(|e| {
-        let why = format!("{name}: {}", super::os_error(&e));
-        Stop::Fatal(if depth == 0 { format!("{why}\n*** No rule to make target '{name}'.  Stop.") } else { why })
-    })?;
+    // make says why it can't read the Makefile, then that nothing makes it
+    let bytes = std::fs::read(cwd.join(name)).map_err(|e| Stop::Fatal(format!("{name}: {}\n*** No rule to make target '{name}'.  Stop.", super::os_error(&e))))?;
     let text = match String::from_utf8(bytes) {
         Ok(t) => t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t),
         // an author's name in Latin-1, in the comment MakeMaker writes its arguments in:
@@ -268,6 +243,9 @@ fn read_depth(db: &mut Db, vars: &mut Vars, cwd: &Path, name: &str, depth: usize
             for line in bytes.split_inclusive(|b| *b == b'\n') {
                 let body = line.strip_suffix(b"\n").unwrap_or(line);
                 if !continued && body.first() == Some(&b'#') && std::str::from_utf8(body).is_err() {
+                    if body.last() == Some(&b'\\') || body.ends_with(b"\\\r") {
+                        return Err(Stop::Refuse(format!("{name}: a comment that isn't UTF-8 and goes on to the next line")));
+                    }
                     kept.extend_from_slice(b"#\n");
                 } else {
                     kept.extend_from_slice(line);
@@ -288,43 +266,21 @@ fn read_depth(db: &mut Db, vars: &mut Vars, cwd: &Path, name: &str, depth: usize
         None => format!(" {name}"),
     };
     vars.set("MAKEFILE_LIST", list, false, Origin::File);
-    let mut r = Reader { db, vars, file: Arc::from(name), open: None, depth, comment_cut: false };
-    r.text(cwd, &text).map_err(|(line, stop)| match stop {
+    let mut r = Reader { db, vars, file: Arc::from(name), open: None, comment_cut: false };
+    r.text(&text).map_err(|(line, stop)| match stop {
         Stop::Refuse(why) => Stop::Refuse(format!("{name}:{line}: {why}")),
         Stop::Fatal(why) => Stop::Fatal(format!("{name}:{line}: *** {why}.  Stop.")),
     })
 }
 
 impl Reader<'_> {
-    fn text(&mut self, cwd: &Path, text: &str) -> Result<(), (usize, Stop)> {
+    fn text(&mut self, text: &str) -> Result<(), (usize, Stop)> {
         // the conditionals being read: (this branch is live, some branch was taken, the
         // enclosing ones are live)
         let mut conds: Vec<(bool, bool, bool)> = vec![];
-        let mut define: Option<(String, usize, Vec<String>, usize)> = None;
         for (n, parts) in logical_lines(text) {
             let at = |s: Stop| (n, s);
             let live = conds.last().is_none_or(|c| c.0 && c.2);
-            if let Some((name, nest, body, start)) = &mut define {
-                // each line of the value has its continuations joined, as outside a define;
-                // a line that starts with a tab is neither `define` nor `endef`
-                let joined = join(&parts);
-                match first_word(&joined).0 {
-                    _ if joined.starts_with('\t') => {}
-                    "define" => *nest += 1,
-                    "endef" if *nest > 0 => *nest -= 1,
-                    "endef" => {
-                        let (name, body, _start) = (name.clone(), body.join("\n"), *start);
-                        define = None;
-                        if live {
-                            self.vars.set(&name, body, true, Origin::File);
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-                body.push(joined);
-                continue;
-            }
             if parts[0].starts_with('\t')
                 && let Some(open) = self.open.as_mut()
             {
@@ -341,6 +297,9 @@ impl Reader<'_> {
                             open.line = n;
                         }
                         open.lines.push(line);
+                    } else {
+                        // a line of only a tab is a recipe too, of nothing
+                        open.empty = true;
                     }
                 }
                 continue;
@@ -394,70 +353,16 @@ impl Reader<'_> {
             let plain_word = !rest.starts_with(['=', ':']) && !rest.starts_with("+=") && !rest.starts_with("?=") && !rest.starts_with("!=");
             if plain_word {
                 match word {
-                    "define" => {
-                        self.close().map_err(at)?;
-                        if top_level(rest, b'=').is_some() {
-                            // GNU make 3.82 and later; to older ones it's part of the name
-                            return Err(at(Stop::Refuse("a define with an assignment operator".into())));
-                        }
-                        let name = self.vars.expand(rest, None).map_err(at)?;
-                        let name = name.trim_matches([' ', '\t']).to_string();
-                        if name.is_empty() {
-                            return Err(at(Stop::Fatal("empty variable name".into())));
-                        }
-                        if name.contains([' ', '\t']) {
-                            return Err(at(Stop::Refuse("a variable name with white space".into())));
-                        }
-                        define = Some((name, 0, vec![], n));
-                        continue;
-                    }
-                    "endef" => return Err(at(Stop::Fatal("extraneous 'endef'".into()))),
-                    "include" | "-include" | "sinclude" if !rest.is_empty() => {
-                        self.close().map_err(at)?;
-                        let names = self.vars.expand(rest, None).map_err(at)?;
-                        for name in words(&names) {
-                            if odd_glob(name) {
-                                return Err(at(Stop::Refuse(format!("the wildcard {name}"))));
-                            }
-                            let mut found = if has_glob(name) { super::expand::glob(cwd, name) } else { vec![name.to_string()] };
-                            if found.is_empty() {
-                                // a pattern that matches nothing is a name, as in the shell
-                                found.push(name.to_string());
-                            }
-                            for f in found {
-                                if !cwd.join(&f).is_file() {
-                                    self.db.absent_includes.push(f.clone());
-                                    if word == "include" {
-                                        // make would look for a rule to make it, and start over
-                                        return Err(at(Stop::Refuse(format!("include of {f}, which isn't there"))));
-                                    }
-                                    continue;
-                                }
-                                if std::fs::File::open(cwd.join(&f)).is_err() {
-                                    // make goes on, and looks for a rule to make it
-                                    return Err(at(Stop::Refuse(format!("include of {f}, which can't be read"))));
-                                }
-                                if self.depth > 16 {
-                                    return Err(at(Stop::Fatal("includes nested too deeply".into())));
-                                }
-                                read_depth(self.db, self.vars, cwd, &f, self.depth + 1).map_err(|s| (n, s))?;
-                            }
-                        }
-                        continue;
-                    }
+                    // a variable of several lines, another Makefile to read, a variable
+                    // the command line can't set: none is in a Makefile of MakeMaker's
+                    "define" | "endef" | "include" | "-include" | "sinclude" | "override" => return Err(at(Stop::Refuse(format!("the {word} directive")))),
                     "export" | "unexport" => {
                         self.close().map_err(at)?;
                         self.export(word == "export", rest).map_err(at)?;
                         continue;
                     }
-                    "override" => {
-                        self.close().map_err(at)?;
-                        let Some((name, op, value)) = assignment(rest) else { return Err(at(Stop::Refuse("an override directive this make doesn't read".into()))) };
-                        self.assign(name, op, value, Origin::Override).map_err(at)?;
-                        continue;
-                    }
                     w if DIRECTIVES.contains(&w) => return Err(at(Stop::Refuse(format!("the {w} directive")))),
-                    w if w.starts_with('.') && matches!(&w[1..], "include" | "sinclude" | "if" | "ifdef" | "ifndef" | "else" | "elif" | "endif" | "for" | "endfor" | "undef" | "error" | "warning" | "export" | "info") => {
+                    w if w.len() > 1 && w.starts_with('.') && w[1..].bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && !line.contains(':') => {
                         return Err(at(Stop::Refuse(format!("the BSD make directive {w}"))));
                     }
                     _ => {}
@@ -469,16 +374,12 @@ impl Reader<'_> {
                 continue;
             }
             self.close().map_err(at)?;
-            let continued = if parts.len() > 1 && !self.comment_cut { continued_inline_recipe(&parts) } else { None };
-            match continued {
-                Some((head, recipe)) => self.rule(&head, n, Some(recipe)).map_err(at)?,
-                None => self.rule(&line, n, None).map_err(at)?,
+            if parts.len() > 1 && top_level(&parts.join("\n"), b';').is_some_and(|i| parts.join("\n")[i..].contains('\n')) {
+                return Err(at(Stop::Refuse("a recipe on the rule's line that goes on to the next line".into())));
             }
+            self.rule(&line, n, None).map_err(at)?;
         }
         self.close().map_err(|s| (0, s))?;
-        if define.is_some() {
-            return Err((0, Stop::Fatal("missing 'endef', unterminated 'define'".into())));
-        }
         if !conds.is_empty() {
             return Err((0, Stop::Fatal("missing 'endif'".into())));
         }
@@ -513,16 +414,8 @@ impl Reader<'_> {
     }
 
     fn export(&mut self, on: bool, rest: &str) -> Result<(), Stop> {
-        if rest.is_empty() {
-            if !on {
-                return Err(Stop::Refuse("unexport of every variable".into()));
-            }
-            self.db.export_all = true;
-            return Ok(());
-        }
-        if !on && assignment(rest).is_some() {
-            // GNU make 3.82 and later assign; to older ones it's all a name
-            return Err(Stop::Refuse("unexport with an assignment".into()));
+        if rest.is_empty() || !on {
+            return Err(Stop::Refuse("export of every variable, or unexport".into()));
         }
         if let Some((name, op, value)) = assignment(rest) {
             let name = self.assign(name, op, value, Origin::File)?;
@@ -557,7 +450,7 @@ impl Reader<'_> {
             return Err(Stop::Refuse(format!("a value for {name}")));
         }
         let value = value.trim_start_matches([' ', '\t']);
-        // `$(MAKE)` stays this make whatever the Makefile names (MakeMaker's `MAKE = make`):
+        // `$(MAKE)` stays this make whatever the Makefile names (MakeMaker's `MAKE = make`, gmake or gnumake):
         // that's the same only for a program's name, without arguments
         if name == "MAKE" && origin == Origin::File && (op == "+=" || value.trim_end().contains([' ', '\t', '$'])) {
             return Err(Stop::Refuse("a value for MAKE that is more than a program".into()));
@@ -642,14 +535,18 @@ impl Reader<'_> {
                 self.db.export_all = true;
                 return Ok(());
             }
-            // they only say what to keep when make is interrupted
-            ".PRECIOUS" => return Ok(()),
-            ".DEFAULT" | ".INTERMEDIATE" | ".SECONDARY" | ".SECONDEXPANSION" | ".ONESHELL" | ".POSIX" | ".LOW_RESOLUTION_TIME" | ".WAIT" | ".SHELLFLAGS" | ".RECIPEPREFIX" => {
+            ".PRECIOUS" => {
+                self.db.precious.extend(rule.prereqs.iter().cloned());
+                return Ok(());
+            }
+            // the rest of GNU make's special targets. Any other name is a target like any
+            // other to GNU make, as another make's `.NO_PARALLEL` and `.EXPORT` are
+            ".DEFAULT" | ".INTERMEDIATE" | ".NOTINTERMEDIATE" | ".SECONDARY" | ".SECONDEXPANSION" | ".ONESHELL" | ".POSIX" | ".LOW_RESOLUTION_TIME" | ".WAIT" | ".SHELLFLAGS" | ".RECIPEPREFIX" => {
                 return Err(Stop::Refuse(format!("the special target {target}")));
             }
             _ => {}
         }
-        for p in rule.prereqs.iter().chain(&rule.order_only) {
+        for p in &rule.prereqs {
             self.entry(p);
         }
         if self.db.default_goal.is_none() && (!target.starts_with('.') || target.contains('/')) {
@@ -681,7 +578,6 @@ impl Reader<'_> {
         } else {
             old.prereqs.extend(rule.prereqs);
         }
-        old.order_only.extend(rule.order_only);
         self.db.warnings.extend(warnings);
         Ok(())
     }
@@ -743,22 +639,25 @@ impl Reader<'_> {
             return Err(Stop::Refuse("a static pattern rule".into()));
         }
         let deps = if raw { self.vars.expand(deps, None)? } else { deps.to_string() };
-        if deps.contains(':') {
-            return Err(Stop::Refuse("a colon among the prerequisites".into()));
+        if deps.contains([':', ';', '(']) {
+            return Err(Stop::Refuse("a colon, a semicolon or a bracket among the prerequisites".into()));
+        }
+        if words(&deps).chain(words(&targets)).any(|w| w.starts_with('~') || clean(w).is_empty()) {
+            return Err(Stop::Refuse("a file name that is ./ or starts with ~".into()));
+        }
+        if words(&deps).chain(words(&targets)).any(|w| w.ends_with('\\')) {
+            return Err(Stop::Refuse("a file name with a space in it".into()));
         }
         let mut rule = Rule::default();
-        let mut order_only = false;
         for w in words(&deps) {
-            if w == "|" {
-                order_only = true;
+            if w.contains('|') {
+                return Err(Stop::Refuse("an order-only prerequisite".into()));
             } else if w == ".WAIT" {
                 return Err(Stop::Refuse("the .WAIT prerequisite".into()));
             } else if has_glob(w) {
                 return Err(Stop::Refuse("a wildcard among the prerequisites".into()));
             } else if w.contains('%') {
                 return Err(Stop::Refuse("a pattern rule".into()));
-            } else if order_only {
-                rule.order_only.push(clean(w));
             } else {
                 rule.prereqs.push(clean(w));
             }
@@ -774,8 +673,12 @@ impl Reader<'_> {
             if has_glob(t) {
                 return Err(Stop::Refuse("a wildcard in a target".into()));
             }
-            if t.contains('(') {
-                return Err(Stop::Refuse("an archive member target".into()));
+            if t.contains(['(', ';']) || (cfg!(unix) && t.contains(':')) {
+                return Err(Stop::Refuse("a bracket, a colon or a semicolon in a target".into()));
+            }
+            // a suffix rule with two colons is a rule of another kind to GNU make
+            if double && t.starts_with('.') && !t.contains('/') && t[1..].bytes().any(|b| b.is_ascii_lowercase()) && self.db.suffixes.iter().any(|x| t.starts_with(x.as_str()) || t.ends_with(x.as_str())) {
+                return Err(Stop::Refuse("a suffix rule with two colons".into()));
             }
         }
         self.open = Some(Open { targets, rule, double, empty: inline.is_some(), lines: inline.filter(|s| !s.is_empty()).map(|s| vec![s]).unwrap_or_default(), line: n });
@@ -838,20 +741,18 @@ impl Db {
 /// Refuse, before anything runs, a Makefile whose recipes or variables use a function this
 /// make doesn't have
 pub fn precheck(db: &Db, vars: &Vars) -> Result<(), Stop> {
-    if let Some(f) = db.absent_includes.iter().find(|f| db.files.get(f.as_str()).is_some_and(|t| t.is_target)) {
-        return Err(Stop::Refuse(format!("include of {f}, which a rule makes")));
-    }
-    const NO: &[&str] = &["foreach", "call", "eval", "file", "guile", "let", "intcmp", "warning", "info"];
+    // a function this make doesn't have is refused here and not when it's reached: by then
+    // recipes have run
     let check = |text: &str, at: &dyn Fn() -> String| -> Result<(), Stop> {
         let mut rest = text;
         while let Some(i) = rest.find('$') {
             rest = &rest[i + 1..];
             let Some(body) = rest.strip_prefix('(').or_else(|| rest.strip_prefix('{')) else { continue };
             let word = body.split([' ', '\t', ')', '}', ',', '$', ':']).next().unwrap_or("");
-            if NO.contains(&word) && body[word.len()..].starts_with([' ', '\t']) {
+            if !super::expand::SUPPORTED.contains(&word) && body[word.len()..].starts_with([' ', '\t']) {
                 return Err(Stop::Refuse(format!("{}: the $({word} ...) function", at())));
             }
-            if super::gnu_only_variable(word) && vars.raw(word).is_none() && body[word.len()..].starts_with([')', '}', ':']) {
+            if (super::gnu_only_variable(word) || word.starts_with('.')) && vars.raw(word).is_none() && body[word.len()..].starts_with([')', '}', ':']) {
                 return Err(Stop::Refuse(format!("{}: GNU make's own variable $({word})", at())));
             }
         }
@@ -867,11 +768,51 @@ pub fn precheck(db: &Db, vars: &Vars) -> Result<(), Stop> {
             if let Some(recipe) = &r.recipe {
                 for line in &recipe.lines {
                     check(line, &|| format!("{}:{}", recipe.file, recipe.line))?;
+                    if super::job::continuation_kept_by_shell(line) {
+                        return Err(Stop::Refuse(format!("{}:{}: a backslash-newline inside single quotes, a comment or a here-document", recipe.file, recipe.line)));
+                    }
+                    if continued_in_reference(line) {
+                        return Err(Stop::Refuse(format!("{}:{}: a backslash-newline inside $(...)", recipe.file, recipe.line)));
+                    }
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Whether a recipe line has a backslash-newline inside a `$(...)` or `${...}`: make
+/// joins the lines there, and keeps the backslash and the newline everywhere else
+fn continued_in_reference(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        let (open, close) = match (b[i], b[i + 1]) {
+            (b'$', b'$') => {
+                i += 2;
+                continue;
+            }
+            (b'$', b'(') => (b'(', b')'),
+            (b'$', b'{') => (b'{', b'}'),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let (mut depth, mut j) = (1, i + 2);
+        while j < b.len() && depth > 0 {
+            if b[j] == open {
+                depth += 1;
+            } else if b[j] == close {
+                depth -= 1;
+            } else if b[j] == b'\n' {
+                return true;
+            }
+            j += 1;
+        }
+        i = j;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -913,11 +854,10 @@ mod tests {
     }
 
     #[test]
-    fn conditionals_and_define() {
-        let (db, v) = parse("X = 1\nifeq ($(X),1)\nY = yes\nelse\nY = no\nendif\nifdef NOPE\nZ = 1\nelse ifneq \"a\" \"b\"\nZ = 2\nendif\ndefine TWO\nline1\nline2\nendef\nt:\nifeq ($(X),2)\n\tskipped\nendif\n\tkept\n").unwrap();
+    fn conditionals() {
+        let (db, v) = parse("X = 1\nifeq ($(X),1)\nY = yes\nelse\nY = no\nendif\nifdef NOPE\nZ = 1\nelse ifneq \"a\" \"b\"\nZ = 2\nendif\nt:\nifeq ($(X),2)\n\tskipped\nendif\n\tkept\n").unwrap();
         assert_eq!(v.raw("Y"), Some("yes"));
         assert_eq!(v.raw("Z"), Some("2"));
-        assert_eq!(v.raw("TWO"), Some("line1\nline2"));
         assert_eq!(db.files["t"].rules[0].recipe.as_ref().unwrap().lines, ["kept"]);
     }
 
@@ -941,24 +881,9 @@ mod tests {
     }
 
     #[test]
-    fn define_lines() {
-        // continuations are joined in a define too; a line with a tab doesn't end it
-        let (_, v) = parse("define D\necho a \\\n   b\n\techo c \\\n\t\td\n\tendef\n  define X\n  endef\necho e\nendef\n").unwrap();
-        assert_eq!(v.raw("D"), Some("echo a b\n\techo c d\n\tendef\n  define X\n  endef\necho e"));
-        for text in ["define A =\nx\nendef\n", "define A :=\nx\nendef\n", "define A B\nx\nendef\n", "N =\ndefine $(N) =\nx\nendef\n"] {
-            assert!(matches!(parse(text), Err(Stop::Refuse(_))), "{text}");
-        }
-        assert!(matches!(parse("N =\ndefine $(N)\nx\nendef\n"), Err(Stop::Fatal(_))));
-    }
-
-    #[test]
     fn recipe_on_a_continued_rule_line() {
-        // after the `;` the backslash-newlines stay, as in a recipe line, less one tab
-        let (db, _) = parse("a: b \\\n  c ; echo fa\\\n\t\tst \\\n  x\nd:;@echo 'q\\\nr'\ne: f \\\n g ; echo h\n").unwrap();
-        let a = &db.files["a"].rules[0];
-        assert_eq!(a.prereqs, ["b", "c"]);
-        assert_eq!(a.recipe.as_ref().unwrap().lines, ["echo fa\\\n\tst \\\n  x"]);
-        assert_eq!(db.files["d"].rules[0].recipe.as_ref().unwrap().lines, ["@echo 'q\\\nr'"]);
+        let (db, _) = parse("e: f \\\n g ; echo h\n").unwrap();
+        assert!(matches!(parse("a: b \\\n  c ; echo fa\\\n\t\tst\n"), Err(Stop::Refuse(_))));
         let e = &db.files["e"].rules[0];
         assert_eq!((e.prereqs.join(" "), &e.recipe.as_ref().unwrap().lines), ("f g".to_string(), &vec!["echo h".to_string()]));
         assert!(matches!(parse("a: b\\; echo \\\n x\n"), Err(Stop::Refuse(_))));
@@ -1003,11 +928,11 @@ mod tests {
 
     #[test]
     fn refusals() {
-        for text in ["%.o: %.c\n\tcc\n", "a: CFLAGS = x\n", "vpath %.c src\n", "a: *.c\n", ".if defined(X)\n.endif\n", "A != echo\n", "$(eval X = 1)\n", "include nope.mk\n", ".POSIX:\n"] {
+        for text in ["%.o: %.c\n\tcc\n", "a: CFLAGS = x\n", "vpath %.c src\n", "a: *.c\n", ".if defined(X)\n.endif\n", "A != echo\n", "$(eval X = 1)\n", "include nope.mk\n", "-include nope.mk\n", ".POSIX:\n", ".NOTINTERMEDIATE:\n", "define A\nx\nendef\n", "override A = 1\n", "a: b | c\n", "a: b|c\n"] {
             assert!(matches!(parse(text), Err(Stop::Refuse(_))), "{text}");
         }
         assert!(matches!(parse("a: b\na:: c\n"), Err(Stop::Fatal(_))));
         assert!(matches!(parse("what is this\n"), Err(Stop::Refuse(_))));
-        assert!(parse("export-key:\n\ttrue\nexport FOO = 1\n-include nope.mk\n").is_ok());
+        assert!(parse("export-key:\n\ttrue\nexport FOO = 1\n.c.o:\n\tcc\n.C.o:\n\tcc\n").is_ok());
     }
 }

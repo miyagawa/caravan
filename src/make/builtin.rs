@@ -22,79 +22,16 @@ pub fn run(ctx: &Ctx, argv: &[String]) -> Option<i32> {
     unix::run(ctx, argv)
 }
 
-/// Whether a module's text makes AutoSplit split it: the header scan of
-/// `AutoSplit::autosplit_file` with `$CheckForAutoloader` on, as `pm_to_blib` calls it
+/// Whether AutoSplit could split a module: only one that names AutoLoader. perl, which
+/// reads the module's header to decide, then runs the command
 pub fn uses_autoloader(text: &[u8]) -> bool {
-    let mut in_pod = false;
-    for line in text.split_inclusive(|b| *b == b'\n') {
-        if line.starts_with(b"=") && line.get(1).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
-            in_pod = true;
-        }
-        let cut = line.starts_with(b"=cut");
-        if cut {
-            in_pod = false;
-        }
-        if in_pod || cut {
-            continue;
-        }
-        let t = trim_start(line);
-        if t.starts_with(b"#") {
-            continue;
-        }
-        // ^\s*(use|require)\s+AutoLoader\b
-        for kw in [&b"use"[..], b"require"] {
-            if let Some(r) = t.strip_prefix(kw) {
-                let r2 = trim_start(r);
-                if r2.len() < r.len() && r2.strip_prefix(b"AutoLoader").is_some_and(|x| !x.first().is_some_and(is_word)) {
-                    return true;
-                }
-            }
-        }
-        // \bISA\s*=.*\bAutoLoader\b
-        if let Some(i) = find_word(line, b"ISA", 0)
-            && trim_start(&line[i + 3..]).starts_with(b"=")
-        {
-            let eq = i + 3 + (line[i + 3..].len() - trim_start(&line[i + 3..]).len());
-            let mut from = eq + 1;
-            while let Some(j) = find(&line[from..], b"AutoLoader").map(|j| from + j) {
-                let before = j == 0 || !is_word(&line[j - 1]);
-                let after = !line.get(j + 10).is_some_and(is_word);
-                if before && after {
-                    return true;
-                }
-                from = j + 1;
-            }
-        }
-        if line.starts_with(b"__END__") {
-            break;
-        }
-    }
-    false
-}
-
-fn is_word(c: &u8) -> bool {
-    c.is_ascii_alphanumeric() || *c == b'_'
+    text.windows(10).any(|w| w == b"AutoLoader")
 }
 
 /// perl's `\s` on a line
 fn trim_start(s: &[u8]) -> &[u8] {
     let n = s.iter().take_while(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x0b)).count();
     &s[n..]
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
-/// `\bWORD` from `from` on
-fn find_word(hay: &[u8], word: &[u8], mut from: usize) -> Option<usize> {
-    while let Some(i) = find(&hay[from..], word).map(|i| from + i) {
-        if i == 0 || !is_word(&hay[i - 1]) {
-            return Some(i);
-        }
-        from = i + 1;
-    }
-    None
 }
 
 /// The first line of a script as `MY->fixin` rewrites it (ExtUtils::MM_Unix 7.10 and
@@ -231,8 +168,10 @@ pub fn perl_call(argv: &[String]) -> Option<(PerlCall<'_>, Vec<&str>, &[String])
 
 /// Whether one of the directories has its own copy of a module, which the command would
 /// load in place of perl's
-fn shadowed(cwd: &Path, inc: &[&str], module_path: &str) -> bool {
-    inc.iter().any(|d| cwd.join(d).join(module_path).exists())
+fn shadowed(ctx: &Ctx, inc: &[&str], module_path: &str) -> bool {
+    let env: Vec<String> = ["PERL5LIB", "PERLLIB"].iter().filter_map(|k| ctx.env_get(k)).collect();
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    inc.iter().copied().chain(env.iter().flat_map(|v| v.split(sep))).filter(|d| !d.is_empty()).any(|d| ctx.cwd.join(d).join(module_path).exists())
 }
 
 /// The mode ExtUtils::Install's pm_to_blib makes directories with, read from the copy of
@@ -318,6 +257,10 @@ mod unix {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
     pub fn run(ctx: &Ctx, argv: &[String]) -> Option<i32> {
+        // an empty path is the directory itself to the calls below, and an error to the command
+        if argv.iter().any(|a| a.is_empty()) {
+            return None;
+        }
         let args = &argv[1..];
         let no_options = || args.iter().all(|a| !a.starts_with('-'));
         match argv[0].as_str() {
@@ -326,6 +269,10 @@ mod unix {
             "touch" if !args.is_empty() && no_options() => all(args, |a| touch(&ctx.cwd.join(a), None)),
             "chmod" if args.len() >= 2 && no_options() => {
                 let mode = octal(&args[0])?;
+                // GNU chmod leaves a directory's set-user-ID and set-group-ID bits on
+                if args[1..].iter().any(|a| ctx.cwd.join(a).metadata().is_ok_and(|m| m.is_dir() && m.mode() & 0o6000 != 0)) {
+                    return None;
+                }
                 all(&args[1..], |a| std::fs::set_permissions(ctx.cwd.join(a), std::fs::Permissions::from_mode(mode)).ok())
             }
             "rm" if args.len() >= 2 && matches!(args[0].as_str(), "-f" | "-rf" | "-fr") && args[1..].iter().all(|a| !a.starts_with('-')) => all(&args[1..], |a| remove_file(&ctx.cwd.join(a))),
@@ -444,9 +391,13 @@ mod unix {
         if !matches!(call, PerlCall::PmToBlib(_)) && args.iter().any(|a| a.contains(['*', '?'])) {
             return None;
         }
+        // a switch in PERL5OPT other than Caravan's own is perl's to act on
+        if !ctx.env_get("PERL5OPT").unwrap_or_default().split_whitespace().all(|w| w.starts_with("-I") || w.starts_with("-MCaravan::")) {
+            return None;
+        }
         match call {
             PerlCall::Command(name) => {
-                if shadowed(&ctx.cwd, &inc, "ExtUtils/Command.pm") {
+                if shadowed(ctx, &inc, "ExtUtils/Command.pm") {
                     return None;
                 }
                 match name {
@@ -469,7 +420,7 @@ mod unix {
                 }
             }
             PerlCall::PmToBlib(autodir) => {
-                if shadowed(&ctx.cwd, &inc, "AutoSplit.pm") {
+                if shadowed(ctx, &inc, "AutoSplit.pm") {
                     return None;
                 }
                 let dir_mode = pm_to_blib_dir_mode(ctx, &argv[0], &inc)?;
@@ -485,7 +436,7 @@ mod unix {
                 // nothing to do without a BASEEXT_BS file, libraries to load, or an old
                 // .bs file to move away; a perl on the dl_dld loader adds -lc
                 let cfg = ctx.host.perl_config(Path::new(&argv[0]))?;
-                let quiet = !args.is_empty() || !inc.iter().all(|d| !shadowed(&ctx.cwd, &[d], "ExtUtils/Mkbootstrap.pm"));
+                let quiet = !args.is_empty() || !inc.iter().all(|d| !shadowed(ctx, &[d], "ExtUtils/Mkbootstrap.pm"));
                 if quiet || cfg.get("dlsrc").is_none_or(|d| d.is_empty() || d.starts_with("dl_dld")) {
                     return None;
                 }
@@ -495,7 +446,7 @@ mod unix {
                 Some(0)
             }
             PerlCall::CpNonempty => {
-                if shadowed(&ctx.cwd, &inc, "ExtUtils/Command/MM.pm") || args.len() != 3 {
+                if shadowed(ctx, &inc, "ExtUtils/Command/MM.pm") || args.len() != 3 {
                     return None;
                 }
                 // `return 0 unless -s $args[0]`
@@ -503,8 +454,8 @@ mod unix {
                     return Some(0);
                 }
                 let mode = octal(&args[2])?;
-                cp(&at(&args[0]), &at(&args[1]), false)?;
                 let dst = if at(&args[1]).is_dir() { return None } else { at(&args[1]) };
+                cp(&at(&args[0]), &at(&args[1]), false)?;
                 std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode)).ok()?;
                 Some(0)
             }
@@ -547,7 +498,16 @@ mod unix {
             return None;
         }
         let mut sources = vec![];
-        for (from, _) in &pairs {
+        for (from, to) in &pairs {
+            // AutoSplit, which is called for a `.pm`, adds `.pm` to another name
+            if from.ends_with(".pm") != to.ends_with(".pm") {
+                return None;
+            }
+            // a destination that isn't a file, before anything is written
+            let dst = ctx.cwd.join(to);
+            if dst.symlink_metadata().is_ok() && !dst.metadata().is_ok_and(|m| m.is_file()) {
+                return None;
+            }
             let p = ctx.cwd.join(from);
             let m = p.metadata().ok().filter(|m| m.is_file())?;
             let text = std::fs::read(&p).ok()?;
@@ -636,14 +596,8 @@ mod tests {
     #[test]
     fn autoloader_scan() {
         assert!(uses_autoloader(b"package Foo;\nuse AutoLoader;\n1;\n__END__\nsub x {}\n"));
-        assert!(uses_autoloader(b"package Foo;\n  require   AutoLoader ;\n"));
-        assert!(uses_autoloader(b"our @ISA = qw(Exporter AutoLoader);\n"));
-        assert!(!uses_autoloader(b"package Foo;\n# use AutoLoader;\n=head1 X\n\nuse AutoLoader;\n\n=cut\n\n1;\n"));
-        assert!(!uses_autoloader(b"use AutoLoaderX;\nuse Foo::AutoLoader;\n"));
-        assert!(!uses_autoloader(b"1;\n__END__\nuse AutoLoader;\n"));
-        // as AutoSplit's pattern has it: anywhere after `ISA =` on the line, a comment too
-        assert!(uses_autoloader(b"my $ISA = 1; # AutoLoader\n"));
-        assert!(!uses_autoloader(b"@VISA = ('AutoLoader');\n# @ISA = ('AutoLoader');\n"));
+        assert!(uses_autoloader(b"# not an AutoLoader module\n"));
+        assert!(!uses_autoloader(b"package Foo;\nuse Exporter;\n1;\n"));
     }
 
     #[test]

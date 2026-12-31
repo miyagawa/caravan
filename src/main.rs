@@ -267,13 +267,6 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run a Makefile that ExtUtils::MakeMaker wrote, as make does
-    #[command(long_about = help::MAKE_LONG)]
-    Make {
-        /// Targets, NAME=value and make's options (-f FILE, -C DIR, -jN, -n, -s, -i)
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
     /// Print caravan's version, as caravan --version does
     #[command(long_about = help::VERSION_LONG)]
     Version,
@@ -1318,14 +1311,15 @@ pub(crate) fn print_error(msg: impl std::fmt::Display) {
 
 fn main() -> ExitCode {
     platform::init();
-    // `caravan make`: make's own command line, run as it's given
+    // not a command of caravan's: the way the tests run a Makefile with the make that
+    // Caravan's build steps use, by make's own command line
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|a| a == "make") {
-        let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
-        // its help is caravan's
-        if !matches!(args.as_slice(), [a] if a == "--help" || a == "-h") {
-            return ExitCode::from(make::main(args) as u8);
+        if std::env::var_os("CARAVAN_MAKE_TESTING").is_none() {
+            print_error("caravan make is for testing the make that Caravan's build steps use, and runs only with CARAVAN_MAKE_TESTING=1");
+            return ExitCode::from(2);
         }
+        return ExitCode::from(make::main(args.map(|a| a.to_string_lossy().into_owned()).collect()) as u8);
     }
     absolute_home_vars();
     trace::start();
@@ -1762,7 +1756,6 @@ fn real_main() -> ExitCode {
         },
         // translated before the arguments are parsed (alias::translate)
         Command::Cpanm { .. } | Command::Carmel { .. } | Command::Carton { .. } | Command::Cpm { .. } => unreachable!("the front ends are aliases"),
-        Command::Make { args } => ExitCode::from(make::main(args) as u8),
         Command::Version => {
             print!("{}", help::command().render_version());
             ExitCode::SUCCESS
