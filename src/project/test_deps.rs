@@ -11,9 +11,7 @@ impl App {
         let locks = self.ctx.lock_test_deps();
         // the suites: the selected features' requirements and what they need to configure,
         // build or run. The other features' dists stay pinned, and aren't tested.
-        let chosen = self.selected_features()?;
-        let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
-        let reqs = self.requirements_without(&[], &left_out)?;
+        let reqs = self.requirements_without(&[], &self.unselected_features()?)?;
         let selected = |a: &Artifact| (only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o)) && a.path.join("t").is_dir();
         // `main`: the dists whose suites can run; `test_arts`: what goes on @INC with them
         let (main, test_arts) = if locks {
@@ -21,45 +19,7 @@ impl App {
             let graph = self.locked_test_graph(frozen)?;
             (graph.dependency_closure(|m| reqs.map.contains_key(m)), graph.full_closure(|m| reqs.map.contains_key(m)))
         } else {
-            let graph = self.graph()?;
-            let main = graph.dependency_closure(|m| reqs.map.contains_key(m));
-            let snapshot = self.snapshot()?;
-            // the test requirements of the suites to run, and whose tests ask for each
-            let mut test_reqs = Requirements::default();
-            let mut why: HashMap<String, Vec<String>> = HashMap::new();
-            let mut asked: Vec<(String, String, String)> = vec![];
-            {
-                let repo = self.repo();
-                for a in main.iter().filter_map(|p| repo.by_path(p)).filter(|a| selected(a)) {
-                    for (module, r) in a.test_requirements().map {
-                        // two suites that can't share a release of a module can't both run
-                        // with one @INC
-                        if test_reqs.try_add(&module, &r).is_err() {
-                            let mut lines: Vec<String> = asked.iter().filter(|(m, _, _)| *m == module).map(|(_, r, d)| format!("  {:<8}  required by {d}'s tests\n", crate::resolve::show_req(r))).collect();
-                            lines.push(format!("  {:<8}  required by {}'s tests\n", crate::resolve::show_req(&r), a.distname()));
-                            bail!("The dependencies' tests don't agree on {module}:\n{}Name the distributions to test (caravan test-deps Foo) to run them apart\n", lines.concat());
-                        }
-                        asked.push((module.clone(), r, a.distname()));
-                        why.entry(module).or_default().push(a.distname());
-                    }
-                }
-            }
-            let why: HashMap<String, String> = why.into_iter().map(|(m, dists)| (m, format!("the tests of {}", dists.join(", ")))).collect();
-            // resolved for this run, against the project's versions, which they can't change:
-            // one release of a module goes on @INC, and cpanfile.snapshot isn't written
-            if let Some(s) = &snapshot {
-                let name = self.snapshot_path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "cpanfile.snapshot".into());
-                let mut lock = crate::context::Locked::new(s.clone(), format!("the project's {name}"), &name, vec![]);
-                lock.held.hint = format!("caravan test-deps runs the suites with the project's versions ({name}) and doesn't change them: `caravan update {{module}}` takes a newer release, where the cpanfile allows one.");
-                let _ = self.state.test_lock.set(lock);
-            }
-            let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), Some(&why))?.paths();
-            // what the suites use that the project doesn't pin
-            let pinned = graph.paths();
-            if test_arts.iter().any(|p| !pinned.contains(p)) && !crate::event::errors_only() {
-                println!("Test requirements resolved for this run only; lock-test-deps = true in caravan.toml pins them");
-            }
-            (main, test_arts)
+            self.unlocked_test_set(&reqs, &selected)?
         };
 
         let repo = self.repo();
@@ -129,45 +89,8 @@ impl App {
             vec![("PERL5OPT".to_string(), opt), ("CARAVAN_HIDE_INC".to_string(), hide.join(crate::platform::PATH_SEP))]
         };
         let perl5lib = inc.join(crate::platform::PATH_SEP);
-        let queue = std::sync::Mutex::new(targets.iter().map(|a| (a.distname(), a.path.clone())).collect::<Vec<_>>());
-        let failed = std::sync::Mutex::new(vec![]);
-        std::thread::scope(|s| {
-            for _ in 0..jobs.max(1) {
-                s.spawn(|| loop {
-                    let Some((name, dir)) = queue.lock().unwrap().pop() else { break };
-                    let files = crate::static_install::test_files(&dir, dir.join("Build.PL").exists());
-                    if files.is_empty() {
-                        continue;
-                    }
-                    let log = logdir.join(format!("{name}.log"));
-                    let start = std::time::Instant::now();
-                    // a disposable copy: suites write into their dist dir, and artifacts are immutable
-                    let ws = workdir.join(&name);
-                    let outcome = match crate::store::copy_tree(&dir, &ws) {
-                        Ok(()) => run_tests(&perl, &ws, &files, &perl5lib, &env_path, &isolate, &log, timeout),
-                        Err(e) => {
-                            let _ = std::fs::write(&log, format!("! Couldn't copy {} to a workspace: {e:#}\n", dir.display()));
-                            crate::runner::Outcome::Failed
-                        }
-                    };
-                    let secs = start.elapsed().as_secs_f64();
-                    match outcome {
-                        crate::runner::Outcome::Ok => {
-                            let _ = std::fs::remove_dir_all(&ws);
-                            if !quiet {
-                                println!("Testing {name} ... OK ({secs:.1}s)");
-                            }
-                        }
-                        o => {
-                            let how = if matches!(o, crate::runner::Outcome::TimedOut) { "TIMEOUT" } else { "FAIL" };
-                            println!("Testing {} ... {} ({:.1}s) see {}", name, how, secs, log.display());
-                            failed.lock().unwrap().push(name);
-                        }
-                    }
-                });
-            }
-        });
-        let failed = failed.into_inner().unwrap();
+        let suites = targets.iter().map(|a| (a.distname(), a.path.clone())).collect();
+        let failed = Suites { perl, perl5lib, path: env_path, isolate, workdir, logdir, timeout }.run(suites, jobs);
         if failed.is_empty() {
             if !quiet {
                 println!("All {} passed", targets.len());
@@ -177,9 +100,51 @@ impl App {
             bail!("{} of {} failed: {}\n", failed.len(), targets.len(), failed.join(", "));
         }
     }
-}
 
-impl App {
+    /// Without lock-test-deps: the dists whose suites can run, and what goes on @INC with
+    /// them, their test requirements resolved for this run against the project's versions
+    fn unlocked_test_set(&self, reqs: &Requirements, selected: &dyn Fn(&Artifact) -> bool) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let graph = self.graph()?;
+        let main = graph.dependency_closure(|m| reqs.map.contains_key(m));
+        let snapshot = self.snapshot()?;
+        // the test requirements of the suites to run, and whose tests ask for each
+        let mut test_reqs = Requirements::default();
+        let mut why: HashMap<String, Vec<String>> = HashMap::new();
+        let mut asked: Vec<(String, String, String)> = vec![];
+        {
+            let repo = self.repo();
+            for a in main.iter().filter_map(|p| repo.by_path(p)).filter(|a| selected(a)) {
+                for (module, r) in a.test_requirements().map {
+                    // two suites that can't share a release of a module can't both run
+                    // with one @INC
+                    if test_reqs.try_add(&module, &r).is_err() {
+                        let mut lines: Vec<String> = asked.iter().filter(|(m, _, _)| *m == module).map(|(_, r, d)| format!("  {:<8}  required by {d}'s tests\n", crate::resolve::show_req(r))).collect();
+                        lines.push(format!("  {:<8}  required by {}'s tests\n", crate::resolve::show_req(&r), a.distname()));
+                        bail!("The dependencies' tests don't agree on {module}:\n{}Name the distributions to test (caravan test-deps Foo) to run them apart\n", lines.concat());
+                    }
+                    asked.push((module.clone(), r, a.distname()));
+                    why.entry(module).or_default().push(a.distname());
+                }
+            }
+        }
+        let why: HashMap<String, String> = why.into_iter().map(|(m, dists)| (m, format!("the tests of {}", dists.join(", ")))).collect();
+        // resolved for this run, against the project's versions, which they can't change:
+        // one release of a module goes on @INC, and cpanfile.snapshot isn't written
+        if let Some(s) = &snapshot {
+            let name = self.snapshot_path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "cpanfile.snapshot".into());
+            let mut lock = crate::context::Locked::new(s.clone(), format!("the project's {name}"), &name, vec![]);
+            lock.held.hint = format!("caravan test-deps runs the suites with the project's versions ({name}) and doesn't change them: `caravan update {{module}}` takes a newer release, where the cpanfile allows one.");
+            let _ = self.state.test_lock.set(lock);
+        }
+        let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), Some(&why))?.paths();
+        // what the suites use that the project doesn't pin
+        let pinned = graph.paths();
+        if test_arts.iter().any(|p| !pinned.contains(p)) && !crate::event::errors_only() {
+            println!("Test requirements resolved for this run only; lock-test-deps = true in caravan.toml pins them");
+        }
+        Ok((main, test_arts))
+    }
+
     /// lock-test-deps: the project's graph with what its dependencies' tests need, as
     /// cpanfile.snapshot pins it. A pin that's missing (the snapshot was written on another
     /// OS, or by Carton or Carmel) is added by an install, as `caravan install` adds it; with
@@ -234,20 +199,76 @@ impl App {
     }
 }
 
-/// `isolate`: PERL5OPT and CARAVAN_HIDE_INC for Caravan::Isolate, in place of the shell's PERL5OPT
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, isolate: &[(String, String)], log: &Path, timeout: Option<std::time::Duration>) -> crate::runner::Outcome {
-    // file only: a test runner emits no typed events, so it has nothing for CARAVAN_EVENTS
-    let Ok(logger) = crate::log::Logger::file_only(log, false) else { return crate::runner::Outcome::Failed };
-    let env = [("PERL5LIB", perl5lib), ("PATH", path), ("PERL_DL_NONLAZY", "1"), ("PERL_USE_UNSAFE_INC", "1"), ("NONINTERACTIVE_TESTING", "1"), ("PERL_MM_USE_DEFAULT", "1")];
-    let spec = crate::runner::Spec {
-        argv: crate::runner::Argv::List(crate::static_install::harness_command(perl, files)),
-        cwd: dir.to_path_buf(),
-        env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(isolate.iter().cloned()).collect(),
-        env_remove: vec![],
-        interactive: false,
-        stdin: false,
-        utility: false,
-    };
-    crate::runner::run(&logger, &spec, timeout)
+/// How the suites run: the perl, what it finds, and where they work and log
+struct Suites {
+    perl: PathBuf,
+    perl5lib: String,
+    path: String,
+    /// PERL5OPT and CARAVAN_HIDE_INC for Caravan::Isolate, in place of the shell's PERL5OPT
+    isolate: Vec<(String, String)>,
+    workdir: PathBuf,
+    logdir: PathBuf,
+    timeout: Option<std::time::Duration>,
+}
+
+impl Suites {
+    /// Run the suites of the builds named, `jobs` at a time; the names of those that failed
+    fn run(&self, suites: Vec<(String, PathBuf)>, jobs: usize) -> Vec<String> {
+        let quiet = crate::event::errors_only();
+        let queue = std::sync::Mutex::new(suites);
+        let failed = std::sync::Mutex::new(vec![]);
+        std::thread::scope(|s| {
+            for _ in 0..jobs.max(1) {
+                s.spawn(|| loop {
+                    let Some((name, dir)) = queue.lock().unwrap().pop() else { break };
+                    let files = crate::static_install::test_files(&dir, dir.join("Build.PL").exists());
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let log = self.logdir.join(format!("{name}.log"));
+                    let start = std::time::Instant::now();
+                    // a disposable copy: suites write into their dist dir, and artifacts are immutable
+                    let ws = self.workdir.join(&name);
+                    let outcome = match crate::store::copy_tree(&dir, &ws) {
+                        Ok(()) => self.run_one(&ws, &files, &log),
+                        Err(e) => {
+                            let _ = std::fs::write(&log, format!("! Couldn't copy {} to a workspace: {e:#}\n", dir.display()));
+                            crate::runner::Outcome::Failed
+                        }
+                    };
+                    let secs = start.elapsed().as_secs_f64();
+                    match outcome {
+                        crate::runner::Outcome::Ok => {
+                            let _ = std::fs::remove_dir_all(&ws);
+                            if !quiet {
+                                println!("Testing {name} ... OK ({secs:.1}s)");
+                            }
+                        }
+                        o => {
+                            let how = if matches!(o, crate::runner::Outcome::TimedOut) { "TIMEOUT" } else { "FAIL" };
+                            println!("Testing {} ... {} ({:.1}s) see {}", name, how, secs, log.display());
+                            failed.lock().unwrap().push(name);
+                        }
+                    }
+                });
+            }
+        });
+        failed.into_inner().unwrap()
+    }
+
+    fn run_one(&self, dir: &Path, files: &[String], log: &Path) -> crate::runner::Outcome {
+        // file only: a test runner emits no typed events, so it has nothing for CARAVAN_EVENTS
+        let Ok(logger) = crate::log::Logger::file_only(log, false) else { return crate::runner::Outcome::Failed };
+        let env = [("PERL5LIB", self.perl5lib.as_str()), ("PATH", &self.path), ("PERL_DL_NONLAZY", "1"), ("PERL_USE_UNSAFE_INC", "1"), ("NONINTERACTIVE_TESTING", "1"), ("PERL_MM_USE_DEFAULT", "1")];
+        let spec = crate::runner::Spec {
+            argv: crate::runner::Argv::List(crate::static_install::harness_command(&self.perl, files)),
+            cwd: dir.to_path_buf(),
+            env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(self.isolate.iter().cloned()).collect(),
+            env_remove: vec![],
+            interactive: false,
+            stdin: false,
+            utility: false,
+        };
+        crate::runner::run(&logger, &spec, self.timeout)
+    }
 }

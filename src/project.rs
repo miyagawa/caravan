@@ -349,9 +349,7 @@ impl App {
     /// @INC and into local/ (`ResolvedGraph::runtime_closure`), in the resolver's order.
     fn runtime_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
         // the features caravan install didn't choose stay in the artifact repository and the snapshot
-        let chosen = self.selected_features()?;
-        let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
-        let reqs = self.requirements_without(&[], &left_out)?;
+        let reqs = self.requirements_without(&[], &self.unselected_features()?)?;
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 
@@ -360,11 +358,9 @@ impl App {
     /// --with-test and --with-develop (`carmel rollout` copies all three: `runtime_set`). The install still builds every
     /// phase, and @INC (`runtime_set`) still has them for caravan exec.
     fn deploy_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
-        let chosen = self.selected_features()?;
-        let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
         let o = &self.ctx.opts;
         let phases: Vec<&str> = [("test", o.with_test), ("develop", o.with_develop)].into_iter().filter(|(_, with)| !with).map(|(p, _)| p).collect();
-        let reqs = self.requirements_without(&phases, &left_out)?;
+        let reqs = self.requirements_without(&phases, &self.unselected_features()?)?;
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 

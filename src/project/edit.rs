@@ -77,7 +77,7 @@ impl App {
             crate::event::say(&format!("A project install uses only runtime, test and develop requirements, so it doesn't install {them}: {phase} requirements are for a dist's own build"));
         }
         let toml = if save_indexes { self.saved_indexes()? } else { None };
-        self.edit_and_install_with(&path, old, &text, toml)
+        self.edit_and_install(&path, old, &text, toml)
     }
 
     /// The main CLI's `caravan add`: each module named without a source is looked up before the
@@ -106,7 +106,7 @@ impl App {
         for m in modules {
             crate::event::say(&format!("Removing {m} from {}", crate::paths::file_name(&path)));
         }
-        self.edit_and_install(&path, Some(old), &text)
+        self.edit_and_install(&path, Some(old), &text, None)
     }
 
     /// `caravan add`/`remove`'s edit checked before it's written (cpanfile_edit::verify): the
@@ -159,13 +159,9 @@ impl App {
         Ok(Some((path, old, new)))
     }
 
-    fn edit_and_install(&self, path: &Path, old: Option<CpanfileText>, new: &str) -> Result<()> {
-        self.edit_and_install_with(path, old, new, None)
-    }
-
     /// Write the cpanfile (and `toml`: caravan.toml's path, old bytes, new text), then
     /// install; both are put back as they were if either write or the install fails
-    fn edit_and_install_with(&self, path: &Path, old: Option<CpanfileText>, new: &str, toml: Option<SavedToml>) -> Result<()> {
+    fn edit_and_install(&self, path: &Path, old: Option<CpanfileText>, new: &str, toml: Option<SavedToml>) -> Result<()> {
         let bytes = match &old {
             Some(o) => o.encode(new).ok_or_else(|| anyhow!("{} isn't UTF-8, and the edit adds characters Latin-1 can't hold; not changing it\n", path.display()))?,
             None => new.as_bytes().to_vec(),
@@ -173,9 +169,7 @@ impl App {
         // what can exit or fail outside the install's Result is settled before the edit, so
         // a failure never leaves the edited cpanfile behind
         let _ = self.ctx.settings.cooldown().secs();
-        if self.state.perl.get().is_none() {
-            let _ = self.state.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
-        }
+        self.edit_perl()?;
         // lock-test-deps: what the cpanfile requires before the edit, read where it is
         if old.is_some() && self.ctx.lock_test_deps() {
             *self.state.cpanfile_before.borrow_mut() = self.requirements_by_os(path).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m).collect();

@@ -23,13 +23,20 @@ pub enum FeatureChoice {
 /// next caravan install chooses again.
 pub(crate) const FEATURES_EXPLICIT: &str = "explicit";
 
+/// The first of `want` that isn't in `names`, as an error names it, with the ones there are
+fn unknown_feature(want: &[String], names: &[String]) -> Option<String> {
+    let bad = want.iter().find(|w| !names.contains(w))?;
+    let list = if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) };
+    Some(format!("'{bad}'{list}"))
+}
+
 /// The features a project inherits (`Ctx::inherited_features`), each one the cpanfile's
 fn default_features(ctx: &Ctx, names: &[String]) -> Result<(Vec<String>, &'static str, String)> {
     let (want, Some(at)) = ctx.inherited_features() else {
         return Ok((vec![], "default", "default".into()));
     };
-    if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
-        bail!("{at}: the cpanfile has no feature '{bad}'{}\n", if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) });
+    if let Some(bad) = unknown_feature(&want, names) {
+        bail!("{at}: the cpanfile has no feature {bad}\n");
     }
     Ok((want, if at == "CARAVAN_FEATURES" { "CARAVAN_FEATURES" } else { "caravan.toml" }, at))
 }
@@ -71,6 +78,12 @@ impl App {
         Ok(self.selected_features_from()?.0)
     }
 
+    /// The cpanfile's other features: pinned, and not on @INC
+    pub(super) fn unselected_features(&self) -> Result<Vec<String>> {
+        let chosen = self.selected_features()?;
+        Ok(self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect())
+    }
+
     /// `selected_features`, and env.json's `features_from` for them
     pub(super) fn selected_features_from(&self) -> Result<(Vec<String>, &'static str)> {
         if let Some(f) = self.ctx.features.get() {
@@ -80,11 +93,8 @@ impl App {
         let (chosen, from, why) = match &self.ctx.opts.features {
             FeatureChoice::All => (names, FEATURES_EXPLICIT, "--all-features".to_string()),
             FeatureChoice::Explicit(want) => {
-                if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
-                    bail!(
-                        "The cpanfile has no feature '{bad}'{}\n",
-                        if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) }
-                    );
+                if let Some(bad) = unknown_feature(want, &names) {
+                    bail!("The cpanfile has no feature {bad}\n");
                 }
                 (want.clone(), FEATURES_EXPLICIT, if want.is_empty() { "--no-features" } else { "--feature" }.to_string())
             }
@@ -137,8 +147,7 @@ impl App {
     /// cpanfile feature the install didn't select (so not on @INC) says which, as
     /// `+ Cpanel-JSON-XS 4.86 (feature json, not selected)`
     pub(super) fn mark_unselected_features(&self, graph: &ResolvedGraph, changes: &mut [crate::event::Change]) -> Result<()> {
-        let chosen = self.selected_features()?;
-        let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
+        let left_out = self.unselected_features()?;
         if left_out.is_empty() || changes.is_empty() {
             return Ok(());
         }

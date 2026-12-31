@@ -95,19 +95,8 @@ impl App {
             Some(s) => self.core_regraph(&graph, s, root)?.unwrap_or(graph),
             _ => graph,
         };
-        {
-            let perl = crate::perl::dotted(&self.perl().version);
-            if let Some(s) = after_snapshot.as_ref().or(snapshot) {
-                for d in s.dists.iter().filter(|d| self.state.on_core.borrow().contains(&d.name)) {
-                    let (module, core_v) = self.core_in_place(d);
-                    // core's the same version: nothing worth saying
-                    let v = |s: &str| Version::parse(crate::version::or_zero(s)).unwrap_or_else(Version::zero);
-                    let pinned = d.provides.get(&module).cloned().flatten().unwrap_or_default();
-                    if v(&core_v) > v(&pinned) {
-                        crate::event::say(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {}", d.name));
-                    }
-                }
-            }
+        if let Some(s) = after_snapshot.as_ref().or(snapshot) {
+            self.note_core_in_place(s);
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
         let on_inc = self.runtime_set(&graph)?;
@@ -148,15 +137,12 @@ impl App {
         drop(repo);
         // the main CLI copies the runtime phase only, unless --with-test / --with-develop
         let runtime = self.deploy_set(&graph)?;
-        // local/ was rolled out before, from this cpanfile (another cpanfile's stays as it is)
+        // local/ was rolled out before, from this cpanfile (another cpanfile's stays as it is): keep it in sync (Carmel #93)
         let sync_local = {
             let p = self.ctx.project();
             p.default && Path::new("local/.carmel").exists() || rolled_out_for(&p, &local)
         };
-        if self.ctx.rollout_local {
-            self.rollout_into(local, &runtime, false)?;
-        } else if sync_local {
-            // local/ was rolled out before: keep it in sync (Carmel #93)
+        if self.ctx.rollout_local || sync_local {
             self.rollout_into(local, &runtime, false)?;
         }
         publication.publish()?;
@@ -170,6 +156,20 @@ impl App {
         }
         self.report_copied();
         Ok(())
+    }
+
+    /// Say which pins core's newer copy is used in place of
+    fn note_core_in_place(&self, s: &Snapshot) {
+        let perl = crate::perl::dotted(&self.perl().version);
+        for d in s.dists.iter().filter(|d| self.state.on_core.borrow().contains(&d.name)) {
+            let (module, core_v) = self.core_in_place(d);
+            // core's the same version: nothing worth saying
+            let v = |s: &str| Version::parse(crate::version::or_zero(s)).unwrap_or_else(Version::zero);
+            let pinned = d.provides.get(&module).cloned().flatten().unwrap_or_default();
+            if v(&core_v) > v(&pinned) {
+                crate::event::say(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {}", d.name));
+            }
+        }
     }
 }
 
