@@ -39,6 +39,15 @@ my $probe = 'print join(",", map { eval "require $_; 1" ? $_ : () } qw(Try::Tiny
     is $app->exit_code, 0, "prune prunes FILE.snapshot" or diag $app->stderr;
     like $app->stderr, qr/^Using cpanfile\.dev \(from CARAVAN_CPANFILE\)$/m, "... and says which cpanfile";
     ok !$app->dir->child('cpanfile.snapshot')->exists, "... not cpanfile.snapshot";
+    {
+        local $ENV{CARAVAN_CPANFILE} = "cpanfile.new";
+        $app->write_file("cpanfile.new", "requires 'Class::Tiny';\n");
+        for my $cmd (qw(prune update)) {
+            $app->run($cmd);
+            like $app->stderr, qr/^error: there's no cpanfile\.new\.snapshot to /m, "$cmd names the snapshot it looked for" or diag $app->stderr;
+        }
+        $app->dir->child("cpanfile.new")->remove;
+    }
 
     # add --help shows its help, whatever the variable names
     {
