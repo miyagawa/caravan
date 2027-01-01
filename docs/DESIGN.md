@@ -143,6 +143,7 @@ project/exec.rs         caravan exec/run environment setup and plenv shim bypass
 project/explain.rs      why a resolve failed: where a module was looked for, frozen pins, the perl ceiling
 project/integrity.rs    cpanfile.snapshot.sha256 generation and verification
 project/outdated.rs     caravan list --outdated [--dev] and caravan audit [fix | ack]
+project/update.rs       caravan update: the releases it asks for
 project/info.rs         caravan info: a module's pin, requirements and requirers
 project/package.rs      caravan package, vendor/cache archives and its 02packages index
 project/rollout.rs      the copy into local/: marks, takeover check, atomic swap, recovery
