@@ -154,6 +154,7 @@ lib_info.rs             caravan lib info: the release an install would pick, and
 tool.rs                 caravan tool install/list/upgrade/uninstall and launcher management
 script.rs               caravan run inline script environments and --with layered project environments
 project_state.rs        .caravan/env.json state and staleness checks
+clock.rs                seconds since the epoch as UTC dates
 audit.rs                CPAN Security Group advisory feeds, version matching, [[audit.ignore]]
 distroprefs.rs          CPAN.pm YAML distroprefs matching, patching, and build keys
 event.rs                typed Event/Step enums, verbosity/UI modes, Cpanm/Live/Plain/Json renderers

@@ -11,6 +11,7 @@ mod alias;
 mod atomic;
 mod audit;
 mod caravan_toml;
+mod clock;
 mod context;
 mod cooldown;
 mod cpanfile;
