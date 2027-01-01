@@ -791,6 +791,7 @@ Caravan's.
   -w N / --test / --mirror URL -j N / -t / -i URL (--test with modules only: for a
                                cpanfile's, run caravan test-deps)
   --with-test, --with-develop  caravan install --local's (without modules)
+  -v / --verbose               -v: each dist's steps
   --perl, --cooldown, --cooldown-exempt, --feature, --pp,
   --show-build-log-on-failure: caravan lib install's (--pp is --pure-perl,
   the last --show-logs)

@@ -63,7 +63,7 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpanm", &["--self-contained"], ". Use `-L DIR`."),
     ("cpanm", &["--static-install", "--no-static-install"], ". Use `CARAVAN_DISABLE=static` to turn static installs off."),
     ("cpanm", &["--verify", "--auto-cleanup", "--prompt", "--lwp", "--no-lwp", "--wget", "--no-wget", "--curl", "--no-curl", "--report-perl-version", "-i", "--install"], "; it did nothing: leave it out."),
-    ("cpm", &["-v", "--verbose", "--reinstall", "--use-install-command"], ". Use `caravan lib install {}`."),
+    ("cpm", &["--reinstall", "--use-install-command"], ". Use `caravan lib install {}`."),
     ("cpm", &["--mirror-only"], ". Use `caravan lib install --default-index URL`."),
     ("cpm", &["--dev"], ". Use `caravan lib install --dev`."),
     ("cpm", &["-r", "--resolver", "--default-resolvers", "--no-default-resolvers", "--snapshot"], ". Use `caravan lib install -i URL` or `--default-index URL` (a snapshot: `caravan install`)."),
@@ -415,6 +415,8 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
                 ("--cooldown" | "--cooldown-exempt" | "--feature", Some(c)) => extra.both.extend(s(&[&n, c])),
                 ("--pp" | "--pureperl" | "--pureperl-only", None) => extra.both.push("--pure-perl".into()),
                 ("--show-build-log-on-failure", None) => extra.both.push("--show-logs".into()),
+                // cpm's -v adds each dist's resolve and fetch, not the commands' output
+                ("-v" | "--verbose", None) => extra.both.push("-v".into()),
                 ("--perl", Some(p)) => extra.lib(&n, &[&n, p]),
                 ("--with-develop" | "--with-test", None) => extra.project(&n, &[&n]),
                 ("-h" | "--help", None) => return Err(Stop::Help),
@@ -672,6 +674,7 @@ mod tests {
         assert!(!msg(c("install --bogus=https://alice:pw@h/x Foo")).contains(":pw@"));
         assert_eq!(ok(c("install --perl 5.40 --cooldown 3d --feature pg --pp --show-build-log-on-failure Foo")), "lib install -L local --cooldown 3d --feature pg --pure-perl --show-logs --perl 5.40 Foo");
         assert!(msg(c("install --with-develop Foo")).contains("which is for an install from a cpanfile"));
+        assert_eq!(ok(c("install -v Foo")), "lib install -L local -v Foo");
         assert!(msg(c("upgrade")).contains("`cpm upgrade` isn't supported"));
         assert_eq!(c("--help"), Err(Stop::Help));
     }
