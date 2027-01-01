@@ -1,0 +1,1 @@
+- Fixed a bug where `caravan prune` ignored `CARAVAN_CPANFILE` and pruned the default `cpanfile.snapshot`. It now uses the variable's cpanfile, as the other project commands do, and prints `Using FILE (from CARAVAN_CPANFILE)`.

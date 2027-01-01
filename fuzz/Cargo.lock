@@ -95,33 +95,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
-name = "caravan-fuzz"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "bzip2-rs",
- "clap",
- "clap_mangen",
- "flate2",
- "junction",
- "libc",
- "libfuzzer-sys",
- "regex",
- "rustls",
- "rustls-native-certs",
- "serde_json",
- "sha2",
- "tar",
- "toml",
- "ureq",
- "url",
- "webpki-roots 0.26.11",
- "windows-sys 0.101.0",
- "yaml-rust2",
- "zip",
-]
-
-[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -156,6 +129,34 @@ checksum = "beeb59e7e4c811ab37cc73680c798c7a5da77fc9989c62b09138e31ee740f735"
 dependencies = [
  "crc32fast",
  "tinyvec",
+]
+
+[[package]]
+name = "caravan-fuzz"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "bzip2-rs",
+ "clap",
+ "clap_mangen",
+ "flate2",
+ "junction",
+ "libc",
+ "libfuzzer-sys",
+ "regex",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "sha2",
+ "tar",
+ "toml",
+ "ureq",
+ "url",
+ "webpki-roots 0.26.11",
+ "windows-sys 0.101.0",
+ "yaml-rust2",
+ "zip",
 ]
 
 [[package]]

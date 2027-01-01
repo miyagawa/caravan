@@ -1,0 +1,1 @@
+- Fixed a bug where `caravan test-deps --timeout 0` stopped a suite after 1 second without output. It now means no limit, as `test-timeout = 0` in `caravan.toml` does.

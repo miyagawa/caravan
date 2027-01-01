@@ -177,6 +177,15 @@ impl Drop for StopWorkers<'_> {
     }
 }
 
+/// An I/O step's slot, given back when its chain ends, by a panic too
+struct IoSlot<'a>(&'a Sched);
+
+impl Drop for IoSlot<'_> {
+    fn drop(&mut self) {
+        self.0.lock().io_running -= 1;
+    }
+}
+
 impl Engine {
     /// Run `run` with the worker pool up: `jobs` build slots, and threads enough for them,
     /// the first steps and the bookkeeping between. Returns when `run` has, and every task
@@ -256,8 +265,8 @@ impl Engine {
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match run {
                 Run::Plain(w, c) => self.run_chain(w, c),
                 Run::Io(w, c) => {
+                    let _slot = IoSlot(&self.sched);
                     self.run_chain(w, c);
-                    self.sched.lock().io_running -= 1;
                 }
                 Run::Cpu(item) => {
                     let (id, kind) = (item.work.id, item.kind);
@@ -335,8 +344,8 @@ impl Engine {
         loop {
             next = match next {
                 Next::Done(work, outcome) => {
-                    // a test hook: a bug between a task's steps (tests/caravan/t/task_panic.t)
-                    if std::env::var_os("CARAVAN_TEST_PANIC_DONE").is_some_and(|m| m.to_str() == Some(work.module.as_str())) {
+                    // a test hook: a bug between a task's steps (tests/caravan/t/task_panic.t); `*` is every task
+                    if std::env::var_os("CARAVAN_TEST_PANIC_DONE").is_some_and(|m| m == "*" || m.to_str() == Some(work.module.as_str())) {
                         panic!("CARAVAN_TEST_PANIC_DONE {}", work.module);
                     }
                     let id = work.id;

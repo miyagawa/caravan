@@ -1547,7 +1547,7 @@ fn real_main() -> ExitCode {
             Command::Run { args } => script::parse(args.clone()).map_or(true, |r| !r.script && r.rest.first().and_then(|t| script::caravan_shebang(std::path::Path::new(t))) != Some(true)),
             c => matches!(
                 c,
-                Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Diff { .. } | Command::TestDeps { .. } | Command::List { .. } | Command::Audit { .. } | Command::Tree { .. } | Command::Info { .. } | Command::Look { .. } | Command::Package { .. } | Command::Exec { .. }
+                Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Prune { .. } | Command::Diff { .. } | Command::TestDeps { .. } | Command::List { .. } | Command::Audit { .. } | Command::Tree { .. } | Command::Info { .. } | Command::Look { .. } | Command::Package { .. } | Command::Exec { .. }
             ),
         };
     // `caravan add --help`: its help, whatever the variable names (exec's and run's arguments
@@ -1560,7 +1560,7 @@ fn real_main() -> ExitCode {
         print_error(&e);
         return ExitCode::from(2);
     }
-    if env && matches!(&cli.command, Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Audit { .. } | Command::Package { .. }) {
+    if env && matches!(&cli.command, Command::Install(_) | Command::Add { .. } | Command::Remove { .. } | Command::Update { .. } | Command::Prune { .. } | Command::Audit { .. } | Command::Package { .. }) {
         project_state::allow_notice();
     }
     if aliased {

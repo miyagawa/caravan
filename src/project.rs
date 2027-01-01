@@ -674,6 +674,11 @@ impl App {
         PathBuf::from(format!("{}.snapshot", p.display()))
     }
 
+    /// cpanfile.snapshot, or FILE.snapshot for another cpanfile
+    fn snapshot_name(&self) -> String {
+        self.snapshot_path().file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
     fn snapshot(&self) -> Result<Option<Snapshot>> {
         let p = self.snapshot_path();
         if p.exists() {
@@ -1586,7 +1591,7 @@ impl App {
         if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
             return Err(unknown_option("update", o));
         }
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot to update yet: run `caravan install` first\n"))?;
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to update yet: run `caravan install` first\n", self.snapshot_name()))?;
         // a module whose lookup asks for another release than its pin is re-picked against
         // the floor, though this perl's core satisfies it (`repick`, set as update_or_install
         // looks it up): an update gives the same snapshot on every perl
@@ -1612,7 +1617,7 @@ impl App {
             let usage = crate::help::usage(&["prune"]);
             return Err(crate::UsageError(format!("error: caravan prune takes no modules: it rewrites the whole cpanfile.snapshot. Run `caravan prune` alone\n\n{}\n\nFor more information, try '--help'.\n", usage.lines().next().unwrap_or(&usage))).into());
         }
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot to prune: run `caravan install` first\n"))?;
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to prune: run `caravan install` first\n", self.snapshot_name()))?;
         self.prune.set(true);
         self.prefer_latest.set(true);
         self.update_dependencies(self.requirements()?, Some(&snapshot))

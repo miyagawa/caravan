@@ -1203,7 +1203,8 @@ and that OS's next install adds it again. When you turn the setting off, the
 next caravan install drops the test-only pins.
 
 A suite that prints nothing for 30 minutes is stopped: caravan.toml's
-test-timeout sets another limit, and --timeout one for this run.";
+test-timeout sets another limit, and --timeout one for this run. Set either to 0
+for no limit.";
 
 pub(crate) const TEST_DEPS_EXAMPLES: &str = "Examples:
   caravan test-deps                    Test every dependency that has a test suite

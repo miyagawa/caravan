@@ -49,7 +49,8 @@ pub(super) fn format_dist(path: &str) -> String {
 
 impl Engine {
     /// `caravan lib install --dry-run`'s plan, as a tree after cpanm's dump_scandeps. A dist's parent is the nearest dist that asked for it; siblings
-    /// are in name order (they're scanned in parallel, so arrival order isn't stable).
+    /// are in name order, and the targets in command-line order, their task ids' (they're scanned
+    /// in parallel, so arrival order isn't stable).
     pub(super) fn dump_scandeps(&self) {
         let nodes = self.scan_nodes.lock().unwrap().clone();
         let parents = self.task_parents.lock().unwrap().clone();
@@ -73,7 +74,7 @@ impl Engine {
         }
         // roots stay in command-line order
         if let Some(r) = children.get_mut(&None) {
-            r.sort();
+            r.sort_by_key(|&i| nodes[i].0);
         }
         fn walk(i: usize, depth: usize, nodes: &[ScanNode], children: &HashMap<Option<TaskId>, Vec<usize>>, out: &mut dyn FnMut(usize, usize, bool)) {
             out(i, depth, true);

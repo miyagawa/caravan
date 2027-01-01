@@ -141,4 +141,16 @@ isnt $app->exit_code, 0, "a target that fails to configure fails";
 like $out, qr/^  - Try::Tiny \(runtime\)$/m, "its META's requirements";
 unlike $out, qr/From::Partial::Mymeta/, "not the partial MYMETA's";
 
+# the targets print in command-line order, though they're scanned in parallel
+my @names = qw(Zed Mid Alpha Kay Bee Plain Other);
+for my $n (@names) {
+    my $d = $app->dir->child("order/$n");
+    $d->child("lib")->mkpath;
+    $d->child("lib/$n.pm")->spew("package $n;\nour \$VERSION = '0.01';\n1;\n");
+    $d->child("Makefile.PL")->spew("use ExtUtils::MakeMaker; WriteMakefile(NAME => '$n', VERSION_FROM => 'lib/$n.pm');\n");
+}
+my $want = join "", map "$_-0.01\n", @names;
+my @got = map { $plan->("-j", "4", map "./order/$_", @names) } 1..5;
+is_deeply \@got, [($want) x 5], "the targets in the order they're named" or diag $app->stderr;
+
 done_testing;
