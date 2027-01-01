@@ -31,6 +31,8 @@ gzip \$index => $pan->child('modules/02packages.details.txt.gz')->stringify or d
 
 local $Caravan::Test::Cpanm::AS_GIVEN = 1;
 local $ENV{NODIAG} = 1;
+# no tests: the steps are "Building Foo-1.0", not "Building and testing"
+local $ENV{TEST};
 my $home = $ENV{PERL_CPANM_HOME};
 sub cpanm {
     my ($out, $err, $exit) = run("--mirror-only", "--mirror", "file://$pan", @_);
@@ -62,9 +64,9 @@ subtest '-q: only what\'s up to date and what was installed' => sub {
 };
 
 subtest '-v: the header too; it wins over -q' => sub {
-    for my $q ([], ["-q"]) {
-        my $out = cpanm(@$q, "-v", "-L", "$home/lib", "Caravan::OlTop");
-        like $out, qr/^(?:cpanm \(App::cpanminus\)|caravan) \S+ on perl \S+ built for \S+$/m, "the header (@$q -v)";
+    for my $opts (["-v"], ["-q", "-v"], ["-v", "-q"]) {
+        my $out = cpanm(@$opts, "-L", "$home/lib", "Caravan::OlTop");
+        like $out, qr/^(?:cpanm \(App::cpanminus\)|caravan) \S+ on perl \S+ built for \S+$/m, "the header (@$opts)";
         like $out, qr/^Work directory is /m, "the work directory";
         like $out, qr/^Caravan::OlTop is up to date\. \(0\.01\)$/m, "up to date";
     }

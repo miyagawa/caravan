@@ -759,8 +759,10 @@ exit status are Caravan's.
   cpanm -L DIR / -l DIR Plack  caravan lib install -L DIR / -l DIR Plack
   cpanm Plack@1.0 Plack~1.0    caravan lib install Plack@1.0 'Plack>=1.0'
   cpanm -f Plack               caravan lib install --reinstall -t -f Plack
+  cpanm --reinstall Plack      caravan lib install --reinstall -t Plack
   cpanm --mirror URL           -i URL (with --mirror-only, or -M / --from URL: --default-index URL)
-  cpanm (no -v or -q)          -v: each dist's steps, as cpanm shows them
+  cpanm (no -v or -q)          -v: each dist's steps, as cpanm shows them (this and
+                               the next row go with every command above)
   cpanm -q / -v                no -q: what's up to date and the summary / -vv
   cpanm --installdeps .        caravan install (needs a cpanfile; -L local: --local;
                                --with-develop, --cpanfile FILE). It runs no tests,
