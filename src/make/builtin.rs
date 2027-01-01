@@ -305,7 +305,7 @@ mod unix {
     /// Set a file's times: None for now
     fn utimes(p: &Path, times: Option<(i64, i64)>) -> Option<()> {
         let c = cpath(p)?;
-        let ts = times.map(|(a, m)| [libc::timespec { tv_sec: a as libc::time_t, tv_nsec: 0 }, libc::timespec { tv_sec: m as libc::time_t, tv_nsec: 0 }]);
+        let ts = times.map(|(a, m)| [libc::timespec { tv_sec: a as _, tv_nsec: 0 }, libc::timespec { tv_sec: m as _, tv_nsec: 0 }]);
         // SAFETY: a NUL-terminated path, and two timespecs or NULL
         let r = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()), 0) };
         (r == 0).then_some(())
