@@ -231,8 +231,8 @@ impl Engine {
                 match crate::perls::sha256_file(&file) {
                     Ok(got) => {
                         if let Some(p) = &dist.pathname
-                            && self.require_hashes.load(std::sync::atomic::Ordering::Relaxed)
-                            && !self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))
+                            && self.checks.require_hashes
+                            && self.checks.locked_hash(p).is_none()
                         {
                             let why = format!("{name} has no hash in cpanfile.snapshot.sha256, and with --frozen an install from more than one package index needs every archive's: refusing to build it. Run `caravan install` without --frozen to write it, and commit it");
                             job.fail(&why, true);
@@ -240,7 +240,7 @@ impl Engine {
                             return None;
                         }
                         if let Some(p) = &dist.pathname
-                            && let Some(want) = self.integrity.get().and_then(|h| h.get(&crate::dist::expand_pause_path(p)))
+                            && let Some(want) = self.checks.locked_hash(p)
                             && *want != got
                         {
                             if !refetched && self.evict_cached(dist, &uri, &work) {
@@ -268,7 +268,7 @@ impl Engine {
                         dist.sha256 = Some(got);
                     }
                     // a locked archive that can't be hashed can't be checked: not installed
-                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.checks_archive(p, &uri) || self.require_hashes.load(std::sync::atomic::Ordering::Relaxed) || self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))) => {
+                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.checks_archive(p, &uri) || self.checks.require_hashes || self.checks.locked_hash(p).is_some()) => {
                         let why = format!("Can't hash {name} to check it: {e}; refusing to install it");
                         job.fail(&why, true);
                         refused(&why);
@@ -324,7 +324,7 @@ impl Engine {
     /// Whether the archive of `pathname` from `uri` is one to check against CHECKSUMS: from public
     /// CPAN, its hash not locked yet, in an install that records it
     pub(super) fn checks_archive(&self, pathname: &str, uri: &str) -> bool {
-        self.check_sums.load(std::sync::atomic::Ordering::Relaxed) && crate::pause::covers(uri) && !self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(pathname)))
+        self.checks.sums && crate::pause::covers(uri) && self.checks.locked_hash(pathname).is_none()
     }
 
     /// `pause::check` for the archive of `dist` from `uri`, whose hash is `sha256`; None when
@@ -332,7 +332,7 @@ impl Engine {
     pub(super) fn check_archive(&self, dist: &Dist, uri: &str, sha256: &str) -> Option<Result<(), crate::pause::Refused>> {
         let p = dist.pathname.as_ref().filter(|p| self.checks_archive(p, uri))?;
         let offline = crate::sources::current().mode == crate::sources::Mode::Offline;
-        Some(crate::pause::check(&self.http, &self.cache_dir, p, sha256, self.require_signatures.load(std::sync::atomic::Ordering::Relaxed), offline))
+        Some(crate::pause::check(&self.http, &self.cache_dir, p, sha256, self.checks.signatures, offline))
     }
 
     /// Where the archive named `work` (work_name) goes in the work directory: an error for

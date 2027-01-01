@@ -492,21 +492,11 @@ struct App {
     build_failure: std::cell::RefCell<Option<BuildFailure>>,
     /// the main CLI's "Copied N dists into local/", said after the install's summary
     copied: std::cell::RefCell<Option<(PathBuf, Vec<RolledOutDist>)>>,
-    /// the last build's dists that stopped because a dependency failed (Engine::bailed)
-    bailed: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
-    /// the last build's modules whose archive or repository couldn't be fetched, and why;
-    /// and those no source could be asked about, with the network errors
-    fetch_failed: std::cell::RefCell<BTreeMap<String, String>>,
-    unreachable: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
-    /// the last build's modules no release of which, in the range asked, runs on the
-    /// cpanfile's requires 'perl': module => (range, the lowest perl one needs)
-    perl_too_new: std::cell::RefCell<BTreeMap<String, TooNew>>,
+    /// what the last build couldn't get or build
+    failures: std::cell::RefCell<crate::engine::Failures>,
     /// the builds the last walk took that need a newer perl than the cpanfile's, by name:
-    /// listed with the engine's (`perl_too_new`) when the run stops
+    /// listed with the engine's (`Failures::perl_too_new`) when the run stops
     walk_too_new: std::cell::RefCell<BTreeMap<String, TooNew>>,
-    /// dists that weren't built because they need a newer perl than the one in use: name =>
-    /// their requirement on perl
-    perl_needed: std::cell::RefCell<BTreeMap<String, String>>,
     /// the Picker asked what's latest (`App::lookups`), and the mirrors' indexes it shares
     /// with each resolve's Picker
     lookups: OnceLock<std::sync::Arc<crate::resolve::Picker>>,
@@ -598,7 +588,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its caravan.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), prune: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), failures: Default::default(), walk_too_new: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), prune: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1210,6 +1200,7 @@ impl App {
             engine.set_core_substitutes(self.core_substitutes(s).into_values().flatten().collect());
         }
         if integrity_enabled() {
+            let mut checks = crate::engine::ArchiveChecks::default();
             // --frozen from more than one index: an archive is checked before its
             // Makefile.PL runs, so one without its hash never gets that far
             if self.frozen.get() && self.index_set().is_some_and(|s| s.has_others()) {
@@ -1219,16 +1210,19 @@ impl App {
                         self.integrity_path().display()
                     );
                 }
-                engine.require_hashes();
+                checks.require_hashes = true;
                 // and a cached build is checked before a build uses it, so its code doesn't
                 // run unless it's from the locked archive. Otherwise the project's check
                 // after the resolve compares the builds with the lock.
-                engine.check_cached_builds();
+                checks.cached_builds = true;
             }
-            engine.set_integrity(read_integrity(&self.integrity_path())?);
-            if integrity_enabled() && !self.frozen.get() {
-                engine.check_sums(self.only_public(), self.requires_signatures());
+            checks.locked = read_integrity(&self.integrity_path())?;
+            if !self.frozen.get() {
+                checks.sums = true;
+                checks.only_public = self.only_public();
+                checks.signatures = self.requires_signatures();
             }
+            engine.set_checks(checks);
         }
         Ok(Builder { engine, tmp, counted: 0 })
     }
@@ -1249,7 +1243,7 @@ impl App {
     }
 
     /// Have `b` build `targets`; what it built or reused so far. A failure is reported
-    /// here and remembered (`build_failure`, `bailed`, `perl_too_new`), not returned: the
+    /// here and remembered (`build_failure`, `failures`), not returned: the
     /// walk that follows says what's still missing, and why.
     fn run_builder(&self, b: &mut Builder, targets: Vec<crate::engine::Target>) -> Vec<PathBuf> {
         let ok = b.engine.build_targets(targets).ok();
@@ -1259,11 +1253,7 @@ impl App {
         if !ok {
             crate::log::print_failures(self.ctx.show_logs(), &self.ctx.settings);
         }
-        *self.bailed.borrow_mut() = b.engine.bailed();
-        *self.perl_needed.borrow_mut() = b.engine.perl_needed();
-        *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
-        *self.unreachable.borrow_mut() = b.engine.unreachable();
-        *self.perl_too_new.borrow_mut() = b.engine.perl_too_new();
+        *self.failures.borrow_mut() = b.engine.failures();
         self.reload_repo();
         // remembered so that a resulting "Can't find an artifact" points at the real failure
         if !ok {
@@ -2186,7 +2176,7 @@ impl App {
                 lines.extend(hint);
                 // --frozen and a dist that asks, when it's configured, for a module the
                 // snapshot doesn't pin (Carton #252), where no error above says so
-                for (dist, deps) in self.bailed.borrow().iter() {
+                for (dist, deps) in self.failures.borrow().bailed.iter() {
                     let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
                     if let Some(e) = self.explain_frozen_unpinned(dist, &deps).filter(|e| !lines.contains(e)) {
                         lines.push(e);
