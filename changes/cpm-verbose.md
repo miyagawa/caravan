@@ -1,0 +1,1 @@
+- Added `-v` (`--verbose`) to `caravan cpm install`. As in cpm, it shows each distribution as Caravan works on it. It was refused before.

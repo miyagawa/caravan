@@ -42,7 +42,6 @@ impl Stop {
 /// `caravan TOOL: WHAT isn't supported` and this text; `{}` stands for the option as given.
 const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpanm", &["-U", "--uninstall"], ". Use `caravan lib uninstall [-l DIR] MODULE`."),
-    ("cpanm", &["--reinstall"], ". Use `caravan lib install --reinstall`."),
     ("cpanm", &["--skip-installed"], "; skipping installed modules is caravan lib install's default."),
     ("cpanm", &["--skip-satisfied"], "; caravan has no equivalent."),
     ("cpanm", &["--info", "--scandeps", "--format", "--showdeps"], ". Use `caravan tree` or `caravan info` in a project, or `caravan lib info` or `caravan lib install --dry-run [-v]` outside one."),
@@ -63,7 +62,7 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpanm", &["--self-contained"], ". Use `-L DIR`."),
     ("cpanm", &["--static-install", "--no-static-install"], ". Use `CARAVAN_DISABLE=static` to turn static installs off."),
     ("cpanm", &["--verify", "--auto-cleanup", "--prompt", "--lwp", "--no-lwp", "--wget", "--no-wget", "--curl", "--no-curl", "--report-perl-version", "-i", "--install"], "; it did nothing: leave it out."),
-    ("cpm", &["-v", "--verbose", "--reinstall", "--use-install-command"], ". Use `caravan lib install {}`."),
+    ("cpm", &["--reinstall", "--use-install-command"], ". Use `caravan lib install {}`."),
     ("cpm", &["--mirror-only"], ". Use `caravan lib install --default-index URL`."),
     ("cpm", &["--dev"], ". Use `caravan lib install --dev`."),
     ("cpm", &["-r", "--resolver", "--default-resolvers", "--no-default-resolvers", "--snapshot"], ". Use `caravan lib install -i URL` or `--default-index URL` (a snapshot: `caravan install`)."),
@@ -290,12 +289,12 @@ impl Extra {
     }
 }
 
-/// cpanm: `caravan lib install -t [-l|-L DIR] [-i URL | --default-index URL] [-vv|-q]
+/// cpanm: `caravan lib install -t [-l|-L DIR] [-i URL | --default-index URL] [-v|-vv]
 /// [--reinstall] TARGET...`; `--installdeps .` is `caravan install [--local]`, which runs no tests (-n and -f do nothing)
 fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result<Vec<String>, Stop> {
     let t = "cpanm";
     let (mut lib, mut mirrors, mut targets, mut extra) = (None::<(String, String)>, vec![], vec![], Extra::default());
-    let (mut notest, mut only, mut force, mut installdeps, mut level) = (false, false, false, false, None::<&str>);
+    let (mut notest, mut only, mut force, mut reinstall, mut installdeps, mut verbose, mut quiet) = (false, false, false, false, false, false, false);
     let with_value = ["-l", "-L", "--local-lib", "--local-lib-contained", "--mirror", "-M", "--from", "-j", "--jobs", "--perl", "--cooldown", "--cooldown-exempt", "--with-feature", "--cpanfile"];
     for a in getopt(t, args, &with_value)? {
         match a {
@@ -311,9 +310,14 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
                 }
                 ("--mirror-only", None) => only = true,
                 ("-n" | "--notest", None) => notest = true,
-                ("-v" | "--verbose", None) => level = Some("-vv"),
-                ("-q" | "--quiet", None) => level = Some("-q"),
+                ("-v" | "--verbose", None) => verbose = true,
+                ("-q" | "--quiet", None) => quiet = true,
                 ("-f" | "--force", None) => force = true,
+                // for a module install only: refused with --installdeps, by name
+                ("--reinstall", None) => {
+                    reinstall = true;
+                    extra.lib(&n, &[]);
+                }
                 ("--installdeps", None) => installdeps = true,
                 ("-j" | "--jobs", Some(j)) => extra.both.extend(s(&["-j", j])),
                 ("--cooldown" | "--cooldown-exempt", Some(c)) => extra.both.extend(s(&[&n, c])),
@@ -354,7 +358,7 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
         }
     } else {
         out.extend(s(&["lib", "install"]));
-        if force {
+        if force || reinstall {
             out.push("--reinstall".into());
         }
         if let Some((f, d)) = lib {
@@ -367,7 +371,14 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
     if !installdeps && !notest && force {
         out.push("-f".into());
     }
-    out.extend(level.map(String::from));
+    // cpanm's levels, one up: its default is the main CLI's -v (each dist's steps), its -q
+    // the main CLI's default (what's up to date, and what was installed), and its -v, which
+    // wins over -q, -vv
+    match (verbose, quiet) {
+        (true, _) => out.push("-vv".into()),
+        (false, false) => out.push("-v".into()),
+        (false, true) => {}
+    }
     out.extend(indexes(&mirrors, only));
     extra.finish(t, installdeps, &mut out)?;
     if !installdeps {
@@ -390,6 +401,7 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
         Some(c) => return Err(refused(t, &format!("`cpm {c}`"))),
     }
     let (mut lib, mut global, mut cpanfile, mut test, mut mirrors, mut targets, mut extra) = (None::<String>, false, None, None::<bool>, vec![], vec![], Extra::default());
+    let mut verbose = false;
     let with_value = ["-L", "--local-lib-contained", "--cpanfile", "-w", "--workers", "--mirror", "--perl", "--cooldown", "--cooldown-exempt", "--feature"];
     for a in getopt(t, &args[1..], &with_value)? {
         match a {
@@ -408,6 +420,8 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
                 ("--cooldown" | "--cooldown-exempt" | "--feature", Some(c)) => extra.both.extend(s(&[&n, c])),
                 ("--pp" | "--pureperl" | "--pureperl-only", None) => extra.both.push("--pure-perl".into()),
                 ("--show-build-log-on-failure", None) => extra.both.push("--show-logs".into()),
+                // cpm's -v adds each dist's resolve and fetch, not the commands' output
+                ("-v" | "--verbose", None) => verbose = true,
                 ("--perl", Some(p)) => extra.lib(&n, &[&n, p]),
                 ("--with-develop" | "--with-test", None) => extra.project(&n, &[&n]),
                 ("-h" | "--help", None) => return Err(Stop::Help),
@@ -448,6 +462,9 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
         if test == Some(true) {
             out.push("--test".into());
         }
+    }
+    if verbose {
+        out.push("-v".into());
     }
     out.extend(indexes(&mirrors, false));
     extra.finish(t, project, &mut out)?;
@@ -598,50 +615,55 @@ mod tests {
 
     #[test]
     fn cpanm_targets_and_flags() {
-        assert_eq!(ok(cpanm_("Plack")), "lib install --test Plack");
-        assert_eq!(ok(cpanm_("-n Plack")), "lib install Plack");
-        assert_eq!(ok(cpanm_("-nL extlib Plack")), "lib install -L extlib Plack");
-        assert_eq!(ok(cpanm_("-nLextlib Plack")), "lib install -L extlib Plack");
-        assert_eq!(ok(cpanm_("-qn -l ~/perl5 Plack")), "lib install -l ~/perl5 -q Plack");
+        assert_eq!(ok(cpanm_("Plack")), "lib install --test -v Plack");
+        assert_eq!(ok(cpanm_("-n Plack")), "lib install -v Plack");
+        assert_eq!(ok(cpanm_("-nL extlib Plack")), "lib install -L extlib -v Plack");
+        assert_eq!(ok(cpanm_("-nLextlib Plack")), "lib install -L extlib -v Plack");
+        assert_eq!(ok(cpanm_("-qn -l ~/perl5 Plack")), "lib install -l ~/perl5 Plack");
+        // -v wins over -q, as in cpanm
+        assert_eq!(ok(cpanm_("-q -v -n Plack")), "lib install -vv Plack");
+        assert_eq!(ok(cpanm_("-v -q -n Plack")), "lib install -vv Plack");
+        assert_eq!(ok(cpanm_("-n --reinstall Plack")), "lib install --reinstall -v Plack");
+        assert_eq!(ok(cpanm_("--reinstall -f Plack")), "lib install --reinstall --test -f -v Plack");
         assert_eq!(ok(cpanm_("-v -n --local-lib-contained=x Plack")), "lib install -L x -vv Plack");
-        assert_eq!(ok(cpanm_("-f Plack")), "lib install --reinstall --test -f Plack");
-        assert_eq!(ok(cpanm_("-n -f Plack")), "lib install --reinstall Plack");
-        assert_eq!(ok(cpanm(&s(&["-n", "Plack@1.0", "Foo~1.2", "Bar~>= 1, < 2", "Baz~== 3"]), || None)), "lib install Plack@1.0 Foo>=1.2 Bar>=1,<2 Baz@3");
-        assert_eq!(ok(cpanm_("-n MIYAGAWA/Plack-1.0.tar.gz Foo/Bar.pm")), "lib install dist:MIYAGAWA/Plack-1.0.tar.gz Foo::Bar");
-        assert_eq!(ok(cpanm_("-n https://github.com/me/Foo.git@v1 git://h/r.git")), "lib install git+https://github.com/me/Foo.git#v1 git+git://h/r.git");
-        assert_eq!(ok(cpanm_("-n https://x.org/Foo-1.tar.gz file:///srv/Foo-1.tar.gz")), "lib install https://x.org/Foo-1.tar.gz /srv/Foo-1.tar.gz");
+        assert_eq!(ok(cpanm_("-f Plack")), "lib install --reinstall --test -f -v Plack");
+        assert_eq!(ok(cpanm_("-n -f Plack")), "lib install --reinstall -v Plack");
+        assert_eq!(ok(cpanm(&s(&["-n", "Plack@1.0", "Foo~1.2", "Bar~>= 1, < 2", "Baz~== 3"]), || None)), "lib install -v Plack@1.0 Foo>=1.2 Bar>=1,<2 Baz@3");
+        assert_eq!(ok(cpanm_("-n MIYAGAWA/Plack-1.0.tar.gz Foo/Bar.pm")), "lib install -v dist:MIYAGAWA/Plack-1.0.tar.gz Foo::Bar");
+        assert_eq!(ok(cpanm_("-n https://github.com/me/Foo.git@v1 git://h/r.git")), "lib install -v git+https://github.com/me/Foo.git#v1 git+git://h/r.git");
+        assert_eq!(ok(cpanm_("-n https://x.org/Foo-1.tar.gz file:///srv/Foo-1.tar.gz")), "lib install -v https://x.org/Foo-1.tar.gz /srv/Foo-1.tar.gz");
         // a file: URL is read as one: localhost, a login, percent-encoding, relative
-        assert_eq!(cpanm(&v("-n file://localhost/srv/My%20Dist-1.tar.gz file://me:pw@localhost/x.tar.gz file:rel/y.tar.gz"), || None).unwrap(), s(&["lib", "install", "/srv/My Dist-1.tar.gz", "/x.tar.gz", "./rel/y.tar.gz"]));
+        assert_eq!(cpanm(&v("-n file://localhost/srv/My%20Dist-1.tar.gz file://me:pw@localhost/x.tar.gz file:rel/y.tar.gz"), || None).unwrap(), s(&["lib", "install", "-v", "/srv/My Dist-1.tar.gz", "/x.tar.gz", "./rel/y.tar.gz"]));
         let bad = msg(cpanm_("-n file://me:s3cret@localhost/a%2Fb.tar.gz"));
         assert!(bad.starts_with("caravan cpanm: file://me:*****@localhost/a%2Fb.tar.gz: ") && !bad.contains("s3cret"), "{bad}");
         // a path the main CLI reads as one is passed on as typed
-        assert_eq!(ok(cpanm_("-n . /")), "lib install . /");
+        assert_eq!(ok(cpanm_("-n . /")), "lib install -v . /");
         assert_eq!(ok(cpanm_("-V")), "--version");
         assert_eq!(cpanm_("-n --help Plack"), Err(Stop::Help));
     }
 
     #[test]
     fn cpanm_mirrors() {
-        assert_eq!(ok(cpanm_("-n --mirror http://m Foo")), "lib install -i http://m Foo");
+        assert_eq!(ok(cpanm_("-n --mirror http://m Foo")), "lib install -v -i http://m Foo");
         // searched in the order given: the last replaces public CPAN, which caravan asks last
-        assert_eq!(ok(cpanm_("-n --mirror http://a --mirror-only --mirror=file:///b --mirror http://c Foo")), "lib install -i http://a -i file:///b --default-index http://c Foo");
-        assert_eq!(ok(cpanm_("-n --from http://m Foo")), "lib install --default-index http://m Foo");
+        assert_eq!(ok(cpanm_("-n --mirror http://a --mirror-only --mirror=file:///b --mirror http://c Foo")), "lib install -v -i http://a -i file:///b --default-index http://c Foo");
+        assert_eq!(ok(cpanm_("-n --from http://m Foo")), "lib install -v --default-index http://m Foo");
         // -M is the only mirror: one given before it (PERL_CPANM_OPT's) goes
-        assert_eq!(ok(cpanm_("--mirror https://public -n -M https://private Foo")), "lib install --default-index https://private Foo");
-        assert_eq!(ok(cpanm_("-n --mirror-only Foo")), "lib install --default-index https://www.cpan.org/ Foo");
+        assert_eq!(ok(cpanm_("--mirror https://public -n -M https://private Foo")), "lib install -v --default-index https://private Foo");
+        assert_eq!(ok(cpanm_("-n --mirror-only Foo")), "lib install -v --default-index https://www.cpan.org/ Foo");
     }
 
     #[test]
     fn cpanm_refusals() {
         assert_eq!(msg(cpanm_("--scandeps Foo")), "caravan cpanm: --scandeps isn't supported. Use `caravan tree` or `caravan info` in a project, or `caravan lib info` or `caravan lib install --dry-run [-v]` outside one.");
         assert_eq!(msg(cpanm_("--interactive Foo")), "caravan cpanm: --interactive isn't supported; distroprefs can answer a dist's prompts.");
-        assert_eq!(ok(cpanm_("-n --perl=5.36 -j 8 --cooldown 7d --cooldown-exempt Foo --pp --with-feature=pg --with-recommends --dev Foo")), "lib install -j 8 --cooldown 7d --cooldown-exempt Foo --pure-perl --feature pg --perl 5.36 --with-recommends --dev Foo");
+        assert_eq!(ok(cpanm_("-n --perl=5.36 -j 8 --cooldown 7d --cooldown-exempt Foo --pp --with-feature=pg --with-recommends --dev Foo")), "lib install -v -j 8 --cooldown 7d --cooldown-exempt Foo --pure-perl --feature pg --perl 5.36 --with-recommends --dev Foo");
         assert!(msg(cpanm_("-n --with-develop Foo")).contains("--with-develop isn't supported here, which is for an install from a cpanfile"));
         assert_eq!(msg(cpanm_("-Sn Foo")), "caravan cpanm: -S isn't supported. Use `sudo caravan lib install`, or `-l DIR`.");
         assert!(msg(cpanm_("--bogus Foo")).contains("`caravan cpanm --help`"));
         assert!(msg(cpanm_("-n")).contains("no modules"));
         assert_eq!(cpanm(&v("-n"), || Some(vec![])), Err(Stop::Nothing));
-        assert_eq!(ok(cpanm(&v("-n"), || Some(v("Foo Bar")))), "lib install Foo Bar");
+        assert_eq!(ok(cpanm(&v("-n"), || Some(v("Foo Bar")))), "lib install -v Foo Bar");
         for (opt, rel) in [("--with-recommends", "recommends"), ("--with-suggests", "suggests")] {
             let mut extra = Extra::default();
             extra.lib(opt, &[opt]);
@@ -663,6 +685,9 @@ mod tests {
         assert!(!msg(c("install --bogus=https://alice:pw@h/x Foo")).contains(":pw@"));
         assert_eq!(ok(c("install --perl 5.40 --cooldown 3d --feature pg --pp --show-build-log-on-failure Foo")), "lib install -L local --cooldown 3d --feature pg --pure-perl --show-logs --perl 5.40 Foo");
         assert!(msg(c("install --with-develop Foo")).contains("which is for an install from a cpanfile"));
+        assert_eq!(ok(c("install -v Foo")), "lib install -L local -v Foo");
+        // cpm's -v is on or off: -vv isn't the main CLI's -vv
+        assert_eq!(ok(c("install -vv --verbose Foo")), "lib install -L local -v Foo");
         assert!(msg(c("upgrade")).contains("`cpm upgrade` isn't supported"));
         assert_eq!(c("--help"), Err(Stop::Help));
     }

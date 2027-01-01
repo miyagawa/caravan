@@ -90,6 +90,22 @@ subtest 'tests run unless -n; -f installs anyway' => sub {
     is $app->exit_code, 0, "-n: no tests" or diag $app->stderr;
 };
 
+subtest '--reinstall' => sub {
+    my $app = cli(clean => 1);
+    $app->run("cpanm", "-n", "-L", "lib", @only, "Caravan::AcTwo");
+    is $app->exit_code, 0 or diag $app->stderr;
+    $app->run("cpanm", "-q", "-n", "-L", "lib", @only, "Caravan::AcTwo");
+    like $app->stderr, qr/^Caravan::AcTwo is up to date\. \(0\.02\)$/m, "installed: up to date";
+    $app->run("cpanm", "-q", "-n", "--reinstall", "-L", "lib", @only, "Caravan::AcTwo");
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/^Installed 1 dist into /m, "--reinstall installs it again";
+
+    $app->write_cpanfile("requires 'Caravan::AcTwo';\n");
+    $app->run("cpanm", "--reinstall", "--installdeps", ".");
+    is $app->exit_code, 2, "not with --installdeps";
+    like $app->stderr, qr/--reinstall isn't supported here, which is for installing modules/;
+};
+
 subtest 'a local directory' => sub {
     my $app = cli(clean => 1);
     system("cp", "-R", "$src/Caravan-AcTwo-0.02", $app->dir->child("Caravan-AcTwo-0.02")) == 0 or die;

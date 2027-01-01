@@ -1,0 +1,1 @@
+- Added `--reinstall` to `caravan cpanm`, which reinstalls the modules even if they're up to date, as in cpanm. Unlike `-f`, it still doesn't install a module whose tests fail. It was refused before.
