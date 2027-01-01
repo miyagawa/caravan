@@ -2492,28 +2492,13 @@ impl Engine {
             return Next::Done(w, DepOutcome::Failed);
         }
         // it may have needed a runtime requirement it didn't declare for the build: once
-        // more, with all of them there
+        // more, with all of them there. Only once: `build_after` took `later`, so the second
+        // build, failed or not, goes on to `build_done`
         if w.build.as_ref().is_some_and(|b| b.built == Some(false)) {
             self.log.log("-> building again with the runtime requirements on @INC\n");
-            return self.build_queue_again(w);
+            return self.build_queue(w);
         }
         self.build_done(w)
-    }
-
-    fn build_queue_again(&self, w: Box<Work>) -> Next {
-        if w.build.as_ref().is_some_and(|b| b.static_install) && self.opts.notest {
-            return self.build_again(w);
-        }
-        Next::Cpu(w, StepKind::Build, Engine::build_again)
-    }
-
-    fn build_again(&self, mut w: Box<Work>) -> Next {
-        let built = self.run_build(&mut w);
-        match w.build.as_mut() {
-            Some(b) => b.built = built,
-            None => return Next::Done(w, DepOutcome::Failed),
-        }
-        Next::Go(w, Engine::build_done)
     }
 
     /// make (or ./Build, or the static build) and test; None when the dist has nothing to
