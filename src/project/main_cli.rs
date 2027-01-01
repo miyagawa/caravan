@@ -1,5 +1,5 @@
 //! The main CLI's project commands (caravan install, add, remove, update, prune, list, tree, info,
-//! audit, diff, package, test-deps, exec): their options, the project lock, their errors
+//! look, audit, diff, package, test-deps, exec): the output level, the project lock, their errors
 //! and exit codes, on [`App`]'s operations.
 
 use super::command::Access;
@@ -46,7 +46,7 @@ pub(crate) fn run_at(mut ctx: Ctx, level: Verbosity, cmd: Result<ProjectCommand>
         ctx.warn_caravan_test();
     }
     // CARAVAN_TRACE: the commands that install say how they install, and why, up front (and
-    // audit, for the fix it may lead to)
+    // so do audit and audit ack)
     if access.installs || matches!(cmd, ProjectCommand::Audit { .. } | ProjectCommand::AuditAck { .. }) {
         let _ = (ctx.distroprefs(), ctx.show_logs(), ctx.lock_test_deps());
     }
@@ -84,10 +84,8 @@ fn execute(ctx: Ctx, cmd: ProjectCommand, access: Access) -> Result<ExitCode> {
         None
     };
     // a recipe file that doesn't parse: stop, rather than build without its recipes
-    if access.installs || matches!(cmd, ProjectCommand::TestDeps(_)) {
-        app.check_prefs()?;
-    }
-    match cmd {
+    let prefs = if access.installs || matches!(cmd, ProjectCommand::TestDeps(_)) { app.check_prefs() } else { Ok(()) };
+    let done = prefs.and_then(|()| match cmd {
         ProjectCommand::Install { frozen } => {
             app.frozen.set(frozen);
             app.cmd_install()?;
@@ -111,8 +109,9 @@ fn execute(ctx: Ctx, cmd: ProjectCommand, access: Access) -> Result<ExitCode> {
         ProjectCommand::Diff(args) => app.cmd_diff(args),
         ProjectCommand::TestDeps(args) => app.cmd_test_deps(args),
         ProjectCommand::Exec { .. } => unreachable!("run above"),
-    }?;
-    Ok(ExitCode::SUCCESS)
+    });
+    // an error is printed with the lock still held, before what waits for it starts
+    Ok(done.map_or_else(die, |()| ExitCode::SUCCESS))
 }
 
 /// A command's error: exit 1, with one `error: ` before the message; a usage error as

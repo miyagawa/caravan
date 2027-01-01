@@ -5,8 +5,8 @@
 //! cpanfile + cpanfile.snapshot select artifacts, `.caravan/env.json` records them, and `exec`
 //! puts their blib directories into @INC at runtime.
 //!
-//! [`App`] holds a command's state. [`main_cli`] parses the command lines, words their errors and maps
-//! their exit codes.
+//! [`App`] holds a command's state. [`command`] has the commands and their arguments, [`main_cli`]
+//! runs them, words their errors and maps their exit codes.
 
 use crate::cpanfile::CpanFile;
 use crate::http::Http;
@@ -2159,8 +2159,7 @@ impl App {
         Ok(())
     }
 
-    /// `caravan tree [Module]`, `caravan tree --invert Module`
-    /// The part of the tree under the first dist that provides `module`.
+    /// `caravan tree Module`: the part of the tree under the first dist that provides `module`.
     fn cmd_subtree(&self, module: &str) -> Result<()> {
         let g = self.graph()?;
         let Some(i) = g.find(module) else {

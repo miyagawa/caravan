@@ -27,11 +27,13 @@ pub(crate) enum ProjectCommand {
 /// How a command uses the project
 #[derive(Default)]
 pub(super) struct Access {
-    /// it installs the project, and writes the snapshot unless it's --frozen
+    /// it installs the project, and writes the snapshot unless it's --frozen. (test-deps, which
+    /// installs only with lock-test-deps, isn't one: see `main_cli::run_at`.)
     pub(super) installs: bool,
     /// it reads the installed project: the builds it was installed with
     pub(super) as_installed: bool,
-    /// it takes the project's lock: one at a time per project (`caravan run` waits on it too)
+    /// it takes the project's lock: one at a time per project (`caravan run` takes it too, when it
+    /// has to install)
     pub(super) locks: bool,
 }
 
