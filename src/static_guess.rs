@@ -388,6 +388,41 @@ fn skip_ws(b: &[u8], i: &mut usize) {
     }
 }
 
+/// The character a `"..."` escape that starts with a letter or digit stands for, with *i
+/// at its backslash and moved past it: the ones Data::Dumper's Useqq writes (octal of up to
+/// three digits, `\x{...}`, and `\n \r \t \f \b \a \e`). Any other is None.
+fn qq_escape(b: &[u8], i: &mut usize) -> Option<char> {
+    let e = *b.get(*i + 1)?;
+    let (code, len) = match e {
+        b'0'..=b'7' => {
+            let n = b[*i + 1..].iter().take(3).take_while(|d| (b'0'..=b'7').contains(d)).count();
+            let digits = std::str::from_utf8(&b[*i + 1..*i + 1 + n]).ok()?;
+            (u32::from_str_radix(digits, 8).ok()?, 1 + n)
+        }
+        b'x' => {
+            if b.get(*i + 2) != Some(&b'{') {
+                return None;
+            }
+            let end = b[*i + 3..].iter().position(|&d| d == b'}')?;
+            let hex = std::str::from_utf8(&b[*i + 3..*i + 3 + end]).ok()?;
+            if hex.is_empty() || !hex.bytes().all(|d| d.is_ascii_hexdigit()) {
+                return None;
+            }
+            (u32::from_str_radix(hex, 16).ok()?, 3 + end + 1)
+        }
+        b'n' => (0x0a, 2),
+        b'r' => (0x0d, 2),
+        b't' => (0x09, 2),
+        b'f' => (0x0c, 2),
+        b'b' => (0x08, 2),
+        b'a' => (0x07, 2),
+        b'e' => (0x1b, 2),
+        _ => return None,
+    };
+    *i += len;
+    char::from_u32(code)
+}
+
 /// The value at b[*i]; `paren` is the opening bracket a list may have here
 fn parse_value(b: &[u8], i: &mut usize, paren: u8) -> Option<Lit> {
     skip_ws(b, i);
@@ -450,11 +485,16 @@ fn parse_value(b: &[u8], i: &mut usize, paren: u8) -> Option<Lit> {
                 let d = *b.get(*i)?;
                 if d == b'\\' {
                     let e = *b.get(*i + 1)?;
+                    if c == b'"' && e.is_ascii_alphanumeric() {
+                        // Data::Dumper's Useqq escapes, as Dist::Zilla writes a non-ASCII
+                        // AUTHOR or ABSTRACT: \351, \x{5d9}, \n and the like
+                        let ch = qq_escape(b, i)?;
+                        s.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                        continue;
+                    }
                     // in '...' only \\ and \' are escapes
                     if c == b'\'' && e != b'\\' && e != b'\'' {
                         s.push(b'\\');
-                    } else if c == b'"' && e.is_ascii_alphanumeric() {
-                        return None; // \n, \t, \x...: not worth reading
                     }
                     s.push(e);
                     *i += 2;
@@ -603,7 +643,7 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
         Some(Lit::List(l)) => {
             for x in l {
                 let s = x.str().ok_or("EXE_FILES isn't a list of names")?;
-                if !dir.join(s).is_file() || s.contains("..") || s.starts_with('/') {
+                if !s.is_ascii() || !dir.join(s).is_file() || s.contains("..") || s.starts_with('/') {
                     return Err(format!("EXE_FILES {s} isn't a file"));
                 }
                 exe.push(PathBuf::from(s));
@@ -633,10 +673,14 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
                 .to_string(),
         ),
     };
-    if let Some(t) = &tests
-        && let Some(g) = t.split_whitespace().find(|g| !glob_supported(g))
-    {
-        return Err(format!("TESTS pattern {g}"));
+    if let Some(t) = &tests {
+        // split_whitespace would also split on a non-ASCII space, which MakeMaker doesn't
+        if !t.is_ascii() {
+            return Err("TESTS isn't ASCII".into());
+        }
+        if let Some(g) = t.split_whitespace().find(|g| !glob_supported(g)) {
+            return Err(format!("TESTS pattern {g}"));
+        }
     }
     // MakeMaker's test target also runs a top-level test.pl
     if dir.join("test.pl").exists() {
@@ -1161,6 +1205,22 @@ WriteMakefile(%WriteMakefileArgs);
                 .is_none()
         );
         assert!(dzil_makemaker_args(&DZIL.replace("\"5.012\"", "\"$v\"")).is_none());
+    }
+
+    #[test]
+    fn dumper_escapes() {
+        let abstract_of = |lit: &str| {
+            dzil_makemaker_args(&DZIL.replace("\"parse \\@foo\"", lit))
+                .and_then(|a| get(&a, "ABSTRACT").and_then(Lit::str).map(String::from))
+        };
+        assert_eq!(abstract_of(r#""Ingy d\x{f6}t Net""#).as_deref(), Some("Ingy d\u{f6}t Net"));
+        assert_eq!(abstract_of(r#""L\351on""#).as_deref(), Some("L\u{e9}on"));
+        assert_eq!(abstract_of(r#""\x{5d9}\x{5d5}""#).as_deref(), Some("\u{5d9}\u{5d5}"));
+        assert_eq!(abstract_of(r#""a\tb\0c\101""#).as_deref(), Some("a\tb\0cA"));
+        assert_eq!(abstract_of(r#""caf\303\251""#).as_deref(), Some("caf\u{c3}\u{a9}"));
+        for bad in [r#""\xe9""#, r#""\x{}""#, r#""\x{zz}""#, r#""\x{d800}""#, r#""\N{U+e9}""#, r#""\u00e9""#] {
+            assert_eq!(abstract_of(bad), None, "{bad}");
+        }
     }
 
     #[test]
