@@ -1,2 +1,0 @@
-- Fixed a bug where `caravan cpanm -q` printed nothing when a module was up to date or was installed, and `caravan cpanm` without `-v` printed no steps. The alias now maps cpanm's levels one up. Without `-q` or `-v`, it shows each distribution's steps ("--> Working on", "Configuring Foo-1.0 ... OK"), as cpanm does. With `-q`, it shows "Foo is up to date." and what it installed. `-v` wins over `-q`, as in cpanm.
-  - The run header, shown with `-vv` and at the top of build.log, is now "caravan 1.1.0 on perl ...", not "caravan (caravan) 1.1.0 on perl ...".

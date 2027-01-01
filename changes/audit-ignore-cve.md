@@ -1,1 +1,0 @@
-- Fixed a bug where an `[[audit.ignore]]` entry written as a CVE stopped matching once the advisory got a CPANSA id. Caravan now matches an entry against the advisory's CVEs too (#27).

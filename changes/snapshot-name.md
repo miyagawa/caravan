@@ -1,1 +1,0 @@
-- Fixed a bug where `caravan update` and `caravan prune` said "there's no cpanfile.snapshot" when the snapshot of another cpanfile (`--cpanfile` or `CARAVAN_CPANFILE`) was missing. They now name the file they looked for, such as `cpanfile.dev.snapshot`.

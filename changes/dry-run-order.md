@@ -1,1 +1,0 @@
-- Fixed a bug where `caravan lib install --dry-run` printed the targets in a different order on each run. They now print in the order you name them.

@@ -6,6 +6,20 @@ Changes to Caravan by release. The newest release is first.
 
 Changes not yet released are in [changes/](changes/), one file per change. They move here when Caravan is released.
 
+## 1.1.1 - 2027-01-01
+
+- Added `caravan audit ack ID --reason TEXT`, which acknowledges an advisory in `caravan.toml`, with an optional `--until DATE`. It takes a CVE or a pattern such as `'CPANSA-Net-Server-*'`, and writes each advisory's own id, so advisories published later are still reported (#27, #29).
+- Added `--reinstall` to `caravan cpanm`. As in cpanm, it reinstalls modules even if they're up to date (#37).
+- Added `-v` (`--verbose`) to `caravan cpm install`. As in cpm, it shows each distribution as Caravan works on it (#37).
+- Added the uploader to `caravan diff`. If a new release was uploaded by another PAUSE ID, its line names both, such as `M Net-Server (2.014 -> 2.015, uploader RHANDOM -> BBB)`, so you can look at a handover before you commit it (#28).
+- Fixed a bug where an `[[audit.ignore]]` entry written as a CVE stopped matching once the advisory got a CPANSA id. Caravan now matches the advisory's CVEs too (#27).
+- Fixed a bug where `caravan cpanm` printed no build steps without `-v`, and with `-q` didn't even say what it installed. It now prints what cpanm prints at each level (#37).
+- Fixed a bug where `caravan lib install --dry-run` printed the targets in a different order on each run. They now print in the order you name them (#36).
+- Fixed a bug where `caravan prune` ignored `CARAVAN_CPANFILE`. It now prunes that cpanfile's snapshot, as the other project commands do (#36).
+- Fixed a bug where `caravan update` and `caravan prune` said "there's no cpanfile.snapshot" when another cpanfile's snapshot was missing. They now name the file they looked for (#36).
+- Fixed a bug where `caravan test-deps --timeout 0` stopped a suite after 1 second without output. It now means no limit, as `test-timeout = 0` does (#36).
+- Changed `caravan audit --fix` to `caravan audit fix`, a subcommand like `caravan audit ack`, which takes only its own options. `caravan audit --fix` still works (#29).
+
 ## 1.1.0 - 2026-12-31
 
 - Added `caravan audit --short`, which prints one line for each affected distribution, for CI logs and pull request bodies (#24).
