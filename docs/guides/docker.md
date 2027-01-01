@@ -10,8 +10,8 @@ Caravan is one binary. Download the Linux release for the image's architecture, 
 FROM perl:5.42.3
 WORKDIR /app
 
-ARG CARAVAN_VERSION=1.1.0
-ARG CARAVAN_SHA256=9c9f82316605ea43b29b767de4452cc42379679ad9f25c9eb1df29dd2d48b735
+ARG CARAVAN_VERSION=1.1.1
+ARG CARAVAN_SHA256=25a2e34bf1c3bc6d976ea605fff6e0cd5b93ba414eb08ea85f08b49dab12f52e
 RUN wget -q https://github.com/miyagawa/caravan/releases/download/v${CARAVAN_VERSION}/caravan-x86_64-unknown-linux-musl.tar.gz \
     -O /tmp/caravan.tar.gz \
     && echo "${CARAVAN_SHA256}  /tmp/caravan.tar.gz" | sha256sum -c - \

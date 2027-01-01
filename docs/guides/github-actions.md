@@ -88,8 +88,8 @@ By default, the action installs the latest release and checks its SHA-256 agains
 ```yaml
       - uses: miyagawa/setup-caravan@v1
         with:
-          version: 1.1.0
-          checksum: 9c9f82316605ea43b29b767de4452cc42379679ad9f25c9eb1df29dd2d48b735
+          version: 1.1.1
+          checksum: 25a2e34bf1c3bc6d976ea605fff6e0cd5b93ba414eb08ea85f08b49dab12f52e
 ```
 
 ## The cache
