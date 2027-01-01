@@ -1225,34 +1225,29 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     project::run_from_main_cli(ctx, args)
 }
 
-/// The project a directory above this one is (as `find_project` finds it from here, a
-/// cpanfile up to the Git root, not $HOME's), whatever --cpanfile names
+/// The project this directory is in, by its parents alone, whatever --cpanfile names
 fn parent_project() -> Option<PathBuf> {
-    let start = std::env::current_dir().ok()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    for dir in start.ancestors() {
-        if dir != start && dir.join("cpanfile").is_file() && home.as_deref() != Some(dir) {
-            return Some(dir.to_path_buf());
-        }
-        if dir.join(".git").exists() {
-            return None;
-        }
-    }
-    None
+    nearest_cpanfile(false)
 }
 
 /// The project the main CLI acts on: the nearest directory with a cpanfile, from
-/// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
-/// $HOME itself (a stray one there shouldn't capture every directory below it).
-/// `--cpanfile FILE` names the cpanfile instead: its directory is the root.
+/// here up. `--cpanfile FILE` names the cpanfile instead: its directory is the root.
 pub(crate) fn find_project() -> Option<PathBuf> {
     if let Some(p) = project_state::named() {
         return p.is_file().then(|| p.parent().map(PathBuf::from)).flatten();
     }
+    nearest_cpanfile(true)
+}
+
+/// The nearest directory with a cpanfile, from the current directory (with `here`) or its
+/// parent up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
+/// $HOME itself (a stray one there shouldn't capture every directory below it).
+fn nearest_cpanfile(here: bool) -> Option<PathBuf> {
     let start = std::env::current_dir().ok()?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     for dir in start.ancestors() {
-        if dir.join("cpanfile").is_file() && (dir == start || home.as_deref() != Some(dir)) {
+        let counts = if dir == start { here } else { home.as_deref() != Some(dir) };
+        if counts && dir.join("cpanfile").is_file() {
             return Some(dir.to_path_buf());
         }
         if dir.join(".git").exists() {
