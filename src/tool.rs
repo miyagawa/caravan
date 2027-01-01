@@ -332,7 +332,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
         }
         let mut ctx = crate::context::Ctx::env_at(&staging);
         ctx.opts.pure_perl = pure_perl;
-        let code = crate::script::install_quietly(ctx, vec!["install".into()]);
+        let code = crate::script::install_quietly(ctx, crate::event::Verbosity::Normal, false);
         if code != ExitCode::SUCCESS {
             if let Some(hint) = app_hint(module_of(spec)) {
                 eprintln!("{hint}");

@@ -200,7 +200,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
     };
     info.source = Source { kind: "index", index: Some(crate::log::redact_uri(&index)), index_shown: Some(shown(&index)), public: Some(crate::indexes::public_cpan(&index)), pathname: Some(found.distfile.clone()), ..Default::default() };
     if public && !a.offline {
-        info.release_date = crate::cooldown::release_date(&http, &crate::cache_dir(), &crate::dist::expand_pause_path(&found.distfile), true).map(crate::info::ymd);
+        info.release_date = crate::cooldown::release_date(&http, &crate::cache_dir(), &crate::dist::expand_pause_path(&found.distfile), true).map(crate::clock::ymd);
     }
     if let Some(o) = &owner {
         let latest = crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&o.found.distfile));

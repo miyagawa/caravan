@@ -448,7 +448,7 @@ Each step keeps the four suites green on its own.
    the walk's artifact source, and `App::narrow_for_perl`. The archive's META (its build's
    MYMETA) is the only word on the perl a release needs, and a release that needs a newer perl
    than `requires 'perl'` fails the install before it's configured, all of them listed at once
-   with the line that keeps an older one (`Picker::check_perl`, `Engine::perl_too_new`). What
+   with the line that keeps an older one (`Picker::check_perl`, `Failures::perl_too_new`). What
    it saved (an older release found without asking) didn't pay for the guessing, which was
    wrong whenever MetaCPAN lagged the index or didn't know the release.
 

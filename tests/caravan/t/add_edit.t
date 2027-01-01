@@ -181,4 +181,30 @@ subtest 'add arguments' => sub {
     like $app->stderr . $app->stdout, qr/doesn't install it: build requirements are for a dist's own build/, "--build says it installs nothing";
 };
 
+subtest 'add takes no --version, whatever comes before it' => sub {
+    my $app = cli();
+    $app->write_cpanfile("");
+    for my $opt ("-v", "-q", "--pure-perl") {
+        $app->run("add", $opt, "Plack", "--version", "1.005");
+        is $app->exit_code, 2, "add $opt Plack --version is a usage error";
+        like $app->stderr, qr/unexpected argument '--version' found/, "$opt isn't the one named" or diag $app->stderr;
+    }
+    my $new = cli();
+    $new->run("add", "-v", "Plack", "--version", "1.005");
+    is $new->exit_code, 2, "with no project too";
+    ok !-e $new->dir->child($_)->stringify, "and no $_ is left" for "cpanfile", ".caravan";
+};
+
+subtest 'a usage error comes before the project lock' => sub {
+    my $app = cli();
+    $app->write_cpanfile("");
+    for my $case ([qr/<MODULE>/, "remove"], [qr/'--dry-run'/, "update", "--dry-run"], [qr/takes no modules/, "prune", "Plack"], [qr/--timeout/, "test-deps", "--timeout", "bad"]) {
+        my ($error, @cmd) = @$case;
+        $app->run(@cmd);
+        like $app->stderr, $error, "caravan @cmd says what's wrong";
+        is $app->exit_code, 2, "caravan @cmd is a usage error" or diag $app->stdout, $app->stderr;
+    }
+    ok !-e $app->dir->child('.caravan/lock')->stringify, "and nothing was locked";
+};
+
 done_testing;

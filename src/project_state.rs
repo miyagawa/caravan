@@ -382,11 +382,7 @@ pub(crate) fn install_if_stale(ctx: &Ctx, frozen: bool, cmd: &str) -> Result<(),
         stale.reason(ctx),
         if has_snapshot { format!("with {snap}'s versions") } else { format!("writing {snap}") }
     );
-    let mut args = vec!["install".to_string()];
-    if frozen {
-        args.push("--frozen".into());
-    }
-    let code = crate::script::install_quietly(ctx.clone(), args);
+    let code = crate::script::install_quietly(ctx.clone(), crate::script::run_level(), frozen);
     if code != ExitCode::SUCCESS {
         return Err(code);
     }

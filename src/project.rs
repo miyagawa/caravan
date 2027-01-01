@@ -5,8 +5,8 @@
 //! cpanfile + cpanfile.snapshot select artifacts, `.caravan/env.json` records them, and `exec`
 //! puts their blib directories into @INC at runtime.
 //!
-//! [`App`] holds a command's state. [`main_cli`] parses the command lines, words their errors and maps
-//! their exit codes.
+//! [`App`] holds a command's state. [`command`] has the commands and their arguments, [`main_cli`]
+//! runs them, words their errors and maps their exit codes.
 
 use crate::cpanfile::CpanFile;
 use crate::http::Http;
@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
+mod command;
 mod diff;
 mod exec;
 mod explain;
@@ -32,8 +33,13 @@ mod outdated;
 mod package;
 mod rollout;
 mod test_deps;
+mod update;
 
-pub use main_cli::{check_add_args, run_from_main_cli, set_main_cli_verbosity};
+pub(crate) use command::{parse_add, parse_prune, parse_remove, parse_update, take_level, ProjectCommand};
+pub(crate) use diff::DiffArgs;
+pub(crate) use info::InfoArgs;
+pub(crate) use main_cli::{check_add_args, run, run_at};
+pub(crate) use test_deps::TestDepsArgs;
 
 use diff::*;
 use exec::*;
@@ -177,7 +183,7 @@ fn print_tree(g: &crate::resolve::ResolvedGraph, starts: &[usize]) {
     }
 }
 
-/// `caravan add`, `remove` or `update`'s error for an option it doesn't take, with the option
+/// The error of a command that reads its own arguments for an option it doesn't take, with the option
 /// it most likely meant
 fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
     anyhow::Error::new(crate::help::unexpected(opt, &[cmd]))
@@ -199,65 +205,67 @@ fn requirement_shown(req: &str) -> String {
 
 
 /// `caravan add`'s arguments, read: the phase, and the requirements to write
-pub(super) struct AddArgs {
+pub(crate) struct AddArgs {
     pub(super) phase: String,
     pub(super) specs: Vec<crate::cpanfile_edit::Spec>,
 }
 
-/// Read `caravan add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
-/// Everything that can be wrong with them is found here, before anything is written.
-fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
-    // the section, and the option that named it: two that disagree are an error
-    let mut phase: Option<(String, String)> = None;
-    let mut raw = vec![];
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let named = match a.as_str() {
-            "--test" => "test".to_string(),
-            "--develop" | "--dev" => "develop".into(),
-            "--build" => "build".into(),
-            "--configure" => "configure".into(),
-            "--phase" => it.next().ok_or_else(|| crate::UsageError::missing_value("--phase <NAME>"))?.clone(),
-            s if s.starts_with("--phase=") => s["--phase=".len()..].to_string(),
-            s if s.starts_with('-') => return Err(unknown_option("add", s)),
-            s => {
-                raw.push(s.to_string());
-                continue;
+impl AddArgs {
+    /// Read `caravan add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
+    /// Everything that can be wrong with them is found here, before anything is written.
+    fn parse(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
+        // the section, and the option that named it: two that disagree are an error
+        let mut phase: Option<(String, String)> = None;
+        let mut raw = vec![];
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            let named = match a.as_str() {
+                "--test" => "test".to_string(),
+                "--develop" | "--dev" => "develop".into(),
+                "--build" => "build".into(),
+                "--configure" => "configure".into(),
+                "--phase" => it.next().ok_or_else(|| crate::UsageError::missing_value("--phase <NAME>"))?.clone(),
+                s if s.starts_with("--phase=") => s["--phase=".len()..].to_string(),
+                s if s.starts_with('-') => return Err(unknown_option("add", s)),
+                s => {
+                    raw.push(s.to_string());
+                    continue;
+                }
+            };
+            match &phase {
+                Some((p, by)) if *p != named => bail!("{by} and {a} name two sections: give one\n"),
+                _ => phase = Some((named, a.split('=').next().unwrap_or(a).to_string())),
             }
-        };
-        match &phase {
-            Some((p, by)) if *p != named => bail!("{by} and {a} name two sections: give one\n"),
-            _ => phase = Some((named, a.split('=').next().unwrap_or(a).to_string())),
         }
-    }
-    let phase = phase.map(|(p, _)| p).unwrap_or_else(|| "runtime".into());
-    if raw.is_empty() {
-        return Err(crate::help::missing("<MODULE>...", &["add"]).into());
-    }
-    if !matches!(phase.as_str(), "runtime" | "test" | "develop" | "build" | "configure") {
-        return Err(crate::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure").into());
-    }
-    let mut specs = vec![];
-    for a in &raw {
-        // what a local source given without a name most likely provides, for the error
-        let hint = |s: &crate::target::Source| match s {
-            crate::target::Source::File(p) | crate::target::Source::Dir(p) => local_main_module(p),
-            _ => None,
-        };
-        let (target, source) = crate::target::parse_add(a, hint).map_err(|e| anyhow!("{e}\n"))?;
-        let crate::target::Target::Module { name, version } = target else { unreachable!("caravan add's target is a module") };
-        specs.push(match source {
-            Some(source) => App::source_spec(cpanfile, name, source)?,
-            None => crate::cpanfile_edit::Spec { module: name, version: version.filter(|v| !v.is_empty() && v != "0"), opts: vec![], keep_source: false },
-        });
-    }
-    // one requirement per module: two would leave only the last
-    for (i, s) in specs.iter().enumerate() {
-        if specs[..i].iter().any(|o| o.module == s.module) {
-            bail!("{} is given more than once: give one requirement for it, as in caravan add '{}>=1.0,<2'\n", s.module, s.module);
+        let phase = phase.map(|(p, _)| p).unwrap_or_else(|| "runtime".into());
+        if raw.is_empty() {
+            return Err(crate::help::missing("<MODULE>...", &["add"]).into());
         }
+        if !matches!(phase.as_str(), "runtime" | "test" | "develop" | "build" | "configure") {
+            return Err(crate::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure").into());
+        }
+        let mut specs = vec![];
+        for a in &raw {
+            // what a local source given without a name most likely provides, for the error
+            let hint = |s: &crate::target::Source| match s {
+                crate::target::Source::File(p) | crate::target::Source::Dir(p) => local_main_module(p),
+                _ => None,
+            };
+            let (target, source) = crate::target::parse_add(a, hint).map_err(|e| anyhow!("{e}\n"))?;
+            let crate::target::Target::Module { name, version } = target else { unreachable!("caravan add's target is a module") };
+            specs.push(match source {
+                Some(source) => App::source_spec(cpanfile, name, source)?,
+                None => crate::cpanfile_edit::Spec { module: name, version: version.filter(|v| !v.is_empty() && v != "0"), opts: vec![], keep_source: false },
+            });
+        }
+        // one requirement per module: two would leave only the last
+        for (i, s) in specs.iter().enumerate() {
+            if specs[..i].iter().any(|o| o.module == s.module) {
+                bail!("{} is given more than once: give one requirement for it, as in caravan add '{}>=1.0,<2'\n", s.module, s.module);
+            }
+        }
+        Ok(AddArgs { phase, specs })
     }
-    Ok(AddArgs { phase, specs })
 }
 
 /// A local dist's main module, from its META (a directory, or an archive unpacked into a
@@ -385,58 +393,6 @@ fn dist_changes(old: &[(String, Option<String>)], new: &[(String, Option<String>
     by_name.into_values().collect()
 }
 
-/// `run [OPTIONS] [--] COMMAND ARGS...`: what follows the command is its own (`run perl
-/// --version`), as with exec, so the options are only read before it or before `--` (`run
-/// --help` and `run -v perl x` are still caravan's). Takes the command and what
-/// follows it off `args`.
-fn split_run_args(args: &mut Vec<String>) -> Option<Vec<String>> {
-    args.iter().position(|a| !a.starts_with('-')).filter(|&i| args[i] == "run").and_then(|i| {
-        let start = i + 1 + args[i + 1..].iter().position(|a| a == "--" || !a.starts_with('-'))?;
-        Some(args.split_off(start))
-    })
-}
-
-/// A project command's own options, taken out of `args` from anywhere: whether --verbose is
-/// on, and the command -h stands for. `levels`: -q and -vv are taken too.
-fn take_options(args: &mut Vec<String>, levels: bool) -> (bool, Option<&'static str>) {
-    let (mut verbose, mut cmd_override) = (false, None);
-    args.retain(|a| match a.as_str() {
-        "-q" | "--quiet" if levels => false,
-        "-vv" if levels => {
-            verbose = true;
-            false
-        }
-        "-h" | "--help" => {
-            cmd_override = Some("help");
-            false
-        }
-        "-v" | "--verbose" => {
-            verbose = true;
-            false
-        }
-        "--no-verbose" | "--noverbose" => {
-            verbose = false;
-            false
-        }
-        _ => true,
-    });
-    (verbose, cmd_override)
-}
-
-/// The main CLI's project commands that take their arguments as they come; None: no such
-/// command
-fn command(app: &App, cmd: &str, args: &[String]) -> Option<Result<()>> {
-    Some(match cmd {
-        "install" => app.cmd_install(args).and_then(|()| app.note_optional()),
-        "update" => app.cmd_update(args),
-        "prune" => app.cmd_prune(args),
-        "list" => app.cmd_list(),
-        "look" => app.cmd_look(args.first().map(|s| s.as_str())),
-        "package" => app.cmd_package(),
-        _ => return None,
-    })
-}
-
 use crate::{cache_dir, caravan_home};
 use crate::context::Ctx;
 
@@ -482,7 +438,6 @@ impl BuildFailure {
 }
 
 struct App {
-    verbose: bool,
     /// install --frozen: everything must come from cpanfile.snapshot
     frozen: std::cell::Cell<bool>,
     /// `install`: a requirement new to the snapshot resolves to CPAN's latest (Carmel #65);
@@ -492,21 +447,11 @@ struct App {
     build_failure: std::cell::RefCell<Option<BuildFailure>>,
     /// the main CLI's "Copied N dists into local/", said after the install's summary
     copied: std::cell::RefCell<Option<(PathBuf, Vec<RolledOutDist>)>>,
-    /// the last build's dists that stopped because a dependency failed (Engine::bailed)
-    bailed: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
-    /// the last build's modules whose archive or repository couldn't be fetched, and why;
-    /// and those no source could be asked about, with the network errors
-    fetch_failed: std::cell::RefCell<BTreeMap<String, String>>,
-    unreachable: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
-    /// the last build's modules no release of which, in the range asked, runs on the
-    /// cpanfile's requires 'perl': module => (range, the lowest perl one needs)
-    perl_too_new: std::cell::RefCell<BTreeMap<String, TooNew>>,
+    /// what the last build couldn't get or build
+    failures: std::cell::RefCell<crate::engine::Failures>,
     /// the builds the last walk took that need a newer perl than the cpanfile's, by name:
-    /// listed with the engine's (`perl_too_new`) when the run stops
+    /// listed with the engine's (`Failures::perl_too_new`) when the run stops
     walk_too_new: std::cell::RefCell<BTreeMap<String, TooNew>>,
-    /// dists that weren't built because they need a newer perl than the one in use: name =>
-    /// their requirement on perl
-    perl_needed: std::cell::RefCell<BTreeMap<String, String>>,
     /// the Picker asked what's latest (`App::lookups`), and the mirrors' indexes it shares
     /// with each resolve's Picker
     lookups: OnceLock<std::sync::Arc<crate::resolve::Picker>>,
@@ -592,13 +537,13 @@ enum GitRefresh {
 impl App {
     /// Another App for the same command: its project, its clock and its count of builds
     fn again(&self) -> App {
-        App { started: self.started, built: self.built.clone(), ..App::new(self.verbose, self.ctx.clone()) }
+        App { started: self.started, built: self.built.clone(), ..App::new(self.ctx.clone()) }
     }
 
-    fn new(verbose: bool, ctx: Ctx) -> App {
+    fn new(ctx: Ctx) -> App {
         // a project's downloads retry as its caravan.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), prune: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), failures: Default::default(), walk_too_new: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), prune: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1210,6 +1155,7 @@ impl App {
             engine.set_core_substitutes(self.core_substitutes(s).into_values().flatten().collect());
         }
         if integrity_enabled() {
+            let mut checks = crate::engine::ArchiveChecks::default();
             // --frozen from more than one index: an archive is checked before its
             // Makefile.PL runs, so one without its hash never gets that far
             if self.frozen.get() && self.index_set().is_some_and(|s| s.has_others()) {
@@ -1219,16 +1165,19 @@ impl App {
                         self.integrity_path().display()
                     );
                 }
-                engine.require_hashes();
+                checks.require_hashes = true;
                 // and a cached build is checked before a build uses it, so its code doesn't
                 // run unless it's from the locked archive. Otherwise the project's check
                 // after the resolve compares the builds with the lock.
-                engine.check_cached_builds();
+                checks.cached_builds = true;
             }
-            engine.set_integrity(read_integrity(&self.integrity_path())?);
-            if integrity_enabled() && !self.frozen.get() {
-                engine.check_sums(self.only_public(), self.requires_signatures());
+            checks.locked = read_integrity(&self.integrity_path())?;
+            if !self.frozen.get() {
+                checks.sums = true;
+                checks.only_public = self.only_public();
+                checks.signatures = self.requires_signatures();
             }
+            engine.set_checks(checks);
         }
         Ok(Builder { engine, tmp, counted: 0 })
     }
@@ -1249,7 +1198,7 @@ impl App {
     }
 
     /// Have `b` build `targets`; what it built or reused so far. A failure is reported
-    /// here and remembered (`build_failure`, `bailed`, `perl_too_new`), not returned: the
+    /// here and remembered (`build_failure`, `failures`), not returned: the
     /// walk that follows says what's still missing, and why.
     fn run_builder(&self, b: &mut Builder, targets: Vec<crate::engine::Target>) -> Vec<PathBuf> {
         let ok = b.engine.build_targets(targets).ok();
@@ -1259,11 +1208,7 @@ impl App {
         if !ok {
             crate::log::print_failures(self.ctx.show_logs(), &self.ctx.settings);
         }
-        *self.bailed.borrow_mut() = b.engine.bailed();
-        *self.perl_needed.borrow_mut() = b.engine.perl_needed();
-        *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
-        *self.unreachable.borrow_mut() = b.engine.unreachable();
-        *self.perl_too_new.borrow_mut() = b.engine.perl_too_new();
+        *self.failures.borrow_mut() = b.engine.failures();
         self.reload_repo();
         // remembered so that a resulting "Can't find an artifact" points at the real failure
         if !ok {
@@ -1283,14 +1228,7 @@ impl App {
 
     // ---- install / update -----------------------------------------------------------
 
-    fn cmd_install(&self, args: &[String]) -> Result<()> {
-        for a in args {
-            match a.as_str() {
-                // Carmel #57
-                "--frozen" => self.frozen.set(true),
-                _ => bail!("Usage: caravan install [--frozen]\n"),
-            }
-        }
+    fn cmd_install(&self) -> Result<()> {
         self.prefer_latest.set(true);
         // read once: the resolver, the --frozen check and the integrity check share it
         let snapshot = self.snapshot()?;
@@ -1340,22 +1278,10 @@ impl App {
 
     /// `add [--phase P | --test | --develop] SPEC...`: write requires lines into the cpanfile
     /// (made if there's none), then install; the cpanfile is restored if that fails.
-    fn cmd_add(&self, args: &[String]) -> Result<()> {
-        let path = self.cpanfile_path();
-        let path = if path.exists() { path } else { cwd().join("cpanfile") };
-        // its names were looked up before the lock (`check_add`)
-        let a = parse_add(args, &path)?;
+    /// Its names were looked up before the lock (`main_cli::execute`).
+    fn cmd_add(&self, a: AddArgs) -> Result<()> {
         // the command line's -i / --default-index go into caravan.toml: `caravan add`'s alone
         self.add_specs(a, true)
-    }
-
-    /// The main CLI's `caravan add`: its arguments parsed and each module's name looked up, by
-    /// an App of its own (this one reads the cpanfile after the edit)
-    fn check_add(&self, args: &[String]) -> Result<()> {
-        let path = self.cpanfile_path();
-        let path = if path.exists() { path } else { cwd().join("cpanfile") };
-        let a = parse_add(args, &path)?;
-        App::new(false, self.ctx.clone()).check_add_names(&a.specs)
     }
 
     /// `caravan add`'s edit and install, for the specs given (`caravan audit fix` widens ranges
@@ -1441,19 +1367,13 @@ impl App {
     }
 
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
-    fn cmd_remove(&self, args: &[String]) -> Result<()> {
-        if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
-            return Err(unknown_option("remove", o));
-        }
-        if args.is_empty() {
-            return Err(crate::help::missing("<MODULE>...", &["remove"]).into());
-        }
+    fn cmd_remove(&self, modules: &[String]) -> Result<()> {
         let path = self.cpanfile_path();
         let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
-        let text = crate::cpanfile_edit::edit(&path, &old.text, &self.edit_perl()?.path, &[], args).map_err(|e| anyhow!("{e}\n"))?;
-        let changes: Vec<_> = args.iter().map(|m| crate::cpanfile_edit::Change::Remove(m.clone())).collect();
+        let text = crate::cpanfile_edit::edit(&path, &old.text, &self.edit_perl()?.path, &[], modules).map_err(|e| anyhow!("{e}\n"))?;
+        let changes: Vec<_> = modules.iter().map(|m| crate::cpanfile_edit::Change::Remove(m.clone())).collect();
         self.verify_edit(&path, &old.text, &text, &changes, "remove")?;
-        for m in args {
+        for m in modules {
             crate::event::say(&format!("Removing {m} from {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
         }
         self.edit_and_install(&path, Some(old), &text)
@@ -1579,7 +1499,7 @@ impl App {
                 bail!("{}\n", e.trim_end());
             }
         }
-        let res = self.cmd_install(&[]);
+        let res = self.cmd_install();
         drop(guard);
         if res.is_err() {
             restore(true)?;
@@ -1587,313 +1507,14 @@ impl App {
         res
     }
 
-    fn cmd_update(&self, args: &[String]) -> Result<()> {
-        if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
-            return Err(unknown_option("update", o));
-        }
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to update yet: run `caravan install` first\n", self.snapshot_name()))?;
-        // a module whose lookup asks for another release than its pin is re-picked against
-        // the floor, though this perl's core satisfies it (`repick`, set as update_or_install
-        // looks it up): an update gives the same snapshot on every perl
-        self.update_or_install(Some(&snapshot), args)?;
-        if crate::audit::passive_enabled() {
-            match self.advisory_data(crate::audit::Fetch::Refresh) {
-                Ok(data) => self.report_advisories(&data, &snapshot),
-                Err(e) => eprintln!("! Can't check advisories: {e:#}"),
-            }
-        }
-        Ok(())
-    }
-
     /// `caravan prune`: install at the snapshot's versions, as `caravan install` does, and write
     /// the snapshot without the old pins that only other machines' records and test-only
     /// leftovers kept (`prune`)
-    fn cmd_prune(&self, args: &[String]) -> Result<()> {
-        if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
-            return Err(unknown_option("prune", o));
-        }
-        if !args.is_empty() {
-            // a usage error, exit 2, as `caravan install Foo` is
-            let usage = crate::help::usage(&["prune"]);
-            return Err(crate::UsageError(format!("error: caravan prune takes no modules: it rewrites the whole cpanfile.snapshot. Run `caravan prune` alone\n\n{}\n\nFor more information, try '--help'.\n", usage.lines().next().unwrap_or(&usage))).into());
-        }
+    fn cmd_prune(&self) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to prune: run `caravan install` first\n", self.snapshot_name()))?;
         self.prune.set(true);
         self.prefer_latest.set(true);
         self.update_dependencies(self.requirements()?, Some(&snapshot))
-    }
-
-    fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
-        // an update asks the git sources it updates for their ref's commit again
-        if snapshot.is_some() {
-            *self.git_refresh.borrow_mut() = if args.is_empty() {
-                GitRefresh::All
-            } else {
-                let mut names: HashSet<String> = HashSet::new();
-                for a in args {
-                    let m = a.split_once('@').map_or(a.as_str(), |(m, _)| m);
-                    names.insert(m.to_string());
-                    if let Some(d) = snapshot.and_then(|s| s.find_module(m)) {
-                        names.insert(d.name.clone());
-                    }
-                }
-                GitRefresh::Named(names)
-            };
-        }
-        // the mode in effect before any lookup, the cooldown's prefetch included
-        let _ = self.sources();
-        let mut requirements = self.requirements()?;
-
-        // caravan update: a module whose lookup asks for another release than its pin
-        let repick = |module: &str, exact: bool| {
-            self.repick.borrow_mut().get_or_insert_with(Vec::new).push(module.to_string());
-            if !exact && snapshot.and_then(|s| s.find_module(module)).is_some() {
-                self.repin.borrow_mut().insert(module.to_string());
-            }
-        };
-        // what the walk over the builds ended up asking of each module: the cpanfile's
-        // requirement merged with the dependencies' (and their tests', with lock-test-deps)
-        let walked = std::cell::RefCell::new(Requirements::default());
-        let check = |requirements: &mut Requirements, module: &str, in_args: bool, version: Option<String>| -> Result<()> {
-            if module == "perl" {
-                return Ok(());
-            }
-            // the cpanfile's `dist`, `url` or `git` decides the release: CPAN's latest isn't a
-            // floor on it (one the pinned build doesn't meet would fail the resolve)
-            if version.is_none() {
-                let repo = self.repo();
-                if self.resolver(&repo, None).pin_for(module).is_some() {
-                    return Ok(());
-                }
-            }
-            // an update stays within the cpanfile's range rather than conflicting with it
-            // and within what the dependencies ask of the module: the newest release isn't a
-            // minimum where one of them rules it out (A needs Foo < 2, and CPAN has Foo 2)
-            let range = match &version {
-                None => {
-                    let mut both = Requirements::default();
-                    both.add(module, requirements.get(module).unwrap_or("0"));
-                    if let Some(w) = walked.borrow().get(module) {
-                        both.add(module, w);
-                    }
-                    both.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from)
-                }
-                _ => None,
-            };
-            // the newest release on CPAN (or the project's mirror) that fits, and that the
-            // cooldown allows: which perl it needs is its META's to say, once it's fetched
-            let found = self.lookups().newest(module, version.as_deref().or(range.as_deref()), &mut |line| crate::event::say(line));
-            let Ok(found) = found else {
-                // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN"
-                let sources = self.sources();
-                let place = match (self.index_set().is_some(), self.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal)) {
-                    (true, _) => match self.owning_index(module) {
-                        Some(name) => format!("on the index {name}, which lists {module}, so no later index or CPAN is asked for it"),
-                        None => format!("on {}", self.looked_in(module)),
-                    },
-                    (false, Some(m)) => format!("on the mirror {}, and {}: CPAN wasn't asked", crate::log::redact_uri(&m), sources.why()),
-                    (false, None) => "on CPAN".to_string(),
-                };
-                if let Err(crate::resolve::picker::Unfit::Unreachable(e)) = &found {
-                    bail!("Can't look {module} up: {e}\n");
-                }
-                if let Some(v) = version {
-                    bail!("Can't find {module} ({v}) {place}\n");
-                }
-                return Ok(());
-            };
-            let distvname = |distfile: &str| crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(distfile)).distvname;
-            let found_dist = distvname(&found.distfile);
-            if is_perl_dist(&found_dist) {
-                return Ok(());
-            }
-            let pinned = snapshot.and_then(|s| s.find_module(module));
-            // the index the module is pinned to: it owns the module's release, so a
-            // package of that release is looked up there too, in a full update as well
-            let pin = self.index_set().and_then(|set| set.pin(module)).cloned();
-            let pin_url = pin.as_ref().map(|i| i.url.clone());
-            if version.is_none() && (in_args || pin_url.is_some()) {
-                // a named module the snapshot has at the newest release it can take: say so,
-                // rather than finishing with no change listed (Carton #218)
-                if pinned.is_some_and(|d| d.name == found_dist) {
-                    if in_args {
-                        let within = range.as_deref().map(|r| format!(" the cpanfile's {r} allows")).unwrap_or_default();
-                        crate::event::say(&format!("{module} is up to date: {found_dist} is the newest release{within}"));
-                    }
-                    return Ok(());
-                }
-                // a module with no version of its own (Data::Printer::Common): no requirement
-                // on it rules the snapshot's release out, so require a package of the newer
-                // release that has one, the dist's main package first (Carton #218)
-                if found.version.as_deref().is_none_or(|v| v == "undef")
-                    && let Some(d) = pinned
-                {
-                    let main = d.name.rsplit_once('-').map(|(n, _)| n.replace('-', "::")).unwrap_or_default();
-                    let mut packages: Vec<&String> = d.provides.keys().filter(|p| **p != module).collect();
-                    packages.sort_by_key(|p| **p != main);
-                    let newer = packages.into_iter().find_map(|p| {
-                        let f = match &pin_url {
-                            // the release the pinned index lists, on that index
-                            Some(u) => self.lookups().index(u).ok()?.lookup(p)?,
-                            None => self.lookups().newest(p, None, &mut |_| {}).ok()?,
-                        };
-                        let v = f.version.filter(|v| v != "undef" && distvname(&f.distfile) == found_dist)?;
-                        Some((p.clone(), v))
-                    });
-                    match newer {
-                        Some((p, v)) => {
-                            requirements.try_add(&p, &v).map_err(|e| anyhow!("The update for {module} ({found_dist}) conflicts with version required in cpanfile for {p}: {}\n", strip_illegal(&e)))?;
-                            repick(module, false);
-                            // the pinned index owns the release: the package comes from it too
-                            if let Some(i) = pin {
-                                self.update_pins.borrow_mut().entry(p).or_insert(i);
-                            }
-                        }
-                        None => crate::event::say(&format!("{module} stays at {}: it has no version, and no package of {found_dist} has one to update to", d.name)),
-
-                    }
-                    return Ok(());
-                }
-            }
-            // another package of the newest release that a requirement rules out (URI ==
-            // 1.76, with URI::Escape reached through Plack: URI-5.40 is URI::Escape's newest):
-            // no floor, which would ask for that release; the walk and the engine take the
-            // release of the dist that fits
-            if version.is_none()
-                && requirements.map.iter().any(|(p, want)| {
-                    p != module
-                        && !want.is_empty()
-                        && want != "0"
-                        && self.lookups().latest(p).is_some_and(|(f, _)| f.distfile == found.distfile && f.version.as_deref().is_some_and(|v| v != "undef" && !requirements.accepts_module(p, v)))
-                })
-            {
-                return Ok(());
-            }
-            let dist_version = found.version.unwrap_or_else(|| "0".into());
-            let old = requirements.get(module).unwrap_or("0").to_string();
-            let exact = version.is_some();
-            match version {
-                Some(v) => requirements.try_add(module, &v).map_err(|e| {
-                    anyhow!("Requested version for {} '{}' conflicts with version required in cpanfile '{}': {}\n", module, v, old, strip_illegal(&e))
-                })?,
-                None => match requirements.try_add(module, &dist_version) {
-                    Err(e) if in_args => bail!("The update for {} '{}' conflicts with version required in cpanfile '{}' {}\n", module, dist_version, old, strip_illegal(&e)),
-                    Err(_) => return Ok(()),
-                    Ok(()) => {}
-                },
-            }
-            // another release than the pin: re-picked against the floor, though core
-            // satisfies it; the pinned one stays with core and isn't fetched
-            if pinned.is_none_or(|d| d.name != found_dist) {
-                repick(module, exact);
-            }
-            Ok(())
-        };
-
-        if !args.is_empty() {
-            for arg in args {
-                let (module, version) = match arg.split_once('@') {
-                    Some((m, v)) => (m.to_string(), Some(format!("== {v}"))),
-                    None => (arg.clone(), None),
-                };
-                let in_snapshot = snapshot.and_then(|s| s.find_module(&module)).is_some();
-                if in_snapshot || requirements.get(&module).is_some() {
-                    check(&mut requirements, &module, true, version)?;
-                } else {
-                    bail!("{module} is not found in cpanfile or cpanfile.snapshot\n");
-                }
-            }
-        } else {
-            // every dist the tree reaches through the artifact repository's builds, and the requirements
-            // nothing built provides yet
-            let walk = |requirements: &Requirements| -> Result<(Vec<String>, Requirements)> {
-                let missing = std::cell::RefCell::new(requirements.clone());
-                let mut checks: Vec<String> = vec![];
-                let repo = self.repo();
-                let mut root = requirements.clone();
-                let mut resolver = self.resolver(&repo, snapshot);
-                // the test-only pins are updated like the others
-                if self.test_edges() {
-                    self.walk_test_edges(&mut resolver)?;
-                }
-                resolver.resolve(
-                    &mut root,
-                    &mut |a, _| {
-                        for pkg in a.provides().keys() {
-                            missing.borrow_mut().map.remove(pkg);
-                        }
-                        // a package the dist provides that's pinned to an index: that index has
-                        // its releases, whichever package names them
-                        let pinned = self.index_set().and_then(|set| a.provides().keys().find(|p| set.pin(p).is_some()).cloned());
-                        checks.push(pinned.unwrap_or_else(|| a.package().to_string()));
-                    },
-                    &mut |m, v, _| missing.borrow_mut().add(m, v),
-                )?;
-                // a pin left to core on this perl is updated like any other: checked, and
-                // re-picked against the floor when there's another release (`repick`)
-                if let Some(s) = snapshot {
-                    for d in s.dists.iter().filter(|d| resolver.on_core.borrow().contains(&d.name)) {
-                        for pkg in d.provides.keys() {
-                            missing.borrow_mut().map.remove(pkg);
-                        }
-                        let main = d.name.rsplit_once('-').map(|(n, _)| n.replace('-', "::")).filter(|m| d.provides.contains_key(m));
-                        if let Some(m) = main.or_else(|| d.provides.keys().next().cloned()) {
-                            checks.push(m);
-                        }
-                    }
-                }
-                *walked.borrow_mut() = root;
-                Ok((checks, missing.into_inner()))
-            };
-            let (mut checks, mut missing) = walk(&requirements)?;
-            // an artifact repository without the snapshot's builds (a fresh machine, another perl) stops the walk
-            // at the cpanfile's own requirements, and the update would leave every other dist where the
-            // snapshot has it: build the snapshot first, then walk the whole tree
-            if let Some(s) = snapshot
-                && missing.map.keys().any(|m| s.find_module(m).is_some())
-            {
-                self.install(requirements.clone(), snapshot)?;
-                (checks, missing) = walk(&requirements)?;
-            }
-            // caravan and carton: on the first install, a requirement core satisfies stays with core,
-            // as it does on an install with a snapshot (Carton #125), rather than going to CPAN's
-            // latest when that's newer than this perl's core; Carmel takes the latest. caravan's
-            // update keeps on core what was on core before it: a requirement the
-            // snapshot doesn't pin. One pinned from CPAN keeps updating, and naming it
-            // (`caravan update Time::Local`) takes CPAN's release.
-            {
-                let core = self.core();
-                missing.map.retain(|m, want| {
-                    if snapshot.is_some_and(|s| s.find_module(m).is_some()) {
-                        return true;
-                    }
-                    let Some(v) = core.get(m) else { return true };
-                    !Requirement::parse(want).is_ok_and(|r| r.accepts_str(if v.is_empty() { "0" } else { v }))
-                });
-            }
-            checks.extend(missing.map.keys().cloned());
-            // under a cooldown, when each release was released, asked all at once
-            if self.ctx.settings.cooldown().active() {
-                let lookups = self.lookups();
-                let wanted = |m: &str, f: &crate::index::Found| self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)));
-                let paths: std::collections::BTreeSet<String> = match self.index_set() {
-                    // the main CLI's indexes: each module's latest, from the index that has it
-                    Some(_) => checks.iter().filter_map(|m| lookups.latest(m).map(|(f, _)| f).filter(|f| wanted(m, f))).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect(),
-                    // the mirrors: the first index that loads, for them all
-                    None => {
-                        let index = lookups.mirrors.iter().find_map(|m| lookups.mirror_index(m).ok());
-                        checks.iter().filter_map(|m| index.as_ref()?.lookup(m).filter(|f| wanted(m, f))).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect()
-                    }
-                };
-                let paths: Vec<String> = paths.into_iter().collect();
-                crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &paths);
-            }
-            for m in checks {
-                check(&mut requirements, &m, false, None)?;
-            }
-        }
-
-        self.update_dependencies(requirements, snapshot)
     }
 
     fn update_dependencies(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<()> {
@@ -2186,7 +1807,7 @@ impl App {
                 lines.extend(hint);
                 // --frozen and a dist that asks, when it's configured, for a module the
                 // snapshot doesn't pin (Carton #252), where no error above says so
-                for (dist, deps) in self.bailed.borrow().iter() {
+                for (dist, deps) in self.failures.borrow().bailed.iter() {
                     let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
                     if let Some(e) = self.explain_frozen_unpinned(dist, &deps).filter(|e| !lines.contains(e)) {
                         lines.push(e);
@@ -2538,19 +2159,7 @@ impl App {
         Ok(())
     }
 
-    /// `caravan tree [Module]`, `caravan tree --invert Module`
-    fn cmd_tree_args(&self, args: &[String]) -> Result<()> {
-        let invert = args.iter().any(|a| a == "-i" || a == "--invert");
-        let module = args.iter().find(|a| !a.starts_with('-')).cloned();
-        match (module, invert) {
-            (None, true) => bail!("Usage: caravan tree --invert Module\n"),
-            (None, false) => self.cmd_tree(),
-            (Some(m), false) => self.cmd_subtree(&m),
-            (Some(m), true) => self.cmd_tree_invert(&m),
-        }
-    }
-
-    /// The part of the tree under the first dist that provides `module`.
+    /// `caravan tree Module`: the part of the tree under the first dist that provides `module`.
     fn cmd_subtree(&self, module: &str) -> Result<()> {
         let g = self.graph()?;
         let Some(i) = g.find(module) else {
@@ -2614,8 +2223,7 @@ impl App {
 
     /// `look`: a shell in the build directory of the pinned build that provides `module`.
     /// The main CLI says where first.
-    fn cmd_look(&self, module: Option<&str>) -> Result<()> {
-        let module = module.ok_or_else(|| anyhow!("Usage: caravan look Module\n"))?;
+    fn cmd_look(&self, module: &str) -> Result<()> {
         let shell = crate::platform::user_shell().ok_or_else(|| anyhow!("SHELL isn't set: caravan look opens a shell in the build directory"))?;
         let dir = self.artifact_for(module)?;
         eprintln!("Entering {} with {shell}", dir.display());
@@ -2731,7 +2339,7 @@ pub(crate) const PROJECT_STATE_DIR: &str = ".caravan";
 /// `caravan debug find-build MODULE REQ`: the artifact repository path of the best matching artifact.
 pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
     // no project, no caravan.toml
-    let app = App::new(false, Ctx::default());
+    let app = App::new(Ctx::default());
 
     let repo = app.repo();
     repo.find(module, req).map(|a| a.path.clone())

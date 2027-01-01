@@ -403,19 +403,7 @@ pub struct Engine {
     /// `Options::scan_requirements`), and the dists whose configure failed
     scan_reqs: Mutex<HashMap<TaskId, Vec<Dep>>>,
     scan_unconfigured: Mutex<HashSet<TaskId>>,
-    integrity: OnceLock<HashMap<String, String>>,
-    /// every CPAN archive must have its hash in `integrity`: one without is refused before
-    /// anything in it runs (`caravan install --frozen` from more than one index)
-    require_hashes: std::sync::atomic::AtomicBool,
-    /// an archive from public CPAN that `integrity` has no hash for is checked against its
-    /// author's CHECKSUMS before anything in it runs (`pause`)
-    check_sums: std::sync::atomic::AtomicBool,
-    /// the project's archives come from public CPAN alone (`pause::check_build`)
-    only_public: std::sync::atomic::AtomicBool,
-    /// and PAUSE's signature must say it's right, a build made before included
-    require_signatures: std::sync::atomic::AtomicBool,
-    /// check a build in the artifact repository against the lock before using it (`passes_lock`)
-    check_cached: std::sync::atomic::AtomicBool,
+    checks: ArchiveChecks,
     /// the builds `passes_lock` turned down, by directory, with their stamp then
     rejected: Mutex<HashMap<PathBuf, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
@@ -434,15 +422,8 @@ pub struct Engine {
     /// long builds running now (`long_build`), which the other steps make way for
     /// (`efficiency-cores`)
     long_builds: AtomicUsize,
-    /// dists that weren't built because their dependencies failed: name => what failed
-    bailed: Mutex<BTreeMap<String, Vec<String>>>,
-    /// dists whose requirement on perl the perl in use doesn't meet: name => that requirement
-    perl_needed: Mutex<BTreeMap<String, String>>,
-    /// modules no source could be asked about (every one failed with a network error):
-    /// module => the errors
-    unreachable: Mutex<BTreeMap<String, Vec<String>>>,
-    /// modules whose archive couldn't be downloaded, or repository cloned: module => why
-    fetch_failed: Mutex<BTreeMap<String, String>>,
+    /// what this run couldn't get or build, but for the picker's `perl_too_new`
+    failures: Mutex<Failures>,
     /// what the sources named for modules have, by build key, and the names waiting on one
     named: Mutex<NamedSources>,
     artifacts: Mutex<Vec<PathBuf>>,
@@ -453,6 +434,57 @@ pub struct Engine {
     /// artifact -> what each of its dependencies resolved to
     edges: Mutex<HashMap<PathBuf, Vec<crate::resolve::Resolved>>>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
+}
+
+/// What a run couldn't get or build, and why
+#[derive(Clone, Default)]
+pub struct Failures {
+    /// dists that weren't built because their dependencies failed, not their own build: name =>
+    /// what failed
+    pub bailed: BTreeMap<String, Vec<String>>,
+    /// dists that need a newer perl than the one in use: name => their requirement on perl
+    pub perl_needed: BTreeMap<String, String>,
+    /// modules no source could be asked about (every one failed with a network error):
+    /// module => the errors
+    pub unreachable: BTreeMap<String, Vec<String>>,
+    /// modules whose archive couldn't be downloaded, or repository cloned: module => why
+    pub fetch_failed: BTreeMap<String, String>,
+    /// the releases that failed, unbuilt, for needing a newer perl than the cpanfile's
+    /// requires 'perl': distvname => (the module, its version there, the perl its META needs)
+    pub(crate) perl_too_new: BTreeMap<String, crate::resolve::TooNew>,
+}
+
+/// What an archive, or a build made from one, has to pass before it's used
+#[derive(Default)]
+pub struct ArchiveChecks {
+    /// Archive hashes a download must match (cpanfile.snapshot.sha256): pathname => sha256
+    pub locked: HashMap<String, String>,
+    /// every CPAN archive must have its hash in `locked`: one without is refused before
+    /// anything in it runs (`caravan install --frozen` from more than one index)
+    pub require_hashes: bool,
+    /// check a build in the artifact repository against the lock before using it (`passes_lock`)
+    pub cached_builds: bool,
+    /// an archive from public CPAN that `locked` has no hash for is checked against its
+    /// author's CHECKSUMS before anything in it runs (`pause`): for an install that records
+    /// their hashes
+    pub sums: bool,
+    /// the project's archives come from public CPAN alone (`pause::check_build`)
+    pub only_public: bool,
+    /// PAUSE's signature must say the CHECKSUMS are right, and the archives of builds in the
+    /// artifact repository are checked too, before they're used (`passes_lock`)
+    pub signatures: bool,
+}
+
+impl ArchiveChecks {
+    /// The hash the lock has for the archive at `pathname`
+    fn locked_hash(&self, pathname: &str) -> Option<&String> {
+        self.locked.get(&crate::dist::expand_pause_path(pathname))
+    }
+
+    /// Whether a build in the artifact repository is checked before it's used
+    fn vets_builds(&self) -> bool {
+        self.cached_builds || self.signatures
+    }
 }
 
 pub struct Paths {
@@ -661,12 +693,7 @@ impl Engine {
             scan_nodes: Mutex::new(vec![]),
             scan_reqs: Mutex::new(HashMap::new()),
             scan_unconfigured: Mutex::new(HashSet::new()),
-            integrity: OnceLock::new(),
-            require_hashes: Default::default(),
-            check_sums: Default::default(),
-            only_public: Default::default(),
-            require_signatures: Default::default(),
-            check_cached: Default::default(),
+            checks: ArchiveChecks::default(),
             rejected: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
             git_clones: Mutex::new(HashMap::new()),
@@ -698,10 +725,7 @@ impl Engine {
             cv: Condvar::new(),
             built_dists: AtomicUsize::new(0),
             long_builds: AtomicUsize::new(0),
-            bailed: Mutex::new(BTreeMap::new()),
-            perl_needed: Mutex::new(BTreeMap::new()),
-            unreachable: Mutex::new(BTreeMap::new()),
-            fetch_failed: Mutex::new(BTreeMap::new()),
+            failures: Mutex::default(),
             named: Mutex::new(NamedSources::default()),
             artifacts: Mutex::new(vec![]),
             closures: Mutex::new(HashMap::new()),
@@ -1102,11 +1126,11 @@ impl Engine {
             if !errors.is_empty() {
                 let list: String = errors.iter().map(|e| format!("\n!   {e}")).collect();
                 job.diag(&format!("! Couldn't reach any source to look {module} up:{list}\n"), !self.opts.project);
-                self.unreachable.lock().unwrap().insert(module.to_string(), errors);
+                self.failures.lock().unwrap().unreachable.insert(module.to_string(), errors);
             }
             // a git target that didn't clone: the clone's failure said why (cpanminus #447)
             if let Some(e) = take_fetch_error() {
-                self.fetch_failed.lock().unwrap().insert(module.to_string(), e);
+                self.failures.lock().unwrap().fetch_failed.insert(module.to_string(), e);
                 return Next::Done(w, DepOutcome::Failed);
             }
             // the main CLI explains a missing module itself
@@ -1328,7 +1352,7 @@ impl Engine {
                 // refused, not failed: the job said why already
                 if let Some(why) = take_refusal() {
                     let _ = take_fetch_error();
-                    self.fetch_failed.lock().unwrap().insert(module.to_string(), format!("{REFUSED}{why}"));
+                    self.failures.lock().unwrap().fetch_failed.insert(module.to_string(), format!("{REFUSED}{why}"));
                     return Next::Done(w, DepOutcome::Failed);
                 }
                 let why = take_fetch_error().unwrap_or_default();
@@ -1341,7 +1365,7 @@ impl Engine {
                 let explained = self.opts.project;
                 let shown = if why.is_empty() || explained { String::new() } else { format!(": {why}") };
                 w.job.fail(&format!("Failed to fetch distribution {name}{shown}"), !explained);
-                self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
+                self.failures.lock().unwrap().fetch_failed.insert(module.to_string(), why);
                 return Next::Done(w, DepOutcome::Failed);
             };
             if !self.picker.check_perl(&mut w.job, module, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).as_ref()) {
@@ -1597,10 +1621,10 @@ impl Engine {
     /// index), from one it has a hash for. One that doesn't pass is built again from a
     /// download, which is checked, and that build replaces it (`import`). A build from no
     /// PAUSE release (git, a directory) isn't locked by hash. Without indexes, the lock isn't
-    /// looked at here: the project's check after the install does it. With `require_signatures`,
+    /// looked at here: the project's check after the install does it. With `signatures`,
     /// a build whose archive the lock doesn't have must be of one PAUSE signed.
     fn passes_lock(&self, dir: &Path, dist: &Dist) -> bool {
-        if !self.vets_builds() {
+        if !self.checks.vets_builds() {
             return true;
         }
         // turned down once: still, until another build replaces it (a new stamp). The
@@ -1616,22 +1640,17 @@ impl Engine {
         ok
     }
 
-    fn vets_builds(&self) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.check_cached.load(Relaxed) || self.require_signatures.load(Relaxed)
-    }
-
     fn passes_signature(&self, dir: &Path, dist: &Dist) -> bool {
         let Ok(a) = crate::store::Artifact::load(dir) else { return false };
         if a.pathname().is_empty() {
             return true;
         }
         // the lock decides, now: the project's check comes after a build may have loaded this one
-        if let Some(want) = self.integrity.get().and_then(|l| l.get(&crate::dist::expand_pause_path(a.pathname()))) {
+        if let Some(want) = self.checks.locked_hash(a.pathname()) {
             return a.sha256().is_none_or(|got| got == want);
         }
         let hash = a.sha256().map(String::from).or_else(|| dist.uris.iter().filter_map(|u| self.cache_entry(dist, u)).find(|f| f.is_file()).and_then(|f| archive_sha256(&f)));
-        match crate::pause::check_build(&self.http, &self.cache_dir, &a, hash.as_deref(), self.only_public.load(std::sync::atomic::Ordering::Relaxed)) {
+        match crate::pause::check_build(&self.http, &self.cache_dir, &a, hash.as_deref(), self.checks.only_public) {
             Err(e) => {
                 self.log.log(&format!("-> not using the build of {}: {}\n", a.distname(), e.why));
                 false
@@ -1641,20 +1660,18 @@ impl Engine {
     }
 
     fn passes_lock_now(&self, dir: &Path, dist: &Dist) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.require_signatures.load(Relaxed) && !self.passes_signature(dir, dist) {
+        if self.checks.signatures && !self.passes_signature(dir, dist) {
             return false;
         }
-        if !self.check_cached.load(Relaxed) {
+        if !self.checks.cached_builds {
             return true;
         }
-        let Some(lock) = self.integrity.get() else { return true };
-        let required = self.require_hashes.load(std::sync::atomic::Ordering::Relaxed);
+        let required = self.checks.require_hashes;
         let Ok(a) = crate::store::Artifact::load(dir) else { return false };
         if a.pathname().is_empty() {
             return true;
         }
-        let Some(want) = lock.get(&crate::dist::expand_pause_path(a.pathname())) else { return !required };
+        let Some(want) = self.checks.locked_hash(a.pathname()) else { return !required };
         match a.sha256() {
             Some(got) => got == want,
             // an older build: the archive it was made from, if the download cache has it
@@ -1745,57 +1762,14 @@ impl Engine {
         self.picker.set_local_index(name, index);
     }
 
-    /// Archive hashes a download must match (cpanfile.snapshot.sha256): pathname => sha256
-    pub fn set_integrity(&self, hashes: HashMap<String, String>) {
-        let _ = self.integrity.set(hashes);
+    /// Set before the run: nothing is checked without it
+    pub fn set_checks(&mut self, checks: ArchiveChecks) {
+        self.checks = checks;
     }
 
-    /// The main CLI with package indexes: builds in the artifact repository are checked
-    /// against the lock before they're used (`passes_lock`)
-    pub fn check_cached_builds(&self) {
-        self.check_cached.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Refuse a CPAN archive `set_integrity`'s hashes don't list
-    pub fn require_hashes(&self) {
-        self.require_hashes.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Check the archives `set_integrity`'s hashes don't list against CHECKSUMS (`pause`): for an
-    /// install that records their hashes. `required`: PAUSE's signature must say they're right,
-    /// and the archives of builds in the artifact repository are checked too, before they're
-    /// used (`passes_lock`); `only_public`: the project has no private index
-    pub fn check_sums(&self, only_public: bool, required: bool) {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.only_public.store(only_public, Relaxed);
-        self.require_signatures.store(required, Relaxed);
-        self.check_sums.store(true, Relaxed);
-    }
-
-    /// the dists that stopped because their dependencies failed, not their own build
-    pub fn bailed(&self) -> BTreeMap<String, Vec<String>> {
-        self.bailed.lock().unwrap().clone()
-    }
-
-    /// the dists that need a newer perl than the one in use: name => their requirement on perl
-    pub fn perl_needed(&self) -> BTreeMap<String, String> {
-        self.perl_needed.lock().unwrap().clone()
-    }
-
-    /// the modules no source could be asked about, with the network errors
-    pub fn unreachable(&self) -> BTreeMap<String, Vec<String>> {
-        self.unreachable.lock().unwrap().clone()
-    }
-
-    /// the modules whose archive couldn't be downloaded, or repository cloned, and why
-    pub fn fetch_failures(&self) -> BTreeMap<String, String> {
-        self.fetch_failed.lock().unwrap().clone()
-    }
-
-    /// the releases that failed, unbuilt, for needing a newer perl than the cpanfile's
-    /// requires 'perl': distvname => (the module, its version there, the perl its META needs)
-    pub(crate) fn perl_too_new(&self) -> BTreeMap<String, crate::resolve::TooNew> {
-        self.picker.perl_too_new()
+    /// What failed so far; `perl_too_new` is the picker's
+    pub fn failures(&self) -> Failures {
+        Failures { perl_too_new: self.picker.perl_too_new(), ..self.failures.lock().unwrap().clone() }
     }
 
     /// Distributions built (not reused) in this run
@@ -1933,7 +1907,7 @@ impl Engine {
                 if dep.is_requirement() && !self.check_perl_version(&dep.version) {
                     job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl.version), false);
                     fail.push("perl".to_string());
-                    self.perl_needed.lock().unwrap().insert(target.to_string(), dep.version.clone());
+                    self.failures.lock().unwrap().perl_needed.insert(target.to_string(), dep.version.clone());
                 }
             } else if self.should_install(job, &dep.module, &dep.version) {
                 install.push(dep);
@@ -1989,7 +1963,7 @@ impl Engine {
         if !ok {
             job.fail(&format!("Installing the dependencies failed: {}", fail.join(", ")), true);
             job.fail(&format!("Bailing out the installation for {}.", dw.target), true);
-            self.bailed.lock().unwrap().insert(dw.target.clone(), fail);
+            self.failures.lock().unwrap().bailed.insert(dw.target.clone(), fail);
         }
         // what was installed for another job of the task (the requirements that install
         // alongside its build) is the task's
@@ -2518,28 +2492,13 @@ impl Engine {
             return Next::Done(w, DepOutcome::Failed);
         }
         // it may have needed a runtime requirement it didn't declare for the build: once
-        // more, with all of them there
+        // more, with all of them there. Only once: `build_after` took `later`, so the second
+        // build, failed or not, goes on to `build_done`
         if w.build.as_ref().is_some_and(|b| b.built == Some(false)) {
             self.log.log("-> building again with the runtime requirements on @INC\n");
-            return self.build_queue_again(w);
+            return self.build_queue(w);
         }
         self.build_done(w)
-    }
-
-    fn build_queue_again(&self, w: Box<Work>) -> Next {
-        if w.build.as_ref().is_some_and(|b| b.static_install) && self.opts.notest {
-            return self.build_again(w);
-        }
-        Next::Cpu(w, StepKind::Build, Engine::build_again)
-    }
-
-    fn build_again(&self, mut w: Box<Work>) -> Next {
-        let built = self.run_build(&mut w);
-        match w.build.as_mut() {
-            Some(b) => b.built = built,
-            None => return Next::Done(w, DepOutcome::Failed),
-        }
-        Next::Go(w, Engine::build_done)
     }
 
     /// make (or ./Build, or the static build) and test; None when the dist has nothing to
@@ -2748,7 +2707,7 @@ impl Engine {
         let changed = dist.pathname.is_none() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| crate::store::import_replaces(&d, dist.sha256.as_deref()));
         // a build there that the lock turned down (`passes_lock`): this one, from a checked
         // download, takes its place
-        let rejected = dist.pathname.is_some() && self.vets_builds() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
+        let rejected = dist.pathname.is_some() && self.checks.vets_builds() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
         let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || rejected || !self.reuses_artifact(dist))?;
         if !ours {
             self.log.log(&format!("-> using the artifact {} another process imported first\n", artifact.display()));
