@@ -3,13 +3,13 @@
 # Build.PL and make/Build, as caravan runs them (man pages off), and with
 # `caravan debug static-guess-build`, and compare what each leaves: every file under blib
 # (path, mode, contents, and for blib/lib the modification time pm_to_blib copies; .exists
-# left out, as the artifact's manifest leaves it out) and MYMETA.json (less generated_by and
-# x_serialization_backend).
+# left out, as the artifact's manifest leaves it out). The guess's MYMETA.json must be the
+# dist's META.json, byte for byte, as for a dist that says x_static_install: 1.
 #   tests/static-guess-diff/run [--caravan PATH] [--jobs N] [--keep DIR] DIST_DIR...  (or on stdin)
 # Each dir is copied to a temp dir; the originals are left alone. A dist the guess doesn't
 # take is counted as skipped.
 use strict; use warnings;
-use File::Temp qw(tempdir); use File::Find; use Cwd qw(abs_path); use Getopt::Long; use JSON::PP; use Digest::MD5;
+use File::Temp qw(tempdir); use File::Find; use Cwd qw(abs_path); use Getopt::Long; use Digest::MD5;
 my ($caravan, $jobs, $keep) = ('target/release/caravan', 4, undef);
 GetOptions('caravan=s' => \$caravan, 'jobs=i' => \$jobs, 'keep=s' => \$keep) or die;
 $caravan = abs_path($caravan) or die "no caravan\n";
@@ -28,12 +28,7 @@ sub tree {
   } }, $root) if -d $root;
   \%t;
 }
-sub mymeta {
-  my $f = shift; open my $fh, '<', $f or return "none"; local $/; my $j = eval { decode_json(<$fh>) } or return "broken";
-  delete @$j{qw(generated_by x_serialization_backend)};
-  my $s; $s = sub { my $v = shift; ref $v eq 'HASH' ? { map { $_ => $s->($v->{$_}) } keys %$v } : ref $v eq 'ARRAY' ? [ map $s->($_), @$v ] : defined $v ? "$v" : undef };
-  JSON::PP->new->canonical->pretty->encode($s->($j));
-}
+sub slurp { my $f = shift; open my $fh, '<:raw', $f or return undef; local $/; <$fh> }
 sub one {
   my $d = shift;
   my $tmp = tempdir(CLEANUP => 1);
@@ -60,13 +55,8 @@ sub one {
     elsif (!exists $a->{$k}) { push @d, "only guess: $k" }
     elsif ($a->{$k} ne $b->{$k}) { push @d, "differs: $k ($a->{$k} vs $b->{$k})" }
   }
-  my ($ma, $mb) = (mymeta("$tmp/real/MYMETA.json"), mymeta("$tmp/guess/MYMETA.json"));
-  if ($ma ne $mb) {
-    require File::Temp;
-    my ($fa, $fb) = ("$tmp/a.json", "$tmp/b.json");
-    open my $x, '>', $fa; print $x $ma; close $x; open $x, '>', $fb; print $x $mb; close $x;
-    push @d, "MYMETA.json:\n" . `diff -u '$fa' '$fb' | tail -n +3`;
-  }
+  my ($meta, $mymeta) = (slurp("$d/META.json"), slurp("$tmp/guess/MYMETA.json"));
+  push @d, "MYMETA.json isn't a copy of META.json" unless defined $meta && defined $mymeta && $meta eq $mymeta;
   if (@d && $keep) { system('mkdir', '-p', "$keep/$name"); system('cp', '-Rp', "$tmp/real", "$tmp/guess", "$keep/$name/") }
   return @d ? "diff\t" . join("\n  ", @d) : "same\t";
 }

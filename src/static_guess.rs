@@ -6,8 +6,8 @@
 //!   built as for x_static_install: 1 (MBT does exactly that);
 //! - a Makefile.PL that is exactly Dist::Zilla's [MakeMaker] template, with dynamic_config
 //!   0: blib is built from ExtUtils::MakeMaker's own rules (init_dirscan, init_PM, libscan,
-//!   installbin and fixin, ExtUtils::Install's pm_to_blib), and MYMETA.json as MakeMaker's
-//!   `mymeta` writes it.
+//!   installbin and fixin, ExtUtils::Install's pm_to_blib). MYMETA.json is a copy of
+//!   META.json, as for a dist that says x_static_install: 1.
 //!
 //! Anything else (XS or C, *.PL generators, AutoLoader, subdirectory Makefile.PLs, keys
 //! beyond the template's, symlinks) runs the dist's own build tool.
@@ -54,8 +54,7 @@ pub fn install_opts_only(mm: Option<&str>, mb: Option<&str>) -> bool {
 }
 
 /// The oldest ExtUtils::MakeMaker the MakeMaker guess follows. 7.10 (perl 5.24) still
-/// installs a top-level README.pod and leaves custom resource keys as they are; 7.44 (perl
-/// 5.32) is the oldest checked to agree.
+/// installs a top-level README.pod; 7.44 (perl 5.32) is the oldest checked to agree.
 const MIN_EUMM: &str = "7.44";
 
 /// The $VERSION of the first ExtUtils/MakeMaker.pm in `dirs` (@INC order)
@@ -100,7 +99,6 @@ pub struct MmPlan {
     pub exe: Vec<PathBuf>,
     /// `test => { TESTS => ... }`, if given
     pub tests: Option<String>,
-    args: Vec<(String, Lit)>,
 }
 
 /// A Perl literal from the Makefile.PL: a string or number, an array or a hash
@@ -710,7 +708,6 @@ fn mm_plan(dir: &Path, args: Vec<(String, Lit)>) -> Result<MmPlan, String> {
         pm,
         exe,
         tests,
-        args,
     })
 }
 
@@ -892,190 +889,6 @@ fn set_times(
     )
 }
 
-/// MYMETA.json as MakeMaker's `mymeta` makes it from META.json and %WriteMakefileArgs
-pub fn write_mymeta_mm(dir: &Path, plan: &MmPlan) -> bool {
-    let Some(mut m) = std::fs::read_to_string(dir.join("META.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    else {
-        return false;
-    };
-    let hash = |k: &str| -> Option<Value> {
-        get(&plan.args, k).and_then(Lit::hash).map(|h| {
-            Value::Object(
-                h.iter()
-                    .map(|(k, v)| (k.clone(), Value::String(v.str().unwrap_or("").to_string())))
-                    .collect(),
-            )
-        })
-    };
-    let eumm = serde_json::json!({ "ExtUtils::MakeMaker": "0" });
-    let mut runtime = hash("PREREQ_PM");
-    if let Some(v) = get(&plan.args, "MIN_PERL_VERSION")
-        .and_then(Lit::str)
-        .and_then(numify)
-    {
-        let r = runtime.get_or_insert_with(|| {
-            m.pointer("/prereqs/runtime/requires")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({}))
-        });
-        if let Some(o) = r.as_object_mut() {
-            o.insert("perl".into(), Value::String(v));
-        }
-    }
-    let Some(prereqs) = m
-        .as_object_mut()
-        .map(|o| o.entry("prereqs").or_insert_with(|| serde_json::json!({})))
-    else {
-        return false;
-    };
-    let mut set = |phase: &str, v: Value| {
-        if let Some(p) = prereqs.as_object_mut() {
-            let ph = p.entry(phase).or_insert_with(|| serde_json::json!({}));
-            if let Some(o) = ph.as_object_mut() {
-                o.insert("requires".into(), v);
-            }
-        }
-    };
-    set(
-        "configure",
-        hash("CONFIGURE_REQUIRES").unwrap_or_else(|| eumm.clone()),
-    );
-    set(
-        "build",
-        hash("BUILD_REQUIRES").unwrap_or_else(|| eumm.clone()),
-    );
-    if let Some(t) = hash("TEST_REQUIRES") {
-        set("test", t);
-    }
-    if let Some(r) = runtime {
-        set("runtime", r);
-    }
-    camelcase_resources(&mut m);
-    m["dynamic_config"] = Value::from(0);
-    normalize(&mut m);
-    serde_json::to_string_pretty(&m)
-        .ok()
-        .is_some_and(|j| std::fs::write(dir.join("MYMETA.json"), j + "\n").is_ok())
-}
-
-/// What CPAN::Meta's conversion to a v2 struct does to META.json, in the parts that come up:
-/// a dotted version in the prereqs becomes a normal one ("1.1.0" -> "v1.1.0", "v1.2" ->
-/// "v1.2.0"), and a repository's missing type comes from its URL (git, svn)
-fn normalize(m: &mut Value) {
-    if let Some(p) = m.get_mut("prereqs").and_then(Value::as_object_mut) {
-        for phase in p.values_mut().filter_map(Value::as_object_mut) {
-            for rel in phase.values_mut().filter_map(Value::as_object_mut) {
-                for v in rel.values_mut() {
-                    if let Some(n) = v.as_str().and_then(dotted_normal) {
-                        *v = Value::String(n);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(r) = m
-        .pointer_mut("/resources/repository")
-        .and_then(Value::as_object_mut)
-        && !r.contains_key("type")
-        && let Some(url) = r.get("url").and_then(Value::as_str)
-    {
-        for t in ["git", "svn"] {
-            if url.starts_with(t) {
-                r.insert("type".into(), Value::String(t.into()));
-                break;
-            }
-        }
-    }
-}
-
-/// MakeMaker's _fix_metadata_before_conversion: a custom resource key that META 1.4 wouldn't
-/// take (custom_1: letters and _ only, at least one capital) loses its other characters,
-/// then gets a capital first letter if it still needs one; if neither helps, it goes
-fn camelcase_resources(m: &mut Value) {
-    let custom_1 = |k: &str| {
-        !k.is_empty()
-            && k.chars().all(|c| c.is_ascii_alphabetic() || c == '_')
-            && k.chars().any(|c| c.is_ascii_uppercase())
-    };
-    let Some(r) = m.get_mut("resources").and_then(Value::as_object_mut) else {
-        return;
-    };
-    let bad: Vec<String> = r
-        .keys()
-        .filter(|k| {
-            !matches!(
-                k.as_str(),
-                "license" | "homepage" | "bugtracker" | "repository"
-            ) && !custom_1(k)
-        })
-        .cloned()
-        .collect();
-    for k in bad {
-        let v = r.remove(&k).unwrap();
-        let mut n: String = k
-            .chars()
-            .filter(|c| c.is_ascii_alphabetic() || *c == '_')
-            .collect();
-        if !custom_1(&n) {
-            let mut c = n.chars();
-            n = c
-                .next()
-                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
-                .unwrap_or_default();
-        }
-        if custom_1(&n) {
-            r.insert(n, v);
-        }
-    }
-}
-
-/// version->parse($v)->normal for a dotted version ("v1.2", "1.2.3"); None for a decimal
-fn dotted_normal(v: &str) -> Option<String> {
-    let (lead_v, body) = match v.strip_prefix('v') {
-        Some(b) => (true, b),
-        None => (false, v),
-    };
-    let parts: Vec<&str> = body.split('.').collect();
-    if !(lead_v || parts.len() >= 3)
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
-    {
-        return None;
-    }
-    let mut nums: Vec<u64> = parts
-        .iter()
-        .map(|p| p.parse().ok())
-        .collect::<Option<_>>()?;
-    while nums.len() < 3 {
-        nums.push(0);
-    }
-    Some(format!(
-        "v{}",
-        nums.iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(".")
-    ))
-}
-
-/// MYMETA.json as Module::Build::Tiny's Build_PL makes it: META with dynamic_config 0
-pub fn write_mymeta_mbt(dir: &Path) -> bool {
-    let Some(mut m) = std::fs::read_to_string(dir.join("META.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    else {
-        return false;
-    };
-    m["dynamic_config"] = Value::from(0);
-    normalize(&mut m);
-    serde_json::to_string_pretty(&m)
-        .ok()
-        .is_some_and(|j| std::fs::write(dir.join("MYMETA.json"), j + "\n").is_ok())
-}
-
 /// After the static build of a Module::Build::Tiny dist: the modes its pm_to_blib and
 /// make_executable leave (0444, x kept, for modules; 0555 for scripts)
 pub fn mbt_modes(dir: &Path, dist_name: &str) -> std::io::Result<()> {
@@ -1235,11 +1048,6 @@ WriteMakefile(%WriteMakefileArgs);
             assert_eq!(numify(a).as_deref(), Some(b), "{a}");
         }
         assert_eq!(numify("v5.10"), None);
-        assert_eq!(dotted_normal("1.1.0").as_deref(), Some("v1.1.0"));
-        assert_eq!(dotted_normal("v1.2").as_deref(), Some("v1.2.0"));
-        assert_eq!(dotted_normal("v1.02.3").as_deref(), Some("v1.2.3"));
-        assert_eq!(dotted_normal("1.2"), None);
-        assert_eq!(dotted_normal("1.2_3"), None);
         assert!(eumm_ok(Some("7.70")));
         assert!(eumm_ok(Some("7.44")));
         assert!(!eumm_ok(Some("7.1002")));

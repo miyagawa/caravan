@@ -2259,11 +2259,11 @@ impl Engine {
             }
             Some(crate::static_guess::Guess::Mbt) => {
                 w.job.chat("Installing statically (guess): a plain Module::Build::Tiny Build.PL\n");
-                crate::static_guess::write_mymeta_mbt(&dir)
+                crate::static_install::write_mymeta(&dir)
             }
-            Some(crate::static_guess::Guess::MakeMaker(plan)) => {
+            Some(crate::static_guess::Guess::MakeMaker(_)) => {
                 w.job.chat("Installing statically (guess): Dist::Zilla's [MakeMaker] Makefile.PL\n");
-                crate::static_guess::write_mymeta_mm(&dir, plan)
+                crate::static_install::write_mymeta(&dir)
             }
         };
         w.job.ok(if ok { "OK" } else { "N/A" });

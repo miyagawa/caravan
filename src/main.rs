@@ -1934,11 +1934,11 @@ fn debug_main(args: &[String]) -> ExitCode {
                 let r = match static_guess::guess(dir, &meta) {
                     Err(e) => Err(std::io::Error::other(format!("no guess: {e}"))),
                     Ok(static_guess::Guess::Mbt) => {
-                        static_guess::write_mymeta_mbt(dir);
+                        static_install::write_mymeta(dir);
                         static_install::build(dir, &meta, &perl.path, perl.cfg("startperl")).and_then(|_| static_guess::mbt_modes(dir, &meta.name))
                     }
                     Ok(static_guess::Guess::MakeMaker(plan)) => {
-                        static_guess::write_mymeta_mm(dir, &plan);
+                        static_install::write_mymeta(dir);
                         let fixin = static_guess::Fixin { startperl: perl.cfg("startperl"), sharpbang: perl.cfg("sharpbang"), perlpath: perl.cfg("perlpath") };
                         let mut real = |files: &[std::path::PathBuf]| -> std::io::Result<()> {
                             let st = std::process::Command::new(&perl.path).args(["-MExtUtils::MY", "-e", "MY->fixin(@ARGV)"]).args(files).current_dir(dir).status()?;
