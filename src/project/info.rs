@@ -8,6 +8,16 @@
 use super::*;
 use crate::info::{By, Core, Dist, Have, Info, Latest, Provided, Req, Source};
 
+/// `caravan info`'s arguments
+pub(crate) struct InfoArgs {
+    pub(crate) module: String,
+    pub(crate) all: bool,
+    pub(crate) outdated: bool,
+    pub(crate) dev: bool,
+    pub(crate) path: bool,
+    pub(crate) json: bool,
+}
+
 /// What the project has for the module
 enum Subject<'a> {
     /// a dist the snapshot pins (or, with no snapshot, the walk found), and its build
@@ -18,10 +28,8 @@ enum Subject<'a> {
 
 impl App {
     /// `caravan info [--all] [--outdated [--dev]] [--path] [--json] MODULE`
-    pub(super) fn cmd_info(&self, args: &[String]) -> Result<()> {
-        let flag = |f: &str| args.iter().any(|a| a == f);
-        let (all, outdated, dev, path, json) = (flag("--all"), flag("--outdated"), flag("--dev"), flag("--path"), flag("--json"));
-        let arg = args.iter().find(|a| !a.starts_with('-')).ok_or_else(|| anyhow!("Usage: caravan info Module\n"))?;
+    pub(super) fn cmd_info(&self, args: &InfoArgs) -> Result<()> {
+        let &InfoArgs { module: ref arg, all, outdated, dev, path, json } = args;
         let module = crate::target::module_file(arg).into_owned();
         if !crate::module_name::is_package(&module) {
             let msg = if arg.contains(['@', '<', '>', '=', '~', '!']) {

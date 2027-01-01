@@ -259,17 +259,6 @@ impl Runner {
         crate::print_error(msg);
         Ok(127)
     }
-
-    pub(super) fn run(&self, cmd: &[String]) -> Result<u8> {
-        let Some(mut c) = self.command(cmd) else { return Ok(0) };
-        match c.status() {
-            Ok(st) => Ok(st.code().map(|c| c as u8).unwrap_or(1)),
-            Err(e) => {
-                eprintln!("Can't exec: {e}");
-                Ok(255)
-            }
-        }
-    }
 }
 
 /// Whether a command is a perl: `perl`, `perl5`, `perl5.34.1`, by name or path.

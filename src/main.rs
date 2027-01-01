@@ -64,6 +64,7 @@ mod version;
 
 use clap::{Parser, Subcommand};
 use context::Ctx;
+use project::ProjectCommand;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -764,14 +765,16 @@ impl Started {
 /// `caravan add` outside a project: start one here when the directory allows it, and take it
 /// back if the add fails
 fn add_main(args: Vec<String>, pp: Option<bool>) -> ExitCode {
-    // `caravan add --version`: the version, wherever the option is, and nothing started
+    // `caravan add --version` is a usage error with no project too, and starts none
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
-        return project::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
+        let (args, level) = project::take_level(args);
+        return project::run_at(Ctx::default(), level, project::parse_add(&Ctx::default(), &args));
     }
     // local SOURCEs are where caravan was started from; the add runs from the project's root
     let args = absolute_sources(args);
     // -q and -v first: what starting a project says follows them
-    project::set_main_cli_verbosity(&args);
+    let (args, level) = project::take_level(args);
+    event::set_verbosity(level);
     let named = project_state::named().is_some();
     let started = if !named && find_project().is_none() && can_start_project() {
         // arguments that would fail the add leave no project behind
@@ -789,7 +792,10 @@ fn add_main(args: Vec<String>, pp: Option<bool>) -> ExitCode {
         None
     };
     let guard = started.as_ref().map(Started::on_signal);
-    let code = in_project("add", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("add".to_string()).chain(args).collect()));
+    let code = in_project("add", true, |c| {
+        let cmd = project::parse_add(&c, &args);
+        project::run_at(with_pure_perl(c, pp), level, cmd)
+    });
     drop(guard);
     if let Some(s) = started
         && code != ExitCode::SUCCESS
@@ -854,6 +860,16 @@ fn in_project(cmd: &str, chdir: bool, f: impl FnOnce(Ctx) -> ExitCode) -> ExitCo
         Ok(ctx) => f(ctx),
         Err(code) => code,
     }
+}
+
+/// A command with no option of its own but -q, -v and --pure-perl, in the project
+fn edit_project(name: &str, args: Vec<String>, parse: fn(&[String]) -> anyhow::Result<ProjectCommand>) -> ExitCode {
+    if let Err(code) = refuse_test(name, &args, true) {
+        return code;
+    }
+    let (args, pp) = take_pure_perl(args);
+    let (args, level) = project::take_level(args);
+    in_project(name, true, |c| project::run_at(with_pure_perl(c, pp), level, parse(&args)))
 }
 
 /// `caravan exec --help`: the command's own first argument (`caravan exec -- prog --help` runs prog)
@@ -1201,16 +1217,6 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         None
     };
     ctx.opts = project::ProjectOpts { jobs: a.jobs, show_logs, features, with_test: a.with_test, with_develop: a.with_develop, pure_perl, choose_pure_perl: true };
-    let mut args = vec!["install".to_string()];
-    if a.quiet {
-        args.push("-q".into());
-    }
-    for _ in 0..a.verbose {
-        args.push("-v".into());
-    }
-    if a.frozen {
-        args.push("--frozen".into());
-    }
     if a.cached {
         if !std::path::Path::new("vendor/cache/modules/02packages.details.txt.gz").exists() {
             print_error("caravan install --cached needs vendor/cache; run `caravan package` where the project installs");
@@ -1222,7 +1228,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     if a.local {
         ctx.rollout_local = true;
     }
-    project::run_from_main_cli(ctx, args)
+    project::run_at(ctx, event::Verbosity::from_flags(a.quiet, a.verbose), Ok(ProjectCommand::Install { frozen: a.frozen }))
 }
 
 /// The project this directory is in, by its parents alone, whatever --cpanfile names
@@ -1579,95 +1585,40 @@ fn real_main() -> ExitCode {
                 c.package_cached = true;
                 sources::restrict(&sources::Sources::new(sources::Mode::Offline, None));
             }
-            project::run_from_main_cli(c, vec!["package".into()])
+            project::run(c, ProjectCommand::Package)
         }),
-        Command::List { outdated, dev, .. } => in_project("list", true, |c| {
-            let mut a = vec!["list".to_string()];
-            if outdated {
-                a.push("--outdated".into());
-            }
-            if dev {
-                a.push("--dev".into());
-            }
-            project::run_from_main_cli(c, a)
-        }),
+        Command::List { outdated, dev, .. } => in_project("list", true, |c| project::run(c, if outdated { ProjectCommand::ListOutdated { dev } } else { ProjectCommand::List })),
         Command::Audit { test, no_test, .. } | Command::Audit { cmd: Some(AuditCommand::Fix { test, no_test, .. }), .. } if test || no_test => {
             print_error(no_install_tests("audit fix"));
             ExitCode::from(2)
         }
-        // the project side takes them as arguments: --ack ID --reason TEXT [--until DATE]
-        // first, or --fix [--force]
-        Command::Audit { cmd: Some(AuditCommand::Ack { id, reason, until, offline, .. }), .. } => in_project("audit ack", true, |c| {
-            let mut a: Vec<String> = ["audit", "--ack", &id, "--reason", &reason].map(String::from).to_vec();
-            if let Some(u) = until {
-                a.extend(["--until".to_string(), u]);
-            }
-            if offline {
-                a.push("--offline".into());
-            }
-            project::run_from_main_cli(c, a)
-        }),
-        Command::Audit { cmd: Some(AuditCommand::Fix { force, .. }), .. } => in_project("audit fix", true, |c| {
-            let mut a = vec!["audit".to_string(), "--fix".to_string()];
-            if force {
-                a.push("--force".into());
-            }
-            project::run_from_main_cli(c, a)
-        }),
-        Command::Audit { json, short, offline, fix, force, .. } => in_project("audit", true, |c| {
-            let mut a = vec!["audit".to_string()];
-            if fix {
-                a.push("--fix".into());
-            }
-            if force {
-                a.push("--force".into());
-            }
-            if json {
-                a.push("--json".into());
-            }
-            if short {
-                a.push("--short".into());
-            }
-            if offline {
-                a.push("--offline".into());
-            }
-            project::run_from_main_cli(c, a)
-        }),
+        Command::Audit { cmd: Some(AuditCommand::Ack { id, reason, until, offline, .. }), .. } => in_project("audit ack", true, |c| project::run(c, ProjectCommand::AuditAck { id, reason, until, offline })),
+        Command::Audit { cmd: Some(AuditCommand::Fix { force, .. }), .. } => in_project("audit fix", true, |c| project::run(c, ProjectCommand::AuditFix { force })),
+        Command::Audit { fix: true, force, .. } => in_project("audit", true, |c| project::run(c, ProjectCommand::AuditFix { force })),
+        Command::Audit { json, short, offline, .. } => in_project("audit", true, |c| project::run(c, ProjectCommand::Audit { json, short, offline })),
         Command::TestDeps { args } if wants_help(&args) => help::print_for(&["test-deps"], &args),
         Command::Diff { args } if wants_help(&args) => help::print_for(&["diff"], &args),
-        Command::TestDeps { args } => in_project("test-deps", true, |c| project::run_from_main_cli(c, std::iter::once("test-deps".to_string()).chain(args).collect())),
+        Command::TestDeps { args } => in_project("test-deps", true, |c| {
+            let (args, level) = project::take_level(args);
+            let cmd = project::TestDepsArgs::parse(&c, &args).map(ProjectCommand::TestDeps);
+            project::run_at(c, level, cmd)
+        }),
         Command::Diff { args } => {
             let two_files = args.iter().filter(|a| !a.starts_with('-')).count() == 2;
             let args = absolute_diff_files(args);
-            let argv = std::iter::once("diff".to_string()).chain(args).collect();
+            let run = |c| project::run_at(c, event::Verbosity::Normal, project::DiffArgs::parse(&args).map(ProjectCommand::Diff));
             // two snapshot files need no project
             if two_files && find_project().is_none() {
-                return project::run_from_main_cli(Ctx::default(), argv);
+                return run(Ctx::default());
             }
-            in_project("diff", true, |c| project::run_from_main_cli(c, argv))
+            in_project("diff", true, run)
         }
-        Command::Tree { module, invert, .. } => in_project("tree", true, |c| {
-            let mut a = vec!["tree".to_string()];
-            a.extend(module);
-            if invert {
-                a.push("--invert".into());
-            }
-            project::run_from_main_cli(c, a)
-        }),
+        Command::Tree { module, invert, .. } => in_project("tree", true, |c| project::run(c, ProjectCommand::Tree { module, invert })),
         Command::Info { module, all, outdated, dev, path, json, .. } => {
             perls::READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
-            in_project("info", true, |c| {
-            let mut a = vec!["info".to_string()];
-            for (on, flag) in [(all, "--all"), (outdated, "--outdated"), (dev, "--dev"), (path, "--path"), (json, "--json")] {
-                if on {
-                    a.push(flag.into());
-                }
-            }
-            a.push(module);
-            project::run_from_main_cli(c, a)
-            })
+            in_project("info", true, |c| project::run(c, ProjectCommand::Info(project::InfoArgs { module, all, outdated, dev, path, json })))
         }
-        Command::Look { module, .. } => in_project("look", true, |c| project::run_from_main_cli(c, vec!["look".into(), module])),
+        Command::Look { module, .. } => in_project("look", true, |c| project::run(c, ProjectCommand::Look { module })),
         Command::Add { args } if wants_help(&args) => help::print_for(&["add"], &args),
         Command::Remove { args } if wants_help(&args) => help::print_for(&["remove"], &args),
         Command::Update { args } if wants_help(&args) => help::print_for(&["update"], &args),
@@ -1679,34 +1630,16 @@ fn real_main() -> ExitCode {
             let (args, pp) = take_pure_perl(args);
             add_main(args, pp)
         }
-        Command::Remove { args } => {
-            if let Err(code) = refuse_test("remove", &args, true) {
-                return code;
-            }
-            let (args, pp) = take_pure_perl(args);
-            in_project("remove", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("remove".to_string()).chain(args).collect()))
-        }
-        Command::Update { args } => {
-            if let Err(code) = refuse_test("update", &args, true) {
-                return code;
-            }
-            let (args, pp) = take_pure_perl(args);
-            in_project("update", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("update".to_string()).chain(args).collect()))
-        }
-        Command::Prune { args } => {
-            if let Err(code) = refuse_test("prune", &args, true) {
-                return code;
-            }
-            let (args, pp) = take_pure_perl(args);
-            in_project("prune", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("prune".to_string()).chain(args).collect()))
-        }
+        Command::Remove { args } => edit_project("remove", args, project::parse_remove),
+        Command::Update { args } => edit_project("update", args, project::parse_update),
+        Command::Prune { args } => edit_project("prune", args, project::parse_prune),
         Command::Exec { args } if is_help(&args) => help::print_for(&["exec"], &args),
         Command::Run { args } if run_is_help(&args) => help::print_for(&["run"], &args),
         Command::Exec { args } if args.iter().all(|a| a == "--") => {
             print_error("caravan exec needs a command: caravan exec -- COMMAND [ARGS...]");
             ExitCode::from(2)
         }
-        Command::Exec { args } => in_project("exec", false, |c| project::run_from_main_cli(c, std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
+        Command::Exec { args } => in_project("exec", false, |c| project::run(c, ProjectCommand::Exec { argv: args.into_iter().skip_while(|a| a == "--").collect() })),
         Command::Run { args } => {
             let r = match script::parse(args) {
                 Ok(r) => r,
@@ -1813,7 +1746,7 @@ fn real_main() -> ExitCode {
                 return script::run_layered(&ctx, r);
             }
             let perl = r.rest.first().map(|t| script::perl_for(t, false)).unwrap_or_default();
-            project::run_from_main_cli(ctx, ["exec".to_string()].into_iter().chain(perl).chain(r.rest).collect())
+            project::run(ctx, ProjectCommand::Exec { argv: perl.into_iter().chain(r.rest).collect() })
         }
         Command::Lib { cmd } => libs::main(cmd),
         Command::Tool { cmd } => tool::main(cmd),

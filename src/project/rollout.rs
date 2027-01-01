@@ -343,7 +343,7 @@ impl App {
         make_scratch(&tmp, "tmp")?;
         let archname = self.perl().archname.clone();
         use crate::event::RolloutLines;
-        let lines = if self.verbose { RolloutLines::Each } else { RolloutLines::Count };
+        let lines = if crate::event::verbose_steps() { RolloutLines::Each } else { RolloutLines::Count };
         // as Carmel's rollout: ExtUtils::Install from each artifact, no packlists
         let layout = crate::store::Layout::base(&tmp, &archname);
         let jobs: Vec<crate::store::Rollout> = arts

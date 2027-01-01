@@ -1,5 +1,5 @@
 //! The project a main CLI command works on, and how it installs: one value per install,
-//! handed to `project::run_from_main_cli` and down from there, instead of process-wide settings.
+//! handed to `project::run_at` and down from there, instead of process-wide settings.
 //! A process can run more than one install (`caravan run` installs the project, then the
 //! environment `--with` adds on top of it; a script's environment; a tool's), each with
 //! its own.

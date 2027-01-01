@@ -4,7 +4,7 @@ use super::*;
 use anyhow::Context as _;
 
 /// `caravan test-deps`' arguments
-pub(super) struct TestDepsArgs {
+pub(crate) struct TestDepsArgs {
     jobs: usize,
     /// the modules or dists to test; empty: all
     only: Vec<String>,
@@ -16,7 +16,7 @@ pub(super) struct TestDepsArgs {
 impl TestDepsArgs {
     /// Err: a usage error. Read before anything is installed, so a mistyped option
     /// changes nothing.
-    pub(super) fn parse(ctx: &Ctx, args: &[String]) -> Result<TestDepsArgs> {
+    pub(crate) fn parse(ctx: &Ctx, args: &[String]) -> Result<TestDepsArgs> {
         let mut jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let mut only: Vec<String> = vec![];
         let mut frozen = false;
@@ -52,8 +52,8 @@ impl TestDepsArgs {
 impl App {
     /// Run the test suites of the selected features' dependencies with the project's
     /// versions, and the test requirements they need on top, resolved for the run.
-    pub(super) fn cmd_test_deps(&self, args: &[String]) -> Result<()> {
-        let TestDepsArgs { jobs, only, frozen, timeout } = TestDepsArgs::parse(&self.ctx, args)?;
+    pub(super) fn cmd_test_deps(&self, args: TestDepsArgs) -> Result<()> {
+        let TestDepsArgs { jobs, only, frozen, timeout } = args;
 
         let locks = self.ctx.lock_test_deps();
         // the suites: the selected features' requirements and what they need to configure,
@@ -251,7 +251,7 @@ impl App {
         if let Some(g) = self.pinned_test_graph()? {
             return Ok(g);
         }
-        self.again().cmd_install(&[])?;
+        self.again().cmd_install()?;
         self.reload_repo();
         match self.pinned_test_graph()? {
             Some(g) => Ok(g),
