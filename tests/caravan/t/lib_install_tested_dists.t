@@ -53,7 +53,7 @@ ok !installed_version($lib, "Caravan-RepFail"), "Caravan-RepFail isn't";
 
 my $log = $app->build_log;
 my ($header) = split /\n/, $app->run_dir->child("build.log")->slurp;
-like $header, qr/^caravan \(caravan\) \d+\.\d+\.\d+\S* on perl 5\.\d+ built for \S+$/, "caravan's own first line";
+like $header, qr/^caravan \d+\.\d+\.\d+\S* on perl 5\.\d+ built for \S+$/, "caravan's own first line";
 my @dists = qw(Caravan-RepA-1.0 Caravan-RepB-1.0 Caravan-RepC-1.0 Caravan-RepFail-1.0);
 for my $d (@dists) {
     like $log, qr/^Fetching file:\S+\/C\/CA\/CARAVANTEST\/\Q$d\E\.tar\.gz$/m, "${d}'s url";

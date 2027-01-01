@@ -712,7 +712,7 @@ impl Engine {
             cpanfile_requirements: Mutex::new(None),
         };
         e.log.chat(&format!(
-            "caravan ({}) {} on perl {} built for {}\nWork directory is {}\n{}",
+            "{} {} on perl {} built for {}\nWork directory is {}\n{}",
             crate::NAME,
             env!("CARGO_PKG_VERSION"),
             e.perl.version,

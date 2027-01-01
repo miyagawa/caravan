@@ -709,7 +709,7 @@ Anything an alias doesn't take is refused with exit 2 and a message naming the m
 
 | Alias | Becomes |
 |---|---|
-| `cpanm [-l DIR \| -L DIR] TARGET...` | `caravan lib install --test [-l DIR \| -L DIR] TARGET...` (`-n` drops `--test`; `-f` adds `--reinstall`, and `-f` when tests run; `-v` is `-vv`, `-q` is `-q`). With no targets and stdin not a terminal, the targets are read from stdin (`cpan-outdated -p \| cpanm`) |
+| `cpanm [-l DIR \| -L DIR] TARGET...` | `caravan lib install --test [-l DIR \| -L DIR] TARGET...` (`-n` drops `--test`; `-f` adds `--reinstall`, and `-f` when tests run; cpanm's levels go one up: with neither `-v` nor `-q` it adds `-v`, `-q` adds nothing, and `-v`, which wins over `-q`, is `-vv`). With no targets and stdin not a terminal, the targets are read from stdin (`cpan-outdated -p \| cpanm`) |
 | `cpanm --installdeps .` | `caravan install` (`-L local` adds `--local`; `--cpanfile FILE` and `--with-develop` pass on; `-n` and `--notest` are accepted, and no tests run either way) |
 | `cpm install [-L DIR \| -g] MODULE...` | `caravan lib install -L DIR` (`local` by default; `-g`: the site library) |
 | `cpm install` (no modules) | `caravan install --local` (`--cpanfile`, `--with-test`, `--with-develop` pass on; `--no-test` is accepted, `--test` refused: `caravan test-deps` runs the suites) |

@@ -73,6 +73,10 @@ sub _installs_to_site {
     return 1;
 }
 
+# Set (local) to run cpanm with only the options given: no -q, and no --reinstall for the
+# real cpanm, for a test of what each verbosity prints
+our $AS_GIVEN;
+
 sub run {
     my @args = @_;
 
@@ -97,6 +101,7 @@ sub run {
         @notest = $ENV{TEST} ? ("--no-notest") : ("--notest");
         @flags = ("--quiet", "--reinstall");
     }
+    @flags = () if $AS_GIVEN;
     my @cmd = Caravan::Test::tool_cmd('cpanm', perl => $^X);
 
     local $ENV{PERL5LIB} = Caravan::Test::clean_perl5lib();
