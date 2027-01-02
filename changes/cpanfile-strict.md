@@ -1,0 +1,1 @@
+- Fixed a bug where a cpanfile was read more loosely than Module::CPANfile reads it. Caravan now reads it under `strict refs`, and checks `feature`'s arguments. If a feature is declared twice, it's one feature.

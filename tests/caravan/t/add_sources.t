@@ -26,7 +26,7 @@ system("tar", "-C", $dir->child('build'), "-czf", $dir->child('vendor/Caravan-Te
 
 $app->write_cpanfile("# deps\n");
 $app->run_ok("add", "Caravan::Test::Src\@./vendor/Caravan-Test-Src-1.tar.gz");
-is $dir->child('cpanfile')->slurp, "# deps\nrequires 'Caravan::Test::Src', url => 'file:vendor/Caravan-Test-Src-1.tar.gz';\n", "url relative to the cpanfile";
+is $dir->child('cpanfile')->slurp, "# deps\nrequires 'Caravan::Test::Src', path => 'vendor/Caravan-Test-Src-1.tar.gz';\n", "path relative to the cpanfile";
 $app->run_ok("exec", "perl", "-MCaravan::Test::Src", "-e", 'print $Caravan::Test::Src::VERSION');
 is $app->stdout, "1";
 

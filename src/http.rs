@@ -116,7 +116,9 @@ fn windows_url_path(path: &str) -> String {
 
 /// A path %-encoded for a url, as URI::file encodes it: what isn't a letter, a digit or one
 /// of `-._~!$&'()*+,=:@/` (so a space, `%`, `?`, `#`, `;` and non-ASCII bytes are). On
-/// Windows the path's `\` are the url's `/`.
+/// Windows the path's `\` are the url's `/`. (Only `file_url` uses it now, and on unix only:
+/// Windows' tests keep its Windows form.)
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn encode_path(path: &Path) -> String {
     #[cfg(unix)]
     let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();

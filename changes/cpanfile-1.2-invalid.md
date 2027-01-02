@@ -1,0 +1,6 @@
+- Changed how Caravan reads a cpanfile where the draft calls it invalid. Caravan now stops with an error naming the line, where it used to pick one silently:
+  - a module whose requirements give it different sources or options;
+  - a requirement with two sources, `ref` without `git`, or `mirror` with `url`, `git` or `path`;
+  - `mirror` with more than one URL. Write one `mirror` line for each.
+  - `feature` or another `osname` inside an `osname` block. Write the `osname` block inside the feature, and give the platforms in one `osname`.
+  - `mirror` inside an `on`, `feature`, `osname` or `mirror` block. Write it at the top level of the cpanfile.

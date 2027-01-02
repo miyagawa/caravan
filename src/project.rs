@@ -1370,13 +1370,14 @@ impl App {
                     (Some(d), Some(f)) => d.join(f),
                     _ => abs,
                 };
-                // `file:patches/x.tar.gz`, relative, as URI::file reads it (`file://patches/x`
-                // would name a host); outside the project, `file:///abs/path`; %-encoded
+                // `path => 'patches/x.tar.gz'`, relative to the cpanfile, with `/` on every OS;
+                // outside the project, the absolute path
                 let rel = match abs.strip_prefix(&base) {
-                    Ok(r) => format!("file:{}", crate::http::encode_path(r)),
-                    Err(_) => crate::http::file_url(&abs),
+                    Ok(r) if r.as_os_str().is_empty() => ".".to_string(),
+                    Ok(r) => crate::cpanfile::slash_path(r),
+                    Err(_) => crate::cpanfile::slash_path(&abs),
                 };
-                vec![("url".into(), rel)]
+                vec![("path".into(), rel)]
             }
         };
         Ok(crate::cpanfile_edit::Spec { module, version: None, opts, keep_source: false })
@@ -2028,8 +2029,8 @@ impl App {
     }
 
     /// The cpanfile's requires (runtime, test and develop, every feature's, as `requirements`)
-    /// when perl runs it on the OSes other than this one (darwin, linux, MSWin32): what a
-    /// cpanfile that branches on `$^O` asks for elsewhere. One perl evaluates them all. Not
+    /// when perl runs it on the OSes other than this one (darwin, linux, MSWin32), and in its
+    /// `osname` blocks for other platforms: what the cpanfile asks for elsewhere. One perl evaluates them all. Not
     /// what it requires here as well: this machine resolved those.
     fn other_os_requirements(&self) -> Vec<(String, String)> {
         let here = self.perl().cfg("osname");
@@ -2045,19 +2046,31 @@ impl App {
 
     /// What the cpanfile at `path` requires (runtime, test and develop, every feature's) on
     /// each OS: this one first, then the others of darwin, linux and MSWin32. One perl
-    /// evaluates them all; an OS whose evaluation fails is left out.
+    /// evaluates them all; an OS whose evaluation fails is left out. Then each `osname` block
+    /// for another platform, labelled `osname NAMES`, whatever platforms it names.
     fn requirements_by_os(&self, path: &Path) -> Vec<OsRequirements> {
         let perl = self.perl();
         let here = perl.cfg("osname");
         let os: Vec<&str> = std::iter::once(here).chain(["darwin", "linux", "MSWin32"].into_iter().filter(|o| *o != here)).collect();
         let Ok(evals) = CpanFile::load_for_os(path, &perl.path, &os) else { return vec![] };
+        let phases = |prereqs: &crate::meta::Prereqs| -> Vec<(String, String)> {
+            ["runtime", "test", "develop"].into_iter().filter_map(|phase| prereqs.get(phase, "requires")).flat_map(|m| m.iter().map(|(m, r)| (m.clone(), r.clone()))).collect()
+        };
         let requires = |cf: &CpanFile| -> Vec<(String, String)> {
             let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).collect();
             // a conflict here is this OS's too, and reported where it's resolved
             let Ok(prereqs) = cf.prereqs_with(&feats) else { return vec![] };
-            ["runtime", "test", "develop"].into_iter().filter_map(|phase| prereqs.get(phase, "requires")).flat_map(|m| m.iter().map(|(m, r)| (m.clone(), r.clone()))).collect()
+            phases(&prereqs)
         };
-        evals.iter().map(|(o, cf)| (o.clone(), requires(cf))).collect()
+        let mut all: Vec<OsRequirements> = evals.iter().map(|(o, cf)| (o.clone(), requires(cf))).collect();
+        // the osname blocks for other platforms, as this OS's evaluation records them: every
+        // platform they name, not only the three evaluated above, and those whose evaluation dies
+        if let Some((_, cf)) = evals.iter().find(|(o, _)| o == here) {
+            for (names, prereqs) in &cf.elsewhere {
+                all.push((format!("osname {}", names.join(",")), phases(prereqs)));
+            }
+        }
+        all
     }
 
     /// lock-test-deps: the old snapshot's test-only entries that another OS needs. A

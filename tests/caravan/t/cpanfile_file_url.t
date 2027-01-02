@@ -37,7 +37,7 @@ is $app->stdout, "1";
 $app->run_in_dir('app', 'add', "Caravan::Test::Ba\@../common/patches/my dists/Caravan-Test-Ba-1.tar.gz");
 is $app->exit_code, 0, "caravan add a path with a space" or diag $app->stderr;
 ok -l $dir->child('app/cpanfile'), "the cpanfile is still a link";
-like $dir->child('common/cpanfile')->slurp, qr{^requires 'Caravan::Test::Ba', url => 'file:patches/my%20dists/Caravan-Test-Ba-1\.tar\.gz';$}m;
+like $dir->child('common/cpanfile')->slurp, qr{^requires 'Caravan::Test::Ba', path => 'patches/my dists/Caravan-Test-Ba-1\.tar\.gz';$}m;
 $app->run_in_dir('app', "exec", "perl", "-MCaravan::Test::Ba", "-e", 'print $Caravan::Test::Ba::VERSION');
 is $app->stdout, "1";
 

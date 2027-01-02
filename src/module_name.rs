@@ -27,9 +27,16 @@ pub fn source_as_name_hint(s: &str) -> Option<String> {
     if git {
         return Some(format!("{s} is a git URL, not a module name. Name the module and give the URL with git:\n  requires 'Your::Module', git => '{s}';\n"));
     }
-    if s.contains("://") || s.starts_with('/') || s.starts_with("./") || s.starts_with("../") || s.starts_with("file:") {
-        let url = if s.contains(':') { s.to_string() } else { format!("file:{s}") };
-        return Some(format!("{s} is a path or URL, not a module name. Name the module and give the archive with url:\n  requires 'Your::Module', url => '{url}';\n"));
+    if s.starts_with('/') || s.starts_with("./") || s.starts_with("../") || (s.starts_with("file:") && !s.starts_with("file://")) {
+        // a file: URL's path as it names it (`%20` is a space), else the path as written
+        let path = match crate::http::file_url_path(s) {
+            Some(Ok(p)) => p.display().to_string(),
+            _ => s.strip_prefix("file:").unwrap_or(s).to_string(),
+        };
+        return Some(format!("{s} is a path, not a module name. Name the module and give the archive or directory with path:\n  requires 'Your::Module', path => '{path}';\n"));
+    }
+    if s.contains("://") {
+        return Some(format!("{s} is a URL, not a module name. Name the module and give the archive with url:\n  requires 'Your::Module', url => '{s}';\n"));
     }
     None
 }
@@ -43,7 +50,9 @@ mod tests {
         for g in ["file:///p/repo.git", "https://github.com/a/b.git", "git@github.com:a/b", "git://host/r"] {
             assert!(source_as_name_hint(g).is_some_and(|h| h.contains("git => ")), "{g}");
         }
-        assert!(source_as_name_hint("/abs/Foo-1.0.tar.gz").is_some_and(|h| h.contains("url => 'file:/abs/Foo-1.0.tar.gz'")));
+        assert!(source_as_name_hint("/abs/Foo-1.0.tar.gz").is_some_and(|h| h.contains("path => '/abs/Foo-1.0.tar.gz'")));
+        assert!(source_as_name_hint("file:vendor/Foo-1.0.tar.gz").is_some_and(|h| h.contains("path => 'vendor/Foo-1.0.tar.gz'")));
+        assert!(source_as_name_hint("file:vendor/My%20Dists/Foo-1.tar.gz").is_some_and(|h| h.contains("path => 'vendor/My Dists/Foo-1.tar.gz'")));
         assert!(source_as_name_hint("https://example.com/Foo-1.0.tar.gz").is_some_and(|h| h.contains("url => 'https://example.com/Foo-1.0.tar.gz'")));
         for m in ["Foo::Bar", "perl", "Foo"] {
             assert!(source_as_name_hint(m).is_none(), "{m}");

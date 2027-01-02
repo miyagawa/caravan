@@ -145,9 +145,9 @@ like $app->stderr, qr{^warning: \S*build/Caravan-Test-Tg-1 doesn't seem to provi
 # ---- caravan add ----------------------------------------------------------------------------
 $app->write_cpanfile("# deps\n");
 $app->run_ok("add", "Caravan::Test::Tg\@./vendor/Caravan-Test-Tg-1.tar.gz");
-is $dir->child('cpanfile')->slurp, "# deps\nrequires 'Caravan::Test::Tg', url => 'file:vendor/Caravan-Test-Tg-1.tar.gz';\n", "MODULE\@./ARCHIVE";
+is $dir->child('cpanfile')->slurp, "# deps\nrequires 'Caravan::Test::Tg', path => 'vendor/Caravan-Test-Tg-1.tar.gz';\n", "MODULE\@./ARCHIVE";
 $app->run_ok("add", "Caravan::Test::Tg\@./build/Caravan-Test-Tg-1");
-like $dir->child('cpanfile')->slurp, qr{^requires 'Caravan::Test::Tg', url => 'file:build/Caravan-Test-Tg-1';$}m, "MODULE\@./DIR";
+like $dir->child('cpanfile')->slurp, qr{^requires 'Caravan::Test::Tg', path => 'build/Caravan-Test-Tg-1';$}m, "MODULE\@./DIR";
 $app->run_ok("exec", "perl", "-MCaravan::Test::Tg", "-e", 'print $Caravan::Test::Tg::VERSION');
 is $app->stdout, "1";
 
@@ -176,11 +176,11 @@ add_error("Caravan::Test::Tg\@lib", qr{lib isn't a version or a source}, "MODULE
 add_error("Try::Tiny\@./build/Caravan-Test-Tg-1", qr{^warning: \S*build/Caravan-Test-Tg-1 doesn't seem to provide Try::Tiny \(it provides Caravan::Test::Tg\)\n(?s:.*)^error: Try::Tiny \(from \S+\) didn't install$}m, "a source that doesn't provide the module");
 $app->run_in_dir('build/Caravan-Test-Tg-1', "add", "Caravan/Test/Tg.pm\@.");
 is $app->exit_code, 0, "add Foo/Bar.pm\@." or diag $app->stderr;
-like $dir->child('cpanfile')->slurp, qr{^requires 'Caravan::Test::Tg', url => 'file:build/Caravan-Test-Tg-1';$}m, "... writes the module's name";
+like $dir->child('cpanfile')->slurp, qr{^requires 'Caravan::Test::Tg', path => 'build/Caravan-Test-Tg-1';$}m, "... writes the module's name";
 unlike $dir->child('cpanfile')->slurp, qr{Tg\.pm}, "... never its file";
 $app->run_in_dir('build/Caravan-Test-Tg-1', "add", "Caravan::Test::Tg\@.");
 is $app->exit_code, 0, "add MODULE\@." or diag $app->stderr;
-like $dir->child('cpanfile')->slurp, qr{^requires 'Caravan::Test::Tg', url => 'file:build/Caravan-Test-Tg-1';$}m, "... the directory, relative to the cpanfile";
+like $dir->child('cpanfile')->slurp, qr{^requires 'Caravan::Test::Tg', path => 'build/Caravan-Test-Tg-1';$}m, "... the directory, relative to the cpanfile";
 $before = $dir->child('cpanfile')->slurp;
 $app->run("add", "--ref", "v1", "Foo");
 isnt $app->exit_code, 0, "no --ref";

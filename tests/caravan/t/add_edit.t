@@ -29,10 +29,23 @@ subtest 'a top-level add after a feature block is top-level' => sub {
     $app->run_ok("install");
     $app->run_ok("add", "Caravan::Test::EdTop@./vendor/Caravan-Test-EdTop-1");
     is $app->dir->child('cpanfile')->slurp,
-      "requires 'Caravan::Test::EdTop', url => 'file:vendor/Caravan-Test-EdTop-1';\nfeature 'opt' => sub {\n    requires 'Caravan::Test::EdOpt', url => 'file:vendor/Caravan-Test-EdOpt-1';\n};\n",
+      "requires 'Caravan::Test::EdTop', path => 'vendor/Caravan-Test-EdTop-1';\nfeature 'opt' => sub {\n    requires 'Caravan::Test::EdOpt', url => 'file:vendor/Caravan-Test-EdOpt-1';\n};\n",
       "not inside the feature";
     $app->run_ok("exec", "perl", "-MCaravan::Test::EdTop", "-e", 'print $Caravan::Test::EdTop::VERSION');
     is $app->stdout, "1", "and loadable";
+};
+
+subtest 'an add goes outside osname and mirror blocks' => sub {
+    my $app = cli();
+    dist($app, $_) for qw(Caravan::Test::EdOs Caravan::Test::EdNew Caravan::Test::EdRt);
+    my $cf = "osname '!NoSuchOS' => sub {\n    on test => sub {\n        requires 'Caravan::Test::EdOs', path => 'vendor/Caravan-Test-EdOs-1';\n    };\n};\n";
+    $app->write_cpanfile($cf);
+    $app->run_ok("install");
+    $app->run_ok("add", "--test", "Caravan::Test::EdNew\@./vendor/Caravan-Test-EdNew-1");
+    is $app->dir->child("cpanfile")->slurp, $cf . "\non 'test' => sub {\n    requires 'Caravan::Test::EdNew', path => 'vendor/Caravan-Test-EdNew-1';\n};\n", "a test requirement in a top-level on block, not the osname block's";
+    $app->run_ok("add", "Caravan::Test::EdOs\@./vendor/Caravan-Test-EdOs-1");
+    like $app->dir->child('cpanfile')->slurp, qr/^requires 'Caravan::Test::EdOs', path => 'vendor\/Caravan-Test-EdOs-1';$/m, "a runtime requirement for every platform, as its own line";
+    like $app->dir->child('cpanfile')->slurp, qr/^        requires 'Caravan::Test::EdOs', path/m, "the osname block's line stays";
 };
 
 subtest 'an add that replaces a requirement says it changes it' => sub {
@@ -53,7 +66,7 @@ subtest 'an add that replaces a requirement says it changes it' => sub {
 subtest 'a line caravan can\'t edit alone is refused, naming it' => sub {
     my $app = cli();
     dist($app, $_) for qw(Caravan::Test::EdA Caravan::Test::EdB);
-    my $cf = "requires 'Caravan::Test::EdA', url => 'file:vendor/Caravan-Test-EdA-1'; requires 'Caravan::Test::EdB', url => 'file:vendor/Caravan-Test-EdB-1';\n";
+    my $cf = "requires 'Caravan::Test::EdA', path => 'vendor/Caravan-Test-EdA-1'; requires 'Caravan::Test::EdB', url => 'file:vendor/Caravan-Test-EdB-1';\n";
     $app->write_cpanfile($cf);
     $app->run_ok("install");
     $app->run("remove", "Caravan::Test::EdB");
@@ -67,7 +80,7 @@ subtest 'remove drops recommends and suggests' => sub {
     my $app = cli();
     dist($app, $_) for qw(Caravan::Test::EdA Caravan::Test::EdB);
     $app->write_cpanfile(<<'CF');
-requires 'Caravan::Test::EdA', url => 'file:vendor/Caravan-Test-EdA-1';
+requires 'Caravan::Test::EdA', path => 'vendor/Caravan-Test-EdA-1';
 requires 'Caravan::Test::EdB', url => 'file:vendor/Caravan-Test-EdB-1';
 recommends 'Caravan::Test::EdB';
 on test => sub {
@@ -76,7 +89,7 @@ on test => sub {
 CF
     $app->run_ok("install");
     $app->run_ok("remove", "Caravan::Test::EdB");
-    is $app->dir->child('cpanfile')->slurp, "requires 'Caravan::Test::EdA', url => 'file:vendor/Caravan-Test-EdA-1';\non test => sub {\n};\n";
+    is $app->dir->child('cpanfile')->slurp, "requires 'Caravan::Test::EdA', path => 'vendor/Caravan-Test-EdA-1';\non test => sub {\n};\n";
 };
 
 subtest 'arguments are checked before a project is started' => sub {
@@ -157,7 +170,7 @@ subtest 'a SOURCE path from a subdirectory' => sub {
     $app->dir->child('sub')->mkpath;
     $app->run_in_dir('sub', "add", "Caravan::Test::EdSub@../vendor/Caravan-Test-EdSub-1");
     is $app->exit_code, 0, "found from where caravan was run" or diag $app->stderr;
-    is $app->dir->child('cpanfile')->slurp, "# deps\nrequires 'Caravan::Test::EdSub', url => 'file:vendor/Caravan-Test-EdSub-1';\n", "written relative to the cpanfile";
+    is $app->dir->child('cpanfile')->slurp, "# deps\nrequires 'Caravan::Test::EdSub', path => 'vendor/Caravan-Test-EdSub-1';\n", "written relative to the cpanfile";
 };
 
 subtest 'add arguments' => sub {

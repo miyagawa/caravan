@@ -163,7 +163,7 @@ pub fn with_spec(spec: &str) -> Result<crate::cpanfile_edit::Spec, String> {
                 (Some(d), Some(f)) => d.join(f),
                 _ => abs,
             };
-            vec![("url".into(), crate::http::file_url(&abs))]
+            vec![("path".into(), crate::cpanfile::slash_path(&abs))]
         }
     };
     Ok(crate::cpanfile_edit::Spec { module: name, version: version.filter(|v| !v.is_empty() && v != "0"), opts, keep_source: false })
@@ -931,7 +931,7 @@ mod tests {
         let l = with_line(&format!("Foo@{}", dir.display())).unwrap();
         let real = if cfg!(unix) { std::fs::canonicalize(&dir).unwrap() } else { dir.clone() };
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(l, format!("requires 'Foo', url => '{}';\n", crate::http::file_url(&real)));
+        assert_eq!(l, format!("requires 'Foo', path => '{}';\n", crate::cpanfile::slash_path(&real)));
         let e = with_line("dist:AUTHOR/Foo-1.0.tar.gz").unwrap_err();
         assert!(e.contains("caravan run --with needs the module name") && e.contains("caravan run --with Its::Module@dist:AUTHOR/Foo-1.0.tar.gz"), "{e}");
         assert!(with_line("Foo@./no-such-dir-here").unwrap_err().contains("no such file or directory"));
