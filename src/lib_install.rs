@@ -196,7 +196,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     // what's installed is a closure of the run's graph: the targets and what they need at
     // run time. Configure/build-only (and misdeclared test) dependencies stay out; a
     // requirement no build of the run provides is satisfied elsewhere (core, or installed)
-    let graph = engine.graph(&report);
+    // `caravan lib installdeps`: the directory's requirements are the roots, not the directory
+    let graph = if a.installdeps { engine.installdeps_graph() } else { engine.graph(&report) };
     let by_path: std::collections::HashMap<&std::path::Path, &store::Artifact> = loaded.iter().map(|a| (a.path.as_path(), a)).collect();
     let node = |i: usize| by_path[graph.nodes[i].0.as_path()];
     let mut by_pkg: std::collections::HashMap<&str, usize> = Default::default();
@@ -206,14 +207,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         }
     }
     let provider = |m: &str| by_pkg.get(m).copied();
-    // `caravan lib installdeps`: what the directory's requirements need at run time, and not
-    // the directory
-    let nodes: Vec<usize> = if a.installdeps {
-        let want: std::collections::HashSet<std::path::PathBuf> = engine.installdeps_closure().into_iter().collect();
-        (0..graph.nodes.len()).filter(|&i| want.contains(&graph.nodes[i].0)).collect()
-    } else {
-        graph.runtime_closure(|_| true, provider)
-    };
+    let nodes = graph.runtime_closure(|_| true, provider);
     // the builds in an order that doesn't depend on which finished first: the first of two
     // dists that install the same file wins (Carton #293)
     let nodes = graph.walk_order(&nodes, provider);

@@ -13,17 +13,18 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 
 my $src = Path::Tiny->tempdir;
 sub dist {
-    my ($name, $version) = @_;
+    my ($name, $version, $configure) = @_;
     (my $module = $name) =~ s/-/::/g;
     (my $path = $module) =~ s{::}{/}g;
     my $dir = $src->child("$name-$version");
     $dir->child("lib/$path.pm")->parent->mkpath;
     $dir->child("lib/$path.pm")->spew("package $module;\nour \$VERSION = '$version';\n1;\n");
-    $dir->child("Makefile.PL")->spew("use ExtUtils::MakeMaker; WriteMakefile(NAME => '$module', VERSION => '$version');\n");
+    $dir->child("Makefile.PL")->spew(($configure ? "use $configure;\n" : "") . "use ExtUtils::MakeMaker; WriteMakefile(NAME => '$module', VERSION => '$version');\n");
+    $dir->child("META.json")->spew(qq({"name":"$name","version":"$version","meta-spec":{"version":2},"prereqs":{"configure":{"requires":{"$configure":"0","ExtUtils::MakeMaker":"0"}}}})) if $configure;
     system("tar", "czf", "$src/$name-$version.tar.gz", "-C", $src, "$name-$version") == 0 or die;
     "$src/$name-$version.tar.gz";
 }
-my @dists = map { dist("Caravan-$_", "0.01") } qw(IdRun IdTest IdDev IdConf IdOther);
+my @dists = ((map { dist("Caravan-$_", "0.01") } qw(IdRun IdTest IdDev IdConf IdOther IdConfOnly)), dist("Caravan-IdNeedsConf", "0.01", "Caravan::IdConfOnly"));
 
 my $pan = Path::Tiny->tempdir;
 {
@@ -121,6 +122,50 @@ subtest 'a cpanfile' => sub {
     is $app->exit_code, 0 or diag $app->stderr;
     is installed_version($app->dir->child("other"), "Caravan-IdOther"), "0.01", "--cpanfile FILE";
     ok !installed_version($app->dir->child("other"), "Caravan-IdRun"), "instead of the checkout's";
+};
+
+subtest "a dependency's configure requirement" => sub {
+    # cold: Caravan-IdNeedsConf is built here, with Caravan::IdConfOnly to configure it
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Caravan::IdNeedsConf';\n");
+    $app->run("lib", "installdeps", "-L", "local", @pan);
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("local"), "Caravan-IdNeedsConf"), "0.01", "the requirement";
+    ok !installed_version($app->dir->child("local"), "Caravan-IdConfOnly"), "not what it needed to configure";
+};
+
+subtest "the cpanfile's mirror" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror 'file://$pan';\nrequires 'Caravan::IdRun';\n");
+    $app->run("lib", "installdeps", "-L", "local");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("local"), "Caravan-IdRun"), "0.01", "is asked";
+};
+
+subtest '--pure-perl' => sub {
+    my $app = cli(clean => 1);
+    $app->write_file("Makefile.PL", $makefile_pl);
+    $app->run("lib", "installdeps", "-L", "local", "--pure-perl", @pan);
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("local"), "Caravan-IdRun"), "0.01";
+    ok $app->dir->child("MYMETA.json")->exists, "Makefile.PL ran in the checkout, not a copy";
+};
+
+subtest 'configure fails' => sub {
+    my $app = cli(clean => 1);
+    $app->write_file("Makefile.PL", "die 'no';\n");
+    # what an earlier run's Makefile.PL wrote isn't what this one needs
+    $app->write_file("MYMETA.json", '{"name":"My-App","version":"1","meta-spec":{"version":2},"prereqs":{"runtime":{"requires":{"Caravan::IdRun":"0"}}}}');
+    $app->run("lib", "installdeps", "-L", "local", @pan);
+    is $app->exit_code, 1, "the install fails";
+    like $app->stderr, qr/Configuring \S+ failed, so its requirements aren't known/, "saying why";
+    ok !$app->dir->child("local")->exists, "nothing installed";
+
+    my $bad = cli(clean => 1);
+    $bad->write_cpanfile("requires foobar;\n");
+    $bad->run("lib", "installdeps", "-L", "local", @pan);
+    is $bad->exit_code, 1, "a cpanfile that doesn't load";
+    unlike $bad->stderr, qr/up to date/;
 };
 
 subtest 'refused' => sub {

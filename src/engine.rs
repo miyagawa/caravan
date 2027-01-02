@@ -403,9 +403,9 @@ pub struct Engine {
     /// `Options::scan_requirements`), and the dists whose configure failed
     scan_reqs: Mutex<HashMap<TaskId, Vec<Dep>>>,
     scan_unconfigured: Mutex<HashSet<TaskId>>,
-    /// `caravan lib installdeps`: what the target directories' requirements need at run time
-    /// (the builds and their runtime closures), which the lib gets
-    installdeps_closure: Mutex<Vec<PathBuf>>,
+    /// `caravan lib installdeps`: what the target directories' requirements resolved to,
+    /// the roots of the graph whose runtime closure the lib gets
+    installdeps_roots: Mutex<Vec<crate::resolve::Resolved>>,
     checks: ArchiveChecks,
     /// the builds `passes_lock` turned down, by directory, with their stamp then
     rejected: Mutex<HashMap<PathBuf, String>>,
@@ -696,7 +696,7 @@ impl Engine {
             scan_nodes: Mutex::new(vec![]),
             scan_reqs: Mutex::new(HashMap::new()),
             scan_unconfigured: Mutex::new(HashSet::new()),
-            installdeps_closure: Mutex::new(vec![]),
+            installdeps_roots: Mutex::new(vec![]),
             checks: ArchiveChecks::default(),
             rejected: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
@@ -1327,7 +1327,7 @@ impl Engine {
             let dir = match dist.dir.clone() {
                 // a pure-Perl build of a directory of the user's: in a clean copy of it, as a
                 // compiled build there left blib/arch with its extension in it
-                Some(d) if self.opts.pure_perl && !d.starts_with(&self.base) && !self.opts.scandeps => {
+                Some(d) if self.opts.pure_perl && !d.starts_with(&self.base) && !self.opts.scandeps && !self.installdeps_root(w.depth) => {
                     let copy = self.base.join(format!(".pure-perl-{}", sanitize(&d.to_string_lossy())));
                     match crate::store::clean_source_copy(&d, &copy) {
                         Ok(()) => Some(copy),
@@ -1786,11 +1786,12 @@ impl Engine {
         let _ = self.picker.cpanfile.set(cf);
     }
 
-    /// Artifacts built or used in this run.
-    /// `caravan lib installdeps`: the builds the target directories' requirements need at run
-    /// time, in the order they were reached
-    pub fn installdeps_closure(&self) -> Vec<PathBuf> {
-        self.installdeps_closure.lock().unwrap().clone()
+    /// `caravan lib installdeps`: the run's graph with the target directories' requirements
+    /// as its roots (their configure, build, test, runtime and, with --with-develop, develop
+    /// ones), not the directories
+    pub fn installdeps_graph(&self) -> crate::resolve::GraphRec {
+        let roots = self.installdeps_roots.lock().unwrap().clone();
+        crate::resolve::GraphRec::from_builds(&self.artifacts(), &self.edges.lock().unwrap(), roots.into_iter())
     }
 
     /// `caravan lib installdeps`, a target (depth 0): its requirements are installed, it isn't
@@ -1806,6 +1807,7 @@ impl Engine {
         (self.opts.scandeps || self.installdeps_root(depth)).then_some(cf).filter(|cf| cf.exists())
     }
 
+    /// Artifacts built or used in this run.
     pub fn artifacts(&self) -> Vec<PathBuf> {
         self.artifacts.lock().unwrap().clone()
     }
@@ -2263,6 +2265,14 @@ impl Engine {
         let st = self.configure_this(job, &dist, &dir, &b.meta, w.depth);
         if !st.configured_ok {
             job.record_failure(&format!("Configuring {}", b.target));
+            // `caravan lib installdeps`: its requirements aren't known (a MYMETA left by an
+            // earlier run isn't them)
+            if self.installdeps_root(w.depth) {
+                if st.cpanfile.is_none() {
+                    job.fail(&format!("Configuring {} failed, so its requirements aren't known. See {} for details.", b.target, self.log.current_path().display()), true);
+                }
+                return Next::Done(w, DepOutcome::Failed);
+            }
         }
         if st.configured_ok
             && let Some(a) = &job.pref
@@ -2469,12 +2479,7 @@ impl Engine {
         if self.installdeps_root(depth) {
             // its requirements are built: what they need at run time goes into the lib, and the
             // target isn't built
-            let mut c = self.installdeps_closure.lock().unwrap();
-            for p in &job.closure {
-                if !c.contains(p) {
-                    c.push(p.clone());
-                }
-            }
+            self.installdeps_roots.lock().unwrap().extend(job.providers.iter().cloned());
             return Next::Done(w, DepOutcome::Satisfied);
         }
 

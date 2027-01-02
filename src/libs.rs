@@ -125,7 +125,7 @@ pub(crate) struct LibInstalldepsArgs {
     /// The checkout, written as a path (./x, ../x, /x, ~/x)
     #[arg(value_name = "DIR", default_value = ".")]
     dir: String,
-    /// Read the requirements from FILE instead of the checkout's cpanfile
+    /// Read the requirements from FILE, not from the checkout's cpanfile, Makefile.PL or Build.PL
     #[arg(long, value_name = "FILE")]
     cpanfile: Option<String>,
     /// Install into the local::lib DIR; the perl's site library counts as installed too
@@ -140,7 +140,7 @@ pub(crate) struct LibInstalldepsArgs {
     /// Also install the develop requirements
     #[arg(long)]
     with_develop: bool,
-    /// Run tests for distributions built during this install
+    /// Run the tests of the dependencies built (the checkout's test requirements are installed either way)
     #[arg(long = "test", short = 't')]
     test: bool,
     /// With -t, install even if tests fail
@@ -451,9 +451,10 @@ fn install(a: LibInstallArgs) -> ExitCode {
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest, use_install_command: a.use_install_command, indexes, pure_perl, dev: a.dev })
 }
 
-/// What `caravan lib installdeps` installs from: the checkout, and the cpanfile named. Err: a
-/// usage error's message
-fn installdeps_target(dir: &str, cpanfile: Option<&str>) -> Result<(crate::engine::Target, Option<PathBuf>), String> {
+/// What `caravan lib installdeps` installs from: the checkout, the cpanfile named, and the
+/// cpanfile it reads (that one, or the checkout's). Err: a usage error's message
+#[allow(clippy::type_complexity)]
+fn installdeps_target(dir: &str, cpanfile: Option<&str>) -> Result<(crate::engine::Target, Option<PathBuf>, Option<PathBuf>), String> {
     let shown = dir;
     let dir = match crate::target::parse_lib(dir)? {
         crate::target::Target::Source(crate::target::Source::Dir(d)) => d,
@@ -479,14 +480,15 @@ fn installdeps_target(dir: &str, cpanfile: Option<&str>) -> Result<(crate::engin
         };
         return Err(format!("{shown} has no cpanfile, Makefile.PL or Build.PL{dzil}"));
     }
-    Ok((crate::engine::Target::typed(shown, crate::target::Target::Source(crate::target::Source::Dir(dir))), cpanfile))
+    let reads = cpanfile.clone().or_else(|| Some(dir.join("cpanfile")).filter(|p| p.is_file()));
+    Ok((crate::engine::Target::typed(shown, crate::target::Target::Source(crate::target::Source::Dir(dir))), cpanfile, reads))
 }
 
 /// `caravan lib installdeps`: the checkout's requirements (its cpanfile, or the MYMETA its
 /// Makefile.PL or Build.PL writes) installed into the lib, as `cpanm --installdeps .` does, and
 /// not the checkout itself
 fn installdeps(a: LibInstalldepsArgs) -> ExitCode {
-    let (target, cpanfile) = match installdeps_target(&a.dir, a.cpanfile.as_deref()) {
+    let (target, cpanfile, reads) = match installdeps_target(&a.dir, a.cpanfile.as_deref()) {
         Ok(t) => t,
         Err(e) => return usage_error(&["lib", "installdeps"], &e),
     };
@@ -515,7 +517,21 @@ fn installdeps(a: LibInstalldepsArgs) -> ExitCode {
         ..Default::default()
     };
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(a.quiet, a.verbose));
-    let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
+    // the command line's and the environment's indexes, then the cpanfile's `mirror` lines and
+    // the indexes its modules name, as a project install takes them (but not caravan.toml's,
+    // which no caravan lib command reads). A cpanfile that doesn't load fails in the install.
+    let cf = reads.and_then(|p| crate::cpanfile::CpanFile::load(&p, None).ok().and_then(|mut cf| cf.absolute_mirrors(&p).ok().map(|()| cf)));
+    let indexes = match cf {
+        Some(cf) => match crate::indexes::for_run(Some(&cf), None) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => crate::indexes::outside_project(),
+    };
+    let indexes = Some(indexes).filter(|s| s.is_custom());
     if let Some(s) = &indexes {
         s.trace();
     }
