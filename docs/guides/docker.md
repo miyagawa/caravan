@@ -96,6 +96,8 @@ ENV CARAVAN_PERL=system
 
 The perl still has to meet the cpanfile's `requires 'perl'`. Without `.perl-version` or `CARAVAN_PERL`, Caravan uses the perl on `PATH`. If that perl doesn't meet `requires 'perl'`, Caravan downloads one that does, into `~/.caravan/perls`.
 
+On Alpine and other musl-based images, Caravan can't download a perl, because the prebuilt perls need glibc. Use an image that has perl, such as `perl:5.42-alpine`, or install it with `apk add perl`. If the project pins a version in `.perl-version`, also set `CARAVAN_PERL=system`.
+
 ## Deploy with Kamal
 
 Kamal builds and runs the image as it is, so it needs no Caravan settings. Point `config/deploy.yml` at the image and the app's port as usual. If another role, such as a cron role, runs a command in the same image, run it under `caravan exec` too.

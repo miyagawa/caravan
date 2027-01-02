@@ -269,6 +269,9 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
     if !crate::sources::allowed(crate::sources::Service::GitHub) {
         bail!("perl {spec} isn't installed, and {}: run `caravan perl install {spec}` first", crate::sources::current().why());
     }
+    if let Err(e) = platform_asset() {
+        bail!("perl {spec} isn't installed, and {e:#}{}", path_perl_hint().map(|h| format!("\n  To fix: {h}")).unwrap_or_default());
+    }
     eprintln!("perl {spec} isn't installed; installing it");
     match install(spec, false) {
         Ok(f) => Ok(Some(f.perl)),
@@ -286,12 +289,15 @@ fn other_perls_hint(none: &NoRelease) -> String {
     if let Some(n) = &none.nearest {
         hints.push(format!("pin the nearest build with `caravan perl pin {}`", n.iter().take(3).map(u64::to_string).collect::<Vec<_>>().join(".")));
     }
-    if let Some(p) = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))
-        && let Ok(perl) = crate::perl::Perl::detect_cached(&p)
-    {
-        hints.push(format!("set CARAVAN_PERL=system to use the perl on PATH ({}, {})", crate::perl::dotted(&perl.version), p.display()));
-    }
+    hints.extend(path_perl_hint());
     if hints.is_empty() { String::new() } else { format!("\n  To fix: {}", hints.join(", or ")) }
+}
+
+/// Use the perl on PATH instead, naming its version and path; None when there's none
+fn path_perl_hint() -> Option<String> {
+    let p = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))?;
+    let perl = crate::perl::Perl::detect_cached(&p).ok()?;
+    Some(format!("set CARAVAN_PERL=system to use the perl on PATH ({}, {})", crate::perl::dotted(&perl.version), p.display()))
 }
 
 /// relocatable-perl has no build of the version asked for; `nearest`: its newest build of
@@ -561,6 +567,9 @@ fn for_requirement(ctx: Option<&Ctx>, perl: &Path, current: &str, want: &str) ->
     if let Some(why) = downloads_off(ctx) {
         bail!("{none}; {why}, so none is downloaded");
     }
+    if let Err(e) = platform_asset() {
+        bail!("{none}, and {e:#}");
+    }
     let rels = releases().map_err(|e| anyhow!("{none}, and the prebuilt perls couldn't be listed: {e:#}"))?;
     let Some(rel) = rels.iter().find(|r| ok(&decimal(&r.version))) else {
         let newest = rels.first().map_or_else(|| "none for this platform".to_string(), |r| format!("the newest is {}", r.tag));
@@ -578,14 +587,25 @@ pub struct Release {
     pub sha256: Option<String>,
 }
 
+/// The relocatable-perl archive for this system, or why there's none. Checked before any
+/// download.
 fn platform_asset() -> Result<String> {
-    let os = match std::env::consts::OS {
+    let os = std::env::consts::OS;
+    let libc = if os == "linux" { linux_libc() } else { Libc::Unknown };
+    asset_for(os, std::env::consts::ARCH, libc)
+}
+
+fn asset_for(os: &str, arch: &str, libc: Libc) -> Result<String> {
+    let os = match os {
         "macos" => "darwin",
+        "linux" if libc == Libc::Musl => bail!(
+            "caravan perl install isn't supported on musl Linux, such as Alpine: the prebuilt perls need glibc. Install perl with the system's package manager (apk add perl), and caravan uses the perl on PATH (or --perl PATH)"
+        ),
         "linux" => "linux",
         "windows" => bail!("caravan perl install isn't supported on Windows yet: there are no prebuilt perls for it. Install Strawberry Perl, and caravan uses the perl on PATH (or --perl PATH)"),
         o => bail!("no prebuilt perls for {o}"),
     };
-    let arch = match std::env::consts::ARCH {
+    let arch = match arch {
         "aarch64" => "arm64",
         "x86_64" => "amd64",
         a => bail!("no prebuilt perls for {a}"),
@@ -593,9 +613,99 @@ fn platform_asset() -> Result<String> {
     Ok(format!("perl-{os}-{arch}.tar.gz"))
 }
 
+/// The C library of a Linux system's programs. Caravan's own Linux binary is static, so
+/// this is read from the system, not from how caravan was built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Libc {
+    Glibc,
+    Musl,
+    Unknown,
+}
+
+fn linux_libc() -> Libc {
+    static LIBC: std::sync::OnceLock<Libc> = std::sync::OnceLock::new();
+    *LIBC.get_or_init(|| libc_under(Path::new("/")))
+}
+
+/// The libc of the system at `root`: the dynamic loader its `/bin/sh` asks for (as uv
+/// does), so that a glibc chroot on a musl host counts as glibc and Alpine with gcompat as
+/// musl. If `/bin/sh` names none (a static shell), the loaders in `/lib` and `/lib64` decide:
+/// musl when only musl's is there.
+fn libc_under(root: &Path) -> Libc {
+    for prog in ["bin/sh", "bin/ls", "usr/bin/env"] {
+        if let Some(interp) = elf_interpreter(&root.join(prog)) {
+            let name = interp.rsplit('/').next().unwrap_or(&interp);
+            if name.starts_with("ld-musl-") {
+                return Libc::Musl;
+            }
+            if name.starts_with("ld-linux") || name.starts_with("ld64.so") {
+                return Libc::Glibc;
+            }
+        }
+    }
+    let has = |dir: &str, pred: &dyn Fn(&str) -> bool| {
+        std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten().any(|e| pred(&e.file_name().to_string_lossy()))
+    };
+    let musl = has("lib", &|n| n.starts_with("ld-musl-"));
+    let glibc = has("lib", &|n| n.starts_with("ld-linux")) || has("lib64", &|n| n.starts_with("ld-linux"));
+    match (musl, glibc) {
+        (true, false) => Libc::Musl,
+        (false, true) => Libc::Glibc,
+        _ => Libc::Unknown,
+    }
+}
+
+/// The PT_INTERP path of an ELF file (its dynamic loader), None when it isn't ELF or is static
+fn elf_interpreter(path: &Path) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = [0u8; 64];
+    f.read_exact(&mut h).ok()?;
+    if h[..4] != *b"\x7fELF" {
+        return None;
+    }
+    let (is64, le) = (h[4] == 2, h[5] == 1);
+    let u16_at = |b: &[u8], o: usize| -> u64 {
+        let a = [b[o], b[o + 1]];
+        u64::from(if le { u16::from_le_bytes(a) } else { u16::from_be_bytes(a) })
+    };
+    let u32_at = |b: &[u8], o: usize| -> u64 {
+        let a = [b[o], b[o + 1], b[o + 2], b[o + 3]];
+        u64::from(if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) })
+    };
+    let u64_at = |b: &[u8], o: usize| -> u64 {
+        let a: [u8; 8] = b[o..o + 8].try_into().unwrap_or_default();
+        if le { u64::from_le_bytes(a) } else { u64::from_be_bytes(a) }
+    };
+    let (phoff, phentsize, phnum) = if is64 { (u64_at(&h, 32), u16_at(&h, 54), u16_at(&h, 56)) } else { (u32_at(&h, 28), u16_at(&h, 42), u16_at(&h, 44)) };
+    let need = if is64 { 56 } else { 32 };
+    if phentsize < need || phnum > 256 {
+        return None;
+    }
+    let mut ph = vec![0u8; usize::try_from(phentsize * phnum).ok()?];
+    f.seek(SeekFrom::Start(phoff)).ok()?;
+    f.read_exact(&mut ph).ok()?;
+    for e in ph.chunks_exact(usize::try_from(phentsize).ok()?) {
+        const PT_INTERP: u64 = 3;
+        if u32_at(e, 0) != PT_INTERP {
+            continue;
+        }
+        let (off, size) = if is64 { (u64_at(e, 8), u64_at(e, 32)) } else { (u32_at(e, 4), u32_at(e, 16)) };
+        if size == 0 || size > 4096 {
+            return None;
+        }
+        let mut s = vec![0u8; usize::try_from(size).ok()?];
+        f.seek(SeekFrom::Start(off)).ok()?;
+        f.read_exact(&mut s).ok()?;
+        return Some(String::from_utf8_lossy(&s).trim_end_matches('\0').to_string());
+    }
+    None
+}
+
 /// relocatable-perl releases with an asset for this platform, newest first. The API
 /// answer is cached for an hour (unauthenticated GitHub API calls are rate limited).
 pub fn releases() -> Result<Vec<Release>> {
+    let asset = platform_asset()?;
     let cache = crate::cache_dir().join("perls-releases.json");
     let fresh = std::fs::metadata(&cache).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 3600);
     let body = if fresh {
@@ -620,7 +730,6 @@ pub fn releases() -> Result<Vec<Release>> {
         }
     };
     let json: serde_json::Value = serde_json::from_str(&body).context("parsing the relocatable-perl release list")?;
-    let asset = platform_asset()?;
     let mut out = vec![];
     for r in json.as_array().into_iter().flatten() {
         if r["prerelease"].as_bool() == Some(true) || r["draft"].as_bool() == Some(true) {
@@ -793,9 +902,14 @@ fn fetch_perl(rel: &Release, spec: &str, verify: bool, tmp: &Path) -> Result<Pat
         entry.unpack(unpacked.join(&rel_path))?;
     }
     let perl = unpacked.join("bin/perl");
-    let ok = std::process::Command::new(&perl).args(["-e", "print $]"]).output().is_ok_and(|o| o.status.success());
-    if !ok {
-        bail!("the unpacked perl doesn't run: {}", perl.display());
+    let why = match std::process::Command::new(&perl).args(["-e", "print $]"]).output() {
+        Ok(o) if o.status.success() => None,
+        Ok(o) => Some(String::from_utf8_lossy(&o.stderr).lines().next().map_or_else(|| o.status.to_string(), str::to_string)),
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(why) = why {
+        let asset = rel.url.rsplit('/').next().unwrap_or(&rel.url);
+        bail!("the unpacked perl doesn't run: {} ({why}); {asset} may not be built for this system", perl.display());
     }
     Ok(unpacked)
 }
@@ -1083,6 +1197,73 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&base).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(".tmp")).collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A minimal 64-bit little-endian ELF file whose PT_INTERP is `interp` (no interp: static)
+    fn elf64(interp: Option<&str>) -> Vec<u8> {
+        let mut b = vec![0u8; 64];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2; // 64-bit
+        b[5] = 1; // little-endian
+        b[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        b[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        b[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        let mut ph = vec![0u8; 56];
+        let s = interp.map(|i| format!("{i}\0")).unwrap_or_default();
+        ph[..4].copy_from_slice(&(if interp.is_some() { 3u32 } else { 1u32 }).to_le_bytes());
+        ph[8..16].copy_from_slice(&120u64.to_le_bytes()); // p_offset
+        ph[32..40].copy_from_slice(&(s.len() as u64).to_le_bytes()); // p_filesz
+        b.extend(ph);
+        b.extend(s.bytes());
+        b
+    }
+
+    #[test]
+    fn libc_detection() {
+        let base = std::env::temp_dir().join(format!("caravan-perls-libc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = |name: &str, sh: Option<Vec<u8>>, libs: &[&str]| {
+            let r = base.join(name);
+            std::fs::create_dir_all(r.join("bin")).unwrap();
+            if let Some(sh) = sh {
+                std::fs::write(r.join("bin/sh"), sh).unwrap();
+            }
+            for l in libs {
+                let p = r.join(l);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, "").unwrap();
+            }
+            r
+        };
+        // Alpine: busybox asks for musl's loader
+        assert_eq!(libc_under(&root("alpine", Some(elf64(Some("/lib/ld-musl-x86_64.so.1"))), &["lib/ld-musl-x86_64.so.1"])), Libc::Musl);
+        // Alpine with gcompat: a glibc loader name exists, but the system's programs are musl
+        assert_eq!(
+            libc_under(&root("gcompat", Some(elf64(Some("/lib/ld-musl-aarch64.so.1"))), &["lib/ld-musl-aarch64.so.1", "lib/ld-linux-aarch64.so.1"])),
+            Libc::Musl
+        );
+        // Debian with the musl package installed: /bin/sh is glibc's
+        assert_eq!(libc_under(&root("debian", Some(elf64(Some("/lib64/ld-linux-x86-64.so.2"))), &["lib/ld-musl-x86_64.so.1", "lib64/ld-linux-x86-64.so.2"])), Libc::Glibc);
+        assert_eq!(libc_under(&root("arm", Some(elf64(Some("/lib/ld-linux-aarch64.so.1"))), &[])), Libc::Glibc);
+        // a static /bin/sh: the loaders decide
+        assert_eq!(libc_under(&root("static-musl", Some(elf64(None)), &["lib/ld-musl-x86_64.so.1"])), Libc::Musl);
+        assert_eq!(libc_under(&root("static-both", Some(elf64(None)), &["lib/ld-musl-x86_64.so.1", "lib64/ld-linux-x86-64.so.2"])), Libc::Unknown);
+        // not ELF, or nothing there
+        assert_eq!(libc_under(&root("script", Some(b"#!/bin/busybox\n".to_vec()), &[])), Libc::Unknown);
+        assert_eq!(libc_under(&root("empty", None, &[])), Libc::Unknown);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn musl_refused() {
+        let e = asset_for("linux", "x86_64", Libc::Musl).unwrap_err().to_string();
+        assert!(e.contains("musl Linux, such as Alpine"), "{e}");
+        assert!(e.contains("apk add perl") && e.contains("--perl PATH"), "{e}");
+        assert_eq!(asset_for("linux", "x86_64", Libc::Glibc).unwrap(), "perl-linux-amd64.tar.gz");
+        // unknown libc: try the glibc build, as before
+        assert_eq!(asset_for("linux", "aarch64", Libc::Unknown).unwrap(), "perl-linux-arm64.tar.gz");
+        assert_eq!(asset_for("macos", "aarch64", Libc::Unknown).unwrap(), "perl-darwin-arm64.tar.gz");
+        assert!(asset_for("windows", "x86_64", Libc::Unknown).is_err());
     }
 
     #[test]
