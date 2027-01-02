@@ -47,7 +47,7 @@ subtest "without one, the error gives the line" => sub {
     $app->run("install");
     isnt $app->exit_code, 0, "fails";
     like $app->stderr, qr/^error: the cpanfile's requires 'perl' allows perl 5\.008001, and$/m or diag $app->stderr;
-    like $app->stderr, qr/^If only the develop requirements need them, give those a perl of their own:\n  on develop => sub \{ requires 'perl', '5\.010' \};$/m, "and the develop floor to add" or diag $app->stderr;
+    like $app->stderr, qr/^If only the develop requirements need these releases, set a separate minimum perl version for them:\n  on develop => sub \{ requires 'perl', '5\.010' \};$/m, "and the develop floor to add" or diag $app->stderr;
 };
 
 subtest "a release runtime needs too stays under requires 'perl'" => sub {
@@ -68,7 +68,7 @@ subtest "a release only develop needs, above the develop floor" => sub {
     isnt $app->exit_code, 0, "fails";
     like $app->stderr, qr/^! Caravan-Test-DevNewer-1\.0 needs perl 5\.020, and the cpanfile's on develop requires 'perl' allows 5\.010$/m or diag $app->stderr;
     like $app->stderr, qr/^error: the cpanfile's on develop requires 'perl' allows perl 5\.010, and$/m, "the develop floor's error";
-    like $app->stderr, qr/or raise the develop requires 'perl'\.$/m;
+    like $app->stderr, qr/or raise the on develop requires 'perl'\.$/m;
 };
 
 subtest "core by the develop floor's perls, for what only develop needs" => sub {
@@ -110,7 +110,7 @@ subtest "below the develop floor: develop is left out, the snapshot is only read
     $app->write_cpanfile($cpanfile->(floor => '5.999', runtime => ['Caravan::Test::DevPlain'], develop => ['Caravan::Test::DevTool']));
     $app->run("install");
     is $app->exit_code, 0, "installs" or diag $app->stderr;
-    like $app->stderr, qr/^Skipping the develop requirements: they need perl 5\.999\.0 \(the cpanfile's on develop requires 'perl'\), and this is perl [\d.]+$/m, "says so" or diag $app->stderr;
+    like $app->stderr, qr/^Skipping the develop requirements: they need perl 5\.999\.0 or newer, and you're running perl [\d.]+$/m, "says so" or diag $app->stderr;
     is $snapshot->slurp, $locked, "the snapshot keeps the develop pins";
     is $sums->exists ? $sums->slurp : undef, $locked_sums, "and their checksums";
     $app->run("exec", "perl", "-MCaravan::Test::DevPlain", "-e", 'print eval { require Caravan::Test::DevTool; 1 } ? "tool" : "no tool"');
@@ -121,20 +121,20 @@ subtest "below the develop floor: develop is left out, the snapshot is only read
 
     $app->run("add", "Caravan::Test::DevPlain");
     isnt $app->exit_code, 0, "add refuses";
-    like $app->stderr, qr/^error: caravan add writes cpanfile\.snapshot, which needs the develop requirements resolved: they need perl 5\.999\.0/m or diag $app->stderr;
+    like $app->stderr, qr/^error: caravan add updates cpanfile\.snapshot, and the develop requirements need perl 5\.999\.0 or newer, and you're running perl [\d.]+\. Run caravan add with perl 5\.999\.0 or newer$/m or diag $app->stderr;
     $app->run("update");
     isnt $app->exit_code, 0, "so does update";
 
     $app->run("install", "--local", "--with-develop");
     isnt $app->exit_code, 0, "--with-develop refuses";
-    like $app->stderr, qr/^error: --with-develop: the develop requirements need perl 5\.999\.0/m or diag $app->stderr;
+    like $app->stderr, qr/^error: --with-develop: the develop requirements need perl 5\.999\.0 or newer/m or diag $app->stderr;
 
     # a runtime requirement the snapshot doesn't pin: it would have to change
     $web->release('Caravan-Test-DevNew', '1.0');
     $app->write_cpanfile($cpanfile->(floor => '5.999', runtime => ['Caravan::Test::DevPlain', 'Caravan::Test::DevNew'], develop => ['Caravan::Test::DevTool']));
     $app->run("install");
     isnt $app->exit_code, 0, "a snapshot that would change: fails";
-    like $app->stderr, qr/^cpanfile\.snapshot isn't changed on this perl: the develop requirements need perl 5\.999\.0/m, "and says why" or diag $app->stderr;
+    like $app->stderr, qr/^Caravan doesn't update cpanfile\.snapshot here: the develop requirements need perl 5\.999\.0 or newer/m, "and says why" or diag $app->stderr;
     is $snapshot->slurp, $locked, "the snapshot is as it was";
 };
 

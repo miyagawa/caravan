@@ -14,7 +14,7 @@ pub(super) fn perl_too_new_error(min: &Version, releases: &[TooNew], develop: bo
             true => format!("  {} needs perl {}; change the cpanfile's source for {} (its dist, url, git ref or path)\n", t.name, t.want, t.module),
         })
         .collect();
-    let (which, raise) = if develop { ("on develop requires 'perl'", "raise the develop requires 'perl'") } else { ("requires 'perl'", "raise requires 'perl'") };
+    let (which, raise) = if develop { ("on develop requires 'perl'", "raise the on develop requires 'perl'") } else { ("requires 'perl'", "raise requires 'perl'") };
     format!("the cpanfile's {which} allows perl {}, and\n{lines}Change the cpanfile so (an older release may need a newer perl too), or {raise}.\n", min.canonical())
 }
 

@@ -54,6 +54,11 @@ impl App {
         self.develop_floor().map(|f| format!("perl {}", crate::perl::dotted(&f.canonical()))).unwrap_or_default()
     }
 
+    /// "the develop requirements need perl 5.24.0 or newer, and you're running perl 5.16.3"
+    fn below_floor_said(&self) -> String {
+        format!("the develop requirements need {} or newer, and you're running {}", self.develop_floor_shown(), self.running_perl_shown())
+    }
+
     /// "perl 5.16.3": the perl in use
     fn running_perl_shown(&self) -> String {
         format!("perl {}", crate::perl::dotted(&self.perl().version))
@@ -107,7 +112,7 @@ impl App {
             let arts: Vec<&Artifact> = graph.paths().iter().filter(|p| strict_paths.contains(*p)).filter_map(|p| repo.by_path(p)).collect();
             let too_new: Vec<TooNew> = too_new_for_perl(&arts, &min).into_iter().map(|(a, want)| self.artifact_too_new(a, want)).collect();
             if !too_new.is_empty() {
-                bail!("error: {}The runtime or test requirements need these too, so requires 'perl' holds for them, whichever requirement asks for the release.\n", perl_too_new_error(&min, &too_new, false));
+                bail!("error: {}Your runtime or test requirements also need these releases, so Caravan checks them against the top-level requires 'perl', even when a develop requirement asks for them.\n", perl_too_new_error(&min, &too_new, false));
             }
         }
         *self.develop.only.borrow_mut() = graph.artifacts().filter(|(a, _)| !strict_paths.contains(&a.path)).map(|(a, _)| a.distname()).collect();
@@ -194,14 +199,9 @@ impl App {
             return Ok(());
         }
         if self.ctx.rollout_local && self.ctx.opts.with_develop {
-            bail!(
-                "--with-develop: the develop requirements need {} (the cpanfile's on develop requires 'perl'), and this is {}. Leave out --with-develop, or use perl {} or newer\n",
-                self.develop_floor_shown(),
-                self.running_perl_shown(),
-                self.develop_floor().map(|f| crate::perl::dotted(&f.canonical())).unwrap_or_default()
-            );
+            bail!("--with-develop: {}. Leave out --with-develop, or use {} or newer\n", self.below_floor_said(), self.develop_floor_shown());
         }
-        crate::event::say(&format!("Skipping the develop requirements: they need {} (the cpanfile's on develop requires 'perl'), and this is {}", self.develop_floor_shown(), self.running_perl_shown()));
+        crate::event::say(&format!("Skipping the develop requirements: they need {} or newer, and you're running {}", self.develop_floor_shown(), self.running_perl_shown()));
         if snapshot.is_some() && !self.frozen.get() {
             self.frozen.set(true);
             self.develop.read_only.set(true);
@@ -215,12 +215,7 @@ impl App {
         if !self.develop.read_only.get() {
             return String::new();
         }
-        format!(
-            "cpanfile.snapshot isn't changed on this perl: the develop requirements need {} (the cpanfile's on develop requires 'perl'), and this is {}. To update the snapshot, run caravan install on {} or newer\n",
-            self.develop_floor_shown(),
-            self.running_perl_shown(),
-            self.develop_floor_shown()
-        )
+        format!("Caravan doesn't update cpanfile.snapshot here: {}. To update it, run caravan install with {} or newer\n", self.below_floor_said(), self.develop_floor_shown())
     }
 
     /// `caravan add`, `remove`, `update` and `prune` write the snapshot, which needs the
@@ -229,12 +224,7 @@ impl App {
         if !self.develop_skipped() {
             return Ok(());
         }
-        bail!(
-            "caravan {command} writes cpanfile.snapshot, which needs the develop requirements resolved: they need {} (the cpanfile's on develop requires 'perl'), and this is {}. Run it on {} or newer\n",
-            self.develop_floor_shown(),
-            self.running_perl_shown(),
-            self.develop_floor_shown()
-        )
+        bail!("caravan {command} updates cpanfile.snapshot, and {}. Run caravan {command} with {} or newer\n", self.below_floor_said(), self.develop_floor_shown())
     }
 
     /// With no develop floor, when the releases that need a newer perl than `requires 'perl'`
@@ -244,6 +234,6 @@ impl App {
             return String::new();
         }
         let Some(want) = releases.iter().filter_map(|t| perl_minimum(&t.want)).max() else { return String::new() };
-        format!("If only the develop requirements need them, give those a perl of their own:\n  on develop => sub {{ requires 'perl', '{}' }};\n", want.canonical())
+        format!("If only the develop requirements need these releases, set a separate minimum perl version for them:\n  on develop => sub {{ requires 'perl', '{}' }};\n", want.canonical())
     }
 }
