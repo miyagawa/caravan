@@ -1486,7 +1486,8 @@ pub(crate) const RUN_EXAMPLES: &str = "Examples:
 pub(crate) const PERL_LONG: &str = "List, download and choose perl versions.
 
 With no command, caravan perl lists the perls. Downloads are ready-to-use perls
-(relocatable-perl) for macOS and Linux on x86_64 and arm64.
+(relocatable-perl) for macOS and glibc Linux on x86_64 and arm64. On musl
+Linux, such as Alpine, install perl with the system's package manager.
 
 With no version, install and find use CARAVAN_PERL, then the nearest
 .perl-version. If the pin is a version, Caravan uses its own, plenv's or
