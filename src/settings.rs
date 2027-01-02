@@ -27,8 +27,8 @@ struct Inner {
     index_max_age: OnceLock<Result<u64, String>>,
 }
 
-/// The names in `list` (from `from`, CARAVAN_DISABLE or a caravan.toml line) that aren't build
-/// shortcuts: a warning each, once a run, and the run goes on without them
+/// The names in `list` (from `from`, CARAVAN_DISABLE or a caravan.toml line) that aren't
+/// Caravan's features: a warning each, once a run, and the run goes on without them
 fn warn_unknown_names(list: &[String], from: &str) {
     static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
@@ -36,15 +36,15 @@ fn warn_unknown_names(list: &[String], from: &str) {
         let key = format!("{from}\0{name}");
         if !warned.contains(&key) {
             let page = if from.starts_with("CARAVAN_") { "caravan-env" } else { "caravan-toml" };
-            crate::event::warn(&format!("warning: Caravan ignores `{name}` in {from}: it isn't a build shortcut (man {page} lists them)"));
+            crate::event::warn(&format!("warning: Caravan ignores `{name}` in {from}: it isn't one of Caravan's features (man {page} lists them)"));
             warned.push(key);
         }
     }
 }
 
-/// The names in a disable or enable list that are neither `all` nor a build shortcut's
+/// The names in a disable or enable list that are neither `all` nor a feature's
 /// (`reference::DISABLE` and `reference::ENABLE`: either list takes the names of both, so a
-/// shortcut can be named whichever way it is by default)
+/// feature can be named whichever way it is by default)
 fn unknown_names(list: &[String]) -> impl Iterator<Item = &str> {
     list.iter().map(String::as_str).filter(|n| *n != "all" && !crate::reference::DISABLE.iter().chain(crate::reference::ENABLE).any(|(k, _)| k == n))
 }
@@ -136,7 +136,7 @@ impl Settings {
     }
 
     /// One of the names in `reference::ENABLE` (or all) is in CARAVAN_ENABLE or caravan.toml's
-    /// `enable`: a build shortcut that's off unless asked for. `disable` wins when it names
+    /// `enable`: a feature that's off unless asked for. `disable` wins when it names
     /// it too, or all.
     pub fn enabled(&self, name: &str) -> bool {
         debug_assert!(crate::reference::ENABLE.iter().any(|(n, _)| *n == name), "{name} isn't in reference::ENABLE");
@@ -144,8 +144,8 @@ impl Settings {
     }
 
     /// One of the names in `reference::DISABLE` (or all) is in CARAVAN_DISABLE or caravan.toml's
-    /// `disable`: turn off one of caravan's departures from cpanm's build, to measure what it's
-    /// worth
+    /// `disable`: turn off one of Caravan's features (a speedup, a scheduling policy or other
+    /// behavior), to measure what it's worth or to find the one that breaks a build
     pub fn disabled(&self, name: &str) -> bool {
         debug_assert!(crate::reference::DISABLE.iter().any(|(n, _)| *n == name), "{name} isn't in reference::DISABLE");
         self.disable().iter().any(|s| s == name || s == "all")

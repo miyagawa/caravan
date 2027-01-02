@@ -530,7 +530,7 @@ fn failures_text(failures: &[Failure], tails: bool, hint: bool) -> String {
         }
     }
     if hint && !failures.is_empty() {
-        out.push_str("! If cpanm builds it, try again with CARAVAN_DISABLE=all (caravan's build shortcuts off), then with -j1;\n");
+        out.push_str("! If cpanm builds it, try again with CARAVAN_DISABLE=all (Caravan's features off), then with -j1;\n");
         out.push_str("! which one fixes it tells what to report.\n");
     }
     out

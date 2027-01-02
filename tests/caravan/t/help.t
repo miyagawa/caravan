@@ -85,7 +85,7 @@ like $app->stdout, qr/Files\s+next\s+to\s+lib\/,\s+bin\/\s+and\s+man\/\s+are\s+k
 like $app->stdout, qr/^\s+--local\b/m, "--local is listed";
 unlike $app->stdout, qr/--rollout|--local-lib|^\s+-L\b/m, "and -L DIR isn't (PER-207)";
 
-# the settings pages: caravan-env(7) and caravan-toml(5) as text, with the build shortcuts
+# the settings pages: caravan-env(7) and caravan-toml(5) as text, with the features
 $app->run_ok("help", "env");
 like $app->stdout, qr/\Acaravan-env - .*^  CARAVAN_DISABLE\n.*^        make-j +Caravan passes `-jN`/ms, "caravan help env lists CARAVAN_DISABLE's names";
 $app->run_ok("help", "toml");

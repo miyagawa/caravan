@@ -4,7 +4,7 @@
 # www.cpan.org's 02packages, tests off (PER-69). MODE:
 #   cpanm     cpanm -n (from PATH, or $CPANM)
 #   caravan      caravan cpm install
-#   caravan-off  caravan cpm install with CARAVAN_DISABLE=all (every shortcut off)
+#   caravan-off  caravan cpm install with CARAVAN_DISABLE=all (every feature off)
 #   caravan-cpanm  caravan cpanm -n (a real make install, as cpanm)
 # Each mode gets its own home and download cache under OUT/MODE. Every command runs under
 # `ulimit -u` and tests/bin/thread-guard: a 1,970-target caravan run once reached ~7,800 threads

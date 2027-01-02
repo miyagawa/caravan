@@ -1,0 +1,1 @@
+- Improved the help for `CARAVAN_DISABLE` and `CARAVAN_ENABLE` (`install.disable`, `install.enable`). They now describe the names they take as Caravan's features, not build shortcuts, because some of them change the order of steps or other behavior, such as `distroprefs` and `plenv-shim`. The warning about an unknown name and the hint after a failed build say features too.
