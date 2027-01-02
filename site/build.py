@@ -32,6 +32,7 @@ GROUPS = [
     ("Modules outside a project", ["lib"]),
     ("CPAN commands on your PATH", ["tool"]),
     ("Perls", ["perl"]),
+    ("Coding agents", ["skill"]),
     ("Other", ["version"]),
 ]
 

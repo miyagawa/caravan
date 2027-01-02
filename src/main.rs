@@ -51,6 +51,7 @@ mod runner;
 mod scan;
 mod script;
 mod settings;
+mod skill;
 mod snapshot;
 mod sources;
 mod static_install;
@@ -81,6 +82,7 @@ pub const NAME: &str = "caravan";
     version,
     about = "Install CPAN modules and manage Perl projects and perl versions",
     long_about = help::CARAVAN_LONG,
+    after_help = help::AGENT_POINTER,
     after_long_help = help::CARAVAN_EXAMPLES
 )]
 struct Cli {
@@ -273,6 +275,12 @@ enum Command {
     Perl {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Print the skill file that tells coding agents how to use Caravan
+    #[command(long_about = help::SKILL_LONG, after_long_help = help::SKILL_EXAMPLES)]
+    Skill {
+        #[command(subcommand)]
+        cmd: Option<skill::SkillCommand>,
     },
     /// Print caravan's version, as caravan --version does
     #[command(long_about = help::VERSION_LONG)]
@@ -1762,6 +1770,7 @@ fn real_main() -> ExitCode {
         },
         // translated before the arguments are parsed (alias::translate)
         Command::Cpanm { .. } | Command::Carmel { .. } | Command::Carton { .. } | Command::Cpm { .. } => unreachable!("the front ends are aliases"),
+        Command::Skill { cmd } => skill::main(cmd),
         Command::Version => {
             print!("{}", help::command().render_version());
             ExitCode::SUCCESS

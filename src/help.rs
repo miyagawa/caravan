@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// The commands of the main CLI that clap only passes arguments to, described here
-const OWN_PARSERS: &[&str] = &["add", "remove", "update", "prune", "diff", "test-deps", "exec", "run", "perl"];
+pub(crate) const OWN_PARSERS: &[&str] = &["add", "remove", "update", "prune", "diff", "test-deps", "exec", "run", "perl"];
 
 /// The front ends: no man pages, a short help page each
 pub(crate) const FRONT_ENDS: &[&str] = &["cpanm", "cpm", "carmel", "carton"];
@@ -561,7 +561,7 @@ pub(crate) fn reference_json() -> serde_json::Value {
         subs.sort_by_key(|s| s.get_display_order());
         let subcommands: Vec<serde_json::Value> = subs.iter().map(|s| json!({"name": s.get_name(), "about": text(s.get_about()), "page": has_page(s).then(|| format!("{name}-{}", s.get_name())), "aliases": s.get_visible_aliases().collect::<Vec<_>>()})).collect();
         // as the man page splits it: an after-help that starts "Examples:" is the examples
-        let after = c.get_after_long_help().map(|a| a.to_string());
+        let after = c.get_after_long_help().map(|a| without_pointer(&a.to_string()));
         let examples = after.as_deref().and_then(|a| a.strip_prefix("Examples:\n"));
         let notes = after.as_deref().filter(|a| !a.starts_with("Examples:\n"));
         commands.push(json!({
@@ -652,7 +652,7 @@ pub(crate) fn man_page(path: &[&str]) -> String {
         }
     }
     if let Some(after) = c.get_after_long_help() {
-        let after = after.to_string();
+        let after = without_pointer(&after.to_string());
         match after.strip_prefix("Examples:\n") {
             Some(ex) => {
                 roff.control("SH", ["EXAMPLES"]);
@@ -889,7 +889,58 @@ pub(crate) const CARAVAN_EXAMPLES: &str = "Examples:
   caravan tool install Perl::Tidy  Run perltidy anywhere, with modules of its own
 
   caravan perl install 5.44        Download a ready-to-use perl
-  caravan cpanm -nL mylib Plack    Install with cpanm's options (caravan cpm: cpm's)";
+  caravan cpanm -nL mylib Plack    Install with cpanm's options (caravan cpm: cpm's)
+
+Coding agent? Run caravan skill, unless its skill is already loaded.";
+
+/// caravan --help's examples without the line for coding agents, which the man page and the
+/// website leave out: it's for an agent that runs caravan --help
+fn without_pointer(after: &str) -> String {
+    after.strip_suffix(&format!("\n\n{AGENT_POINTER}")).unwrap_or(after).to_string()
+}
+
+/// The last line of caravan -h, as of caravan --help
+pub(crate) const AGENT_POINTER: &str = "Coding agent? Run caravan skill, unless its skill is already loaded.";
+
+pub(crate) const SKILL_LONG: &str = "Print the skill file that tells coding agents how to use Caravan.
+
+A skill is a SKILL.md file that Claude Code, Codex and other coding agents read
+to learn a tool: when to use it, its rules and its common commands. caravan
+skill prints Caravan's, for the version you run, with the list of its commands.
+
+caravan skill install puts a short SKILL.md where the agents look for skills,
+~/.claude/skills/caravan and ~/.agents/skills/caravan, so they can load it when
+a task needs Caravan. That file tells the agent to run caravan skill for the
+rest, so when you update Caravan, the agents get the new version's skill
+without installing it again.";
+
+pub(crate) const SKILL_EXAMPLES: &str = "Examples:
+  caravan skill                      Print the skill
+  caravan skill install              For your agents in every project
+  caravan skill install --project    For this project only";
+
+pub(crate) const SKILL_INSTALL_LONG: &str = "Point Claude Code, Codex and other coding agents at Caravan's skill.
+
+caravan skill install writes a short SKILL.md into ~/.claude/skills/caravan for
+Claude Code, and into ~/.agents/skills/caravan for Codex and the other agents
+that read ~/.agents/skills. If you set CLAUDE_CONFIG_DIR, Caravan writes Claude
+Code's under $CLAUDE_CONFIG_DIR/skills/caravan instead. The file tells the
+agent to run caravan skill and follow what it prints, so it stays right when
+you update Caravan.
+
+If you pass --project, Caravan writes them into .claude/skills/caravan and
+.agents/skills/caravan next to the project's cpanfile instead, for everyone
+who works on the project. Commit them if you want your team's agents to use
+them. An agent finds them when it works in that directory.
+
+If a caravan skill is already there and caravan skill install didn't write it,
+Caravan stops and changes nothing, unless you pass --force. When one of them is
+a symbolic link, Caravan writes the file it points to. When you run caravan
+skill install again, Caravan updates the files it wrote.";
+
+pub(crate) const SKILL_INSTALL_EXAMPLES: &str = "Examples:
+  caravan skill install
+  caravan skill install --project";
 
 pub(crate) const VERSION_LONG: &str = "Print caravan's version, the same as caravan --version (or -V): the
 program's name and its version number.";
@@ -1675,7 +1726,7 @@ mod tests {
     /// The most lines `caravan CMD -h` may print, so it fits a terminal
     const SHORT_HELP_LINES: usize = 25;
     /// `caravan -h`, which lists every command too
-    const TOP_HELP_LINES: usize = 35;
+    const TOP_HELP_LINES: usize = 38;
 
     #[test]
     fn every_command_has_short_help_that_fits() {
@@ -1729,6 +1780,16 @@ mod tests {
     }
 
     #[test]
+    fn agents_are_pointed_at_the_skill_in_help_only() {
+        // caravan -h shows AGENT_POINTER, and --help's copy must say the same
+        assert!(super::CARAVAN_EXAMPLES.ends_with(&format!("\n\n{}", super::AGENT_POINTER)));
+        assert!(super::render(&[], false).trim_end().ends_with(super::AGENT_POINTER));
+        assert!(super::render(&[], true).trim_end().ends_with(super::AGENT_POINTER));
+        assert!(!super::man_page(&[]).contains("Coding agent"));
+        assert!(!super::reference_json().to_string().contains("Coding agent"));
+    }
+
+    #[test]
     fn every_command_has_a_man_page() {
         let dir = std::env::temp_dir().join(format!("caravan-man-{}", std::process::id()));
         let files = super::generate_man(&dir).unwrap();
@@ -1747,10 +1808,10 @@ mod tests {
         // the public commands, listed here and not taken from the parser, so a command
         // hidden by mistake fails
         let mut want: Vec<String> = ["caravan.1", "caravan-toml.5", "caravan-env.7"].map(String::from).to_vec();
-        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "prune", "remove", "run", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
+        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "prune", "remove", "run", "skill", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
             want.push(format!("caravan-{c}.1"));
         }
-        for (c, subs) in [("audit", &["ack", "fix"][..]), ("lib", &["info", "install", "list", "look", "uninstall"]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
+        for (c, subs) in [("audit", &["ack", "fix"][..]), ("lib", &["info", "install", "list", "look", "uninstall"]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("skill", &["install", "show"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
             want.extend(subs.iter().map(|s| format!("caravan-{c}-{s}.1")));
         }
         let (mut got, mut want) = (names.clone(), want);
