@@ -418,6 +418,30 @@ To set it up for one project, run `caravan skill install --project` and commit t
 
 Yes. Caravan reads and writes the same `cpanfile` and `cpanfile.snapshot` files, and keeps its checksums in a separate file. When you run `cpm install`, cpm reads `cpanfile` and `cpanfile.snapshot` too and installs the versions pinned in the snapshot. See [Existing project](#existing-project).
 
+#### How do I install the dependencies of a CPAN module I'm working on?
+
+If it's someone else's module, install its dependencies into your perl's site library and run the tools without Caravan:
+
+```console
+$ git clone https://github.com/jmcnamara/excel-writer-xlsx && cd excel-writer-xlsx
+$ caravan lib installdeps
+Running Makefile.PL in . to read its requirements
+Installed 1 dist into …/.plenv/versions/5.34.1/lib/perl5/site_perl/5.34.1 (perl 5.34.1)
+Run `plenv rehash` so plenv's shims find the new commands
+$ prove -lr t
+```
+
+`caravan lib installdeps` reads the checkout's cpanfile if it has one. Otherwise it runs `Makefile.PL` or `Build.PL` and installs the requirements listed in the `MYMETA.json` that the script writes, as `cpanm --installdeps .` does. It installs the build, test and runtime requirements, and the develop ones with `--with-develop`. It doesn't write a snapshot or `.caravan/`, so the checkout has nothing new to keep out of your pull request. `caravan cpanm --installdeps .` and `caravan cpm install -g` do the same. If you'd rather keep them out of the site library, pass `-L local`, and then run `prove -Ilocal/lib/perl5 -lr t`.
+
+If it's your own module and it has a cpanfile, as Minilla and Milla modules do, use `caravan install` and `caravan exec prove -lr t`. You don't have to commit the snapshot (see the next question).
+
+If your module has no cpanfile, install its dependencies into the site library as above. If you want to use `caravan install`, you can make a cpanfile from its `Makefile.PL` or `Build.PL` once with `mymeta-cpanfile`, which comes with Module::CPANfile:
+
+```console
+$ caravan tool install Module::CPANfile
+$ perl Makefile.PL && mymeta-cpanfile > cpanfile
+```
+
 #### Should I commit `cpanfile.snapshot` in my CPAN module's repository?
 
 You don't have to. Caravan uses the snapshot to pin versions for development and CI, but people who install your module from CPAN never use it. Their installer reads the requirements from the distribution's `META.json`.
