@@ -180,7 +180,7 @@ subtest 'refused' => sub {
     $app->write_file("app/Makefile.PL", $makefile_pl);
     $app->run("lib", "installdeps", "-L", "local", "app");
     is $app->exit_code, 2, "a bare word";
-    like $app->stderr, qr/^error: app is a module name: caravan lib installdeps takes a directory, written as a path \(\.\/app\)$/m;
+    like $app->stderr, qr/^error: app isn't a path: caravan lib installdeps takes a directory, so write it as \.\/app$/m;
     $app->run("lib", "installdeps", "-L", "local", "./app", "--cpanfile", "nope");
     like $app->stderr, qr/^error: --cpanfile nope: there's no such file$/m, "--cpanfile that isn't there";
     ok !$app->dir->child("local")->exists, "nothing installed";
