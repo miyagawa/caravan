@@ -471,7 +471,7 @@ on develop => sub {
 };
 ```
 
-Caravan checks a release that only the develop requirements need against 5.024, and a release that runtime or test also needs against 5.010. If your perl is older than 5.024, as in a CI job that tests on 5.16, `caravan install` leaves the develop requirements out and says so. It installs the rest from `cpanfile.snapshot` without changing it. To change the snapshot, with `caravan add`, `caravan update` or an edited cpanfile, use perl 5.024 or newer. CPAN clients ignore develop requirements, so the line doesn't change which perls your module installs on.
+Caravan checks a release that only the develop requirements need against 5.024, and a release that runtime or test also needs against 5.010. If your perl is older than 5.024, as in a CI job that tests on 5.16, `caravan install` leaves the develop requirements out and says so. If there's a `cpanfile.snapshot`, Caravan installs the rest from it without changing it. To change the snapshot, with `caravan add`, `caravan update` or an edited cpanfile, use perl 5.024 or newer. CPAN clients ignore develop requirements, so the line doesn't change which perls your module installs on.
 
 #### Is this project vibe-coded?
 

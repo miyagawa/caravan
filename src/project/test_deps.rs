@@ -266,6 +266,7 @@ impl App {
         let Some(snapshot) = self.snapshot()? else { return Ok(None) };
         repo.preload(&snapshot.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
         let mut root = self.requirements()?;
+        self.walk_develop_core(&root, Some(&snapshot), true)?;
         let mut resolver = self.resolver(&repo, Some(&snapshot));
         self.walk_test_edges(&mut resolver)?;
         let mut missing = false;

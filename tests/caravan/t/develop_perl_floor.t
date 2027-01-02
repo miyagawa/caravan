@@ -16,6 +16,7 @@ $web->release('Caravan-Test-DevTool', '1.0', perl => '5.010');
 # one that needs a core module's version no perl before 5.014 has, which isn't on CPAN
 $web->release('Caravan-Test-DevCore', '1.0', requires => { warnings => '1.12' });
 $web->release('Caravan-Test-DevPlain', '1.0');
+$web->release('Caravan-Test-DevAdded', '1.0');
 local $ENV{CARAVAN_TEST_WEB} = $web->dir;
 my $mirror = $web->mirror;
 
@@ -33,6 +34,9 @@ subtest "a develop floor lets develop take a release that needs a newer perl tha
     $app->run("install");
     is $app->exit_code, 0, "installs" or diag $app->stderr;
     ok $snapshot_has->($app, 'Caravan-Test-DevTool-1.0'), "and pins the develop tool";
+    $app->run("add", "Caravan::Test::DevAdded");
+    is $app->exit_code, 0, "caravan add installs what it adds" or diag $app->stderr;
+    ok $snapshot_has->($app, 'Caravan-Test-DevAdded-1.0'), "and pins it";
     $app->run("exec", "perl", "-MCaravan::Test::DevTool", "-e", 'print $Caravan::Test::DevTool::VERSION');
     is $app->stdout, "1.0", "exec loads it" or diag $app->stderr;
 };
@@ -73,6 +77,11 @@ subtest "core by the develop floor's perls, for what only develop needs" => sub 
     $app->run("install");
     is $app->exit_code, 0, "warnings 1.12 is core from 5.014 up" or diag $app->stderr;
     ok $snapshot_has->($app, 'Caravan-Test-DevCore-1.0'), "pinned";
+    $app->run("list");
+    is $app->exit_code, 0, "caravan list walks it with the same core" or diag $app->stderr;
+    like $app->stdout, qr/Caravan::Test::DevCore/, "and lists it";
+    $app->run("tree");
+    is $app->exit_code, 0, "so does caravan tree" or diag $app->stderr;
 
     my $strict = cli(clean => 1);
     $strict->write_cpanfile($cpanfile->(floor => '5.014', runtime => ['Caravan::Test::DevCore']));

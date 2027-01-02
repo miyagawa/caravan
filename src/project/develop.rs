@@ -17,9 +17,11 @@ pub(super) struct DevelopState {
     /// the second stage is resolving: the develop floor is the ceiling
     pub(super) stage: std::cell::Cell<bool>,
     /// the second stage's core list: `requires 'perl'`'s, with what every perl from the
-    /// develop floor up has in core for the modules the first stage didn't reach
-    pub(super) core_list: OnceLock<crate::perl::CoreList>,
-    pub(super) core: OnceLock<HashMap<String, String>>,
+    /// develop floor up has in core for the modules the first stage didn't reach. Made anew
+    /// for each two-stage resolve (an update installs first, then resolves again), and kept
+    /// after it for the walks over its result; leaked, as `core()` lends it out for the run
+    pub(super) core_list: std::cell::Cell<Option<&'static crate::perl::CoreList>>,
+    pub(super) core: std::cell::Cell<Option<&'static HashMap<String, String>>>,
     /// the dists (Foo-1.0) the last two-stage install reached from develop alone
     pub(super) only: std::cell::RefCell<HashSet<String>>,
     /// below the develop floor, the snapshot is read as `--frozen` reads it
@@ -89,26 +91,12 @@ impl App {
     /// is checked against `requires 'perl'` again: develop may have asked for a newer
     /// release of a module they share.
     pub(super) fn install_in_stages(&self, root: Requirements, strict: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
+        // the first stage counts core by requires 'perl' alone
+        self.develop.core_list.set(None);
+        self.develop.core.set(None);
         let first = self.resolve_and_build(strict.clone(), snapshot, None)?;
-        let rec = &first.rec;
-        let mut reached: HashSet<String> = rec.roots.iter().chain(rec.edges.iter().flatten()).map(|e| e.module.clone()).collect();
-        reached.extend(first.artifacts().flat_map(|(a, _)| a.provides().keys().cloned().collect::<Vec<_>>()));
+        self.set_develop_core(&first);
         drop(first);
-        let floor = self.develop_floor().expect("develop_stages checked it");
-        let mut list = self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl()));
-        let dev = crate::perl::CoreList::load_for(self.perl(), Some(&format!("{}+", floor.canonical())));
-        if dev.known {
-            let v = |s: &Option<String>| Version::parse(s.as_deref().filter(|s| !s.is_empty()).unwrap_or("0")).unwrap_or_else(Version::zero);
-            for (m, dv) in dev.versions {
-                if reached.contains(&m) || dev.deprecated.contains(&m) || list.deprecated.contains(&m) {
-                    continue;
-                }
-                if list.versions.get(&m).is_none_or(|lv| v(&dv) > v(lv)) {
-                    list.versions.insert(m, dv);
-                }
-            }
-        }
-        let _ = self.develop.core_list.set(list);
         self.develop.stage.set(true);
         let graph = self.resolve_and_build(root, snapshot, None);
         self.develop.stage.set(false);
@@ -124,6 +112,52 @@ impl App {
         }
         *self.develop.only.borrow_mut() = graph.artifacts().filter(|(a, _)| !strict_paths.contains(&a.path)).map(|(a, _)| a.distname()).collect();
         Ok(graph)
+    }
+
+    /// The second stage's core list, from the modules `first` (the first stage's graph)
+    /// reached: those keep `requires 'perl'`'s core, the rest count as core by every perl
+    /// from the develop floor up
+    fn set_develop_core(&self, first: &ResolvedGraph) {
+        let rec = &first.rec;
+        let mut reached: HashSet<String> = rec.roots.iter().chain(rec.edges.iter().flatten()).map(|e| e.module.clone()).collect();
+        reached.extend(first.artifacts().flat_map(|(a, _)| a.provides().keys().cloned().collect::<Vec<_>>()));
+        let Some(floor) = self.develop_floor() else { return };
+        let mut list = self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl()));
+        let dev = crate::perl::CoreList::load_for(self.perl(), Some(&format!("{}+", floor.canonical())));
+        if dev.known {
+            let v = |s: &Option<String>| Version::parse(s.as_deref().filter(|s| !s.is_empty()).unwrap_or("0")).unwrap_or_else(Version::zero);
+            for (m, dv) in dev.versions {
+                if reached.contains(&m) || dev.deprecated.contains(&m) || list.deprecated.contains(&m) {
+                    continue;
+                }
+                if list.versions.get(&m).is_none_or(|lv| v(&dv) > v(lv)) {
+                    list.versions.insert(m, dv);
+                }
+            }
+        }
+        let list: &'static crate::perl::CoreList = Box::leak(Box::new(list));
+        self.develop.core.set(Some(Box::leak(Box::new(list.satisfying()))));
+        self.develop.core_list.set(Some(list));
+    }
+
+    /// For a walk over what an install built (`graph`, the test graph): with a develop
+    /// floor, the core its second stage counted, from a first walk over the runtime and test
+    /// requirements. Nothing is built; a build the walk lacks is the later walk's to report.
+    pub(super) fn walk_develop_core(&self, root: &Requirements, snapshot: Option<&Snapshot>, test_edges: bool) -> Result<()> {
+        let Some(strict) = self.develop_stages(root)? else { return Ok(()) };
+        self.develop.core_list.set(None);
+        self.develop.core.set(None);
+        let repo = self.repo();
+        let mut resolver = self.resolver(&repo, snapshot);
+        if test_edges {
+            self.walk_test_edges(&mut resolver)?;
+        }
+        let mut strict = strict;
+        // a pin that can't hold is the later walk's to report
+        let _ = resolver.resolve(&mut strict, &mut |_, _| {}, &mut |_, _, _| {});
+        let first = ResolvedGraph { repo: repo.clone(), rec: resolver.graph.into_inner() };
+        self.set_develop_core(&first);
+        Ok(())
     }
 
     /// The dists of `snap` that only the develop requirements need: those the last install

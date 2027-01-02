@@ -740,8 +740,8 @@ impl App {
     /// (`perl::core_count`, with the same list as its floor, or self-contained on this perl's).
     /// Cached per perl.
     fn core(&self) -> &HashMap<String, String> {
-        if let Some(c) = self.develop.core_list.get() {
-            return self.develop.core.get_or_init(|| c.satisfying());
+        if let Some(c) = self.develop.core.get() {
+            return c;
         }
         self.core.get_or_init(|| self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl())).satisfying())
     }
@@ -1008,6 +1008,8 @@ impl App {
             repo.preload(&s.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
         }
         let mut root = self.requirements()?;
+        // the core the install's second stage counted, for a develop floor
+        self.walk_develop_core(&root, snapshot.as_ref(), false)?;
         let mut missing_err = None;
         let resolver = self.resolver(&repo, snapshot.as_ref());
         resolver.resolve(&mut root, &mut |_, _| {}, &mut |m, v, _| {
@@ -1310,7 +1312,8 @@ impl App {
     /// (made if there's none), then install; the cpanfile is restored if that fails.
     /// Its names were looked up before the lock (`main_cli::execute`).
     fn cmd_add(&self, a: AddArgs) -> Result<()> {
-        self.refuse_below_develop_floor("add")?;
+        // on another App: this one reads the cpanfile after the edit
+        self.again().refuse_below_develop_floor("add")?;
         // the command line's -i / --default-index go into caravan.toml: `caravan add`'s alone
         self.add_specs(a, true)
     }
@@ -1399,7 +1402,7 @@ impl App {
 
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
     fn cmd_remove(&self, modules: &[String]) -> Result<()> {
-        self.refuse_below_develop_floor("remove")?;
+        self.again().refuse_below_develop_floor("remove")?;
         let path = self.cpanfile_path();
         let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
         let text = crate::cpanfile_edit::edit(&path, &old.text, &self.edit_perl()?.path, &[], modules).map_err(|e| anyhow!("{e}\n"))?;
