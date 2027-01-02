@@ -60,7 +60,8 @@ impl Engine {
         let mtime = std::fs::metadata(&perl).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
         let key = format!("{}\n{}\n{}\n{}\n{}", perl.display(), mtime, self.perl.cfg("cc"), std::env::var("SDKROOT").unwrap_or_default(), std::env::var("DEVELOPER_DIR").unwrap_or_default());
         let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
-        let cache = cache_dir.join(format!("cc-probe-{hash:016x}"));
+        // absolute: the probe runs in its directory
+        let cache = std::path::absolute(cache_dir).unwrap_or_else(|_| cache_dir.to_path_buf()).join(format!("cc-probe-{hash:016x}"));
         let runtime = || crate::project::runtime_lib("hascompiler", &[("Caravan/HasCompiler.pm", include_str!("../runtime/Caravan/HasCompiler.pm"))]).ok();
         if let Ok(v) = std::fs::read_to_string(&cache) {
             let _ = cell.set(if v.trim() == "1" { runtime() } else { None });
@@ -72,7 +73,13 @@ impl Engine {
         // the probe writes the cache itself, so a caravan that's done first (one small dist)
         // still leaves the answer for the next run
         let tmp = crate::atomic::temp_path(&cache);
-        let child = std::process::Command::new(&perl)
+        // have_compiler writes compilet-XXXX.c in its working directory: not caravan's, where
+        // the Makefile.PL of `caravan lib install ./` would take it for the dist's C source
+        let mut cmd = std::process::Command::new(&perl);
+        if let Some(d) = cache.parent() {
+            cmd.current_dir(d);
+        }
+        let child = cmd
             .args(["-MExtUtils::CBuilder", "-e", CC_PROBE])
             .arg(&tmp)
             .arg(&cache)
