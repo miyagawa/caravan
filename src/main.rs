@@ -1288,6 +1288,11 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
         }
         eprintln!("  caravan lib install Foo     install modules into a perl or a local::lib without a project");
         eprintln!("  caravan tool install Foo    put Foo's commands on your PATH");
+        if cmd == "exec"
+            && let Some(h) = crate::project::local_lib_hint(std::path::Path::new("local"))
+        {
+            eprintln!("\n{h}");
+        }
         return Err(ExitCode::from(2));
     };
     // the project's caravan.toml, next to its cpanfile: before anything resolves

@@ -175,6 +175,27 @@ subtest 'configure fails' => sub {
     unlike $bad->stderr, qr/up to date/;
 };
 
+subtest 'caravan exec afterwards' => sub {
+    # not a project install: exec says so, and that local/ works without it
+    my $hint = qr/^Found \.\/local\/lib\/perl5\. To use it without caravan exec, add it to PERL5LIB\.$/m;
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Caravan::IdRun';\n");
+    $app->run("lib", "installdeps", "-L", "local", @pan);
+    is $app->exit_code, 0 or diag $app->stderr;
+    $app->run("exec", "perl", "-e1");
+    is $app->exit_code, 1;
+    like $app->stderr, qr/isn't installed yet .*run `caravan install` first\n$hint/, "with a cpanfile";
+
+    my $mm = cli(clean => 1);
+    $mm->write_file("Makefile.PL", $makefile_pl);
+    $mm->run("exec", "perl", "-e1");
+    unlike $mm->stderr, qr/Found/, "no local/: no hint";
+    $mm->run("lib", "installdeps", "-L", "local", @pan);
+    $mm->run("exec", "perl", "-e1");
+    is $mm->exit_code, 2;
+    like $mm->stderr, $hint, "without a cpanfile";
+};
+
 subtest 'refused' => sub {
     my $app = cli(clean => 1);
     $app->run("lib", "installdeps", "-L", "local");
