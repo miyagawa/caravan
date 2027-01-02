@@ -2177,7 +2177,7 @@ impl Engine {
 
         let cpanfile_root = self.root_cpanfile(dir, depth).is_some();
         // configure_args go to a Makefile.PL, which a static install doesn't run
-        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && !self.opts.settings.disabled("static") && has_meta && !cpanfile_root && !self.opts.scandeps && crate::platform::unsupported("static install").is_none() && crate::static_install::opts_in(dir, &meta);
+        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && !self.opts.settings.disabled("static") && has_meta && !cpanfile_root && !self.installdeps_root(depth) && !self.opts.scandeps && crate::platform::unsupported("static install").is_none() && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             match meta.effective_prereqs(&features).and_then(|p| deps_from_prereqs(&p, &["configure"], &self.opts.install_types)) {
                 Ok(d) => d,
@@ -2318,6 +2318,13 @@ impl Engine {
             vec!["build", "test", "runtime"]
         };
 
+        // `caravan lib installdeps`: a script that ran but wrote no MYMETA left its
+        // requirements unknown, not empty
+        if self.installdeps_root(depth) && b.state.cpanfile.is_none() && !["MYMETA.json", "MYMETA.yml"].iter().any(|f| dir.join(f).is_file()) {
+            job.fail(&format!("Configuring {} wrote no MYMETA.json, so its requirements aren't known. Its toolchain is too old?", b.target), true);
+            w.build = Some(b);
+            return Next::Done(w, DepOutcome::Failed);
+        }
         let mut deps = match &b.state.cpanfile {
             Some(cf) => {
                 let feats = self.features_from(&cf.features, depth);

@@ -175,6 +175,35 @@ subtest 'configure fails' => sub {
     unlike $bad->stderr, qr/up to date/;
 };
 
+subtest 'x_static_install: the script runs' => sub {
+    my $app = cli(clean => 1);
+    $app->write_file("Makefile.PL", $makefile_pl);
+    $app->write_file("META.json", '{"name":"My-App","version":"1","meta-spec":{"version":2},"x_static_install":1,"prereqs":{"configure":{"requires":{"ExtUtils::MakeMaker":"0"}}}}');
+    $app->run("lib", "installdeps", "-L", "local", @pan);
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/^Running Makefile\.PL in \./m;
+    is installed_version($app->dir->child("local"), "Caravan-IdRun"), "0.01", "what the MYMETA it writes requires";
+};
+
+subtest 'no MYMETA after configure' => sub {
+    my $app = cli(clean => 1);
+    $app->write_file("Makefile.PL", "open my \$f, '>', 'Makefile' or die; print \$f qq{all:\\n}; close \$f;\n");
+    $app->run("lib", "installdeps", "-L", "local", @pan);
+    is $app->exit_code, 1, "fails" or diag $app->stderr;
+    like $app->stderr, qr/wrote no MYMETA\.json, so its requirements aren't known/;
+    unlike $app->stderr, qr/up to date/;
+};
+
+subtest "a relative mirror in the checkout's cpanfile" => sub {
+    my $app = cli(clean => 1);
+    $app->dir->child("app")->mkpath;
+    symlink "$pan", $app->dir->child("app/darkpan") or die;
+    $app->write_file("app/cpanfile", "requires 'Caravan::IdRun', dist => 'LOCAL/Caravan-IdRun-0.01.tar.gz', mirror => 'file:darkpan';\n");
+    $app->run("lib", "installdeps", "-L", "local", "./app");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("local"), "Caravan-IdRun"), "0.01", "is from the cpanfile's directory";
+};
+
 subtest 'caravan exec afterwards' => sub {
     # not a project install: exec says so, and that local/ works without it
     my $hint = qr/^Found \.\/local\/lib\/perl5\. To use it without caravan exec, add it to PERL5LIB\.$/m;

@@ -161,7 +161,15 @@ impl Engine {
         if let Some(cf_path) = self.root_cpanfile(dir, depth)
             && dist.dir.is_some()
         {
-            return match CpanFile::load(&cf_path, Some(&self.perl.path)) {
+            // `caravan lib installdeps`: a `file:` mirror is from the cpanfile's directory, as a
+            // project install takes it
+            let loaded = CpanFile::load(&cf_path, Some(&self.perl.path)).and_then(|mut cf| {
+                if self.opts.installdeps {
+                    cf.absolute_mirrors(&cf_path)?;
+                }
+                Ok(cf)
+            });
+            return match loaded {
                 Ok(cf) => {
                     let _ = self.picker.cpanfile.set(cf.clone());
                     ConfigureState { configured: true, configured_ok: true, use_module_build: false, cpanfile: Some(cf) }
