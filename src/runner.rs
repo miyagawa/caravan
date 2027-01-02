@@ -337,6 +337,8 @@ impl Capture {
 
 thread_local! {
     static LAST_FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// the same for the last step on this thread that succeeded
+    static LAST_OUTPUT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     /// whether the last step on this thread that timed out had run too long in all, not
     /// gone silent
     static TIMED_OUT_IN_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -360,6 +362,21 @@ pub fn set_last_failure(tail: String) {
 /// The command and output tail of the last step that failed on this thread, if any.
 pub fn take_last_failure() -> Option<String> {
     LAST_FAILURE.with(|l| l.borrow_mut().take())
+}
+
+/// The command and output tail of the last step on this thread that succeeded, if any: a
+/// configure step that exits 0 yet declines to configure (the CPAN "N/A" convention) failed
+/// all the same
+pub fn take_last_output() -> Option<String> {
+    LAST_OUTPUT.with(|l| l.borrow_mut().take())
+}
+
+/// The last `n` lines of `buf`, found from its end (a step's output can be megabytes)
+fn tail_lines(buf: &[u8], n: usize) -> String {
+    let body = buf.strip_suffix(b"\n").unwrap_or(buf);
+    let start = body.iter().enumerate().rev().filter(|(_, c)| **c == b'\n').nth(n.saturating_sub(1)).map_or(0, |(i, _)| i + 1);
+    let text = String::from_utf8_lossy(&buf[start..]);
+    text.lines().collect::<Vec<_>>().join("\n")
 }
 
 pub enum Outcome {
@@ -610,6 +627,7 @@ fn out_of_time(started: std::time::Instant, last_output: &std::sync::atomic::Ato
 /// `spec.argv` names the step in the trace and in a failure's report.
 pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &dyn Fn(&std::sync::Arc<Session>) -> std::io::Result<bool>) -> Outcome {
     crate::trace::mark(|| format!("start {}", spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    LAST_OUTPUT.with(|l| l.borrow_mut().take());
     let words: Vec<&str> = match &spec.argv {
         Argv::List(v) => v.iter().map(String::as_str).collect(),
         Argv::Shell(s) => s.split_whitespace().collect(),
@@ -693,15 +711,15 @@ pub fn run_session(log: &Logger, spec: &Spec, timeout: Option<Duration>, body: &
                 }
             }
             let buf = captured.lock().unwrap().finish();
+            let cmd = match &spec.argv {
+                Argv::List(v) => v.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "),
+                Argv::Shell(s) => s.clone(),
+            };
+            let tail = format!("$ {cmd}\n{}", tail_lines(&buf, TAIL_LINES));
             if failed {
-                let text = String::from_utf8_lossy(&buf);
-                let lines: Vec<&str> = text.lines().collect();
-                let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
-                let cmd = match &spec.argv {
-                    Argv::List(v) => v.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "),
-                    Argv::Shell(s) => s.clone(),
-                };
-                LAST_FAILURE.with(|l| *l.borrow_mut() = Some(format!("$ {cmd}\n{tail}")));
+                LAST_FAILURE.with(|l| *l.borrow_mut() = Some(tail));
+            } else {
+                LAST_OUTPUT.with(|l| *l.borrow_mut() = Some(tail));
             }
         }
     }
@@ -810,6 +828,16 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(!platform::pid_alive(pid), "the perl it started ended with it");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// a failure's tail is the output's last lines, found from its end
+    #[test]
+    fn tail_lines_from_the_end() {
+        assert_eq!(tail_lines(b"a\nb\nc\n", 2), "b\nc");
+        assert_eq!(tail_lines(b"a\nb\nc", 2), "b\nc");
+        assert_eq!(tail_lines(b"a\nb\n", 5), "a\nb");
+        assert_eq!(tail_lines(b"a\n\nb\n", 2), "\nb");
+        assert_eq!(tail_lines(b"", 3), "");
     }
 
     /// the output kept is its head and tail, with what's left out between them counted
