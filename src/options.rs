@@ -54,6 +54,14 @@ pub struct Options {
     pub skip_installed: bool,
     pub install_types: Vec<String>,
     pub scandeps: bool,
+    /// `caravan lib installdeps`: a target directory's requirements are built and it isn't:
+    /// its cpanfile (`installdeps_cpanfile`, else the one in it) or its MYMETA, after its
+    /// Makefile.PL or Build.PL ran
+    pub installdeps: bool,
+    /// with `installdeps`: the cpanfile named (`--cpanfile FILE`), instead of the directory's
+    pub installdeps_cpanfile: Option<std::path::PathBuf>,
+    /// with `installdeps`: the target's develop requirements too
+    pub with_develop: bool,
     /// `caravan lib install --dry-run -v`: the plan lists each dist's requirements
     pub scan_requirements: bool,
     pub dev_release: bool,
@@ -99,6 +107,9 @@ impl Default for Options {
             skip_installed: true,
             install_types: vec!["requires".into()],
             scandeps: false,
+            installdeps: false,
+            installdeps_cpanfile: None,
+            with_develop: false,
             scan_requirements: false,
             dev_release: false,
             features: BTreeMap::new(),

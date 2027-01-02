@@ -271,6 +271,18 @@ $ caravan cpanm --scandeps Plack
 caravan cpanm: --scandeps isn't supported. Use `caravan tree` or `caravan info` in a project, or `caravan lib info` or `caravan lib install --dry-run [-v]` outside one.
 ```
 
+If you're working on someone else's module, you can install its dependencies the way you do with cpanm, even when its repository has only a `Makefile.PL` or `Build.PL`. Caravan runs `caravan lib installdeps`. It reads the cpanfile if there is one. Otherwise it runs `Makefile.PL` or `Build.PL` and installs the requirements from the `MYMETA.json` that the script writes. It doesn't write a snapshot into the checkout:
+
+```console
+$ git clone https://github.com/jmcnamara/excel-writer-xlsx && cd excel-writer-xlsx
+$ caravan cpanm -nL local --installdeps .
+Installed 1 dist into …/excel-writer-xlsx/local (perl 5.34.1)
+To use …/excel-writer-xlsx/local in your shell:
+  export PERL5LIB="…/excel-writer-xlsx/local/lib/perl5${PERL5LIB:+:$PERL5LIB}"
+  export PATH="…/excel-writer-xlsx/local/bin:$PATH"
+$ prove -Ilocal/lib/perl5 -lr t
+```
+
 If you have a Carton project, you don't need to convert it. When you run `caravan carton install`, Caravan runs `caravan install --local`, reads the same snapshot, and adds `cpanfile.snapshot.sha256`:
 
 ```console
@@ -313,7 +325,7 @@ Each command links to its page in the [command reference](https://caravan.cpanmi
 
 **Outside a project**
 
-- [`caravan lib`](https://caravan.cpanmin.us/commands/lib): Install, list, inspect, and remove modules in a perl's site library or a local::lib.
+- [`caravan lib`](https://caravan.cpanmin.us/commands/lib): Install, list, inspect, and remove modules in a perl's site library or a local::lib, or install a checkout's dependencies there.
 - [`caravan tool`](https://caravan.cpanmin.us/commands/tool): Install CPAN commands on your `PATH`, each in its own environment.
 - [`caravan perl`](https://caravan.cpanmin.us/commands/perl): List, download, and pin perls.
 

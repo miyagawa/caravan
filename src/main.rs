@@ -952,7 +952,7 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
     let cmd = &argv[1 + n..];
     let words = match cmd.first().map(String::as_str) {
         Some("install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "test-deps" | "run") => 1,
-        Some("lib") if cmd.get(1).is_some_and(|c| c == "install" || c == "look") => 2,
+        Some("lib") if cmd.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "installdeps" | "look")) => 2,
         _ => return argv,
     };
     let mut out = vec![argv[0].clone()];
@@ -1023,7 +1023,7 @@ fn takes_indexes(argv: &[String]) -> bool {
     match argv.get(1).map(String::as_str) {
         Some("audit") => !audit_ack(argv),
         Some("install" | "i" | "add" | "remove" | "rm" | "update" | "prune" | "list" | "info" | "test-deps" | "package" | "diff") => true,
-        Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade" | "look" | "info")),
+        Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "installdeps" | "upgrade" | "look" | "info")),
         _ => false,
     }
 }
@@ -1145,6 +1145,7 @@ fn stripped_left(cmd: &Command) -> Option<UsageError> {
         Command::Lib { cmd: libs::LibCommand::Info(a) } => (&["lib", "info"], Some(a.index()), Some(a.cooldown())),
         Command::Package { index, .. } => (&["package"], Some(index), None),
         Command::Lib { cmd: libs::LibCommand::Install(a) } => (&["lib", "install"], Some(a.index()), Some(a.cooldown())),
+        Command::Lib { cmd: libs::LibCommand::Installdeps(a) } => (&["lib", "installdeps"], Some(a.index()), Some(a.cooldown())),
         Command::Lib { cmd: libs::LibCommand::Look(a) } => (&["lib", "look"], Some(a.index()), Some(a.cooldown())),
         Command::Tool { cmd: tool::ToolCommand::Install { index, .. } } => (&["tool", "install"], Some(index), None),
         Command::Tool { cmd: tool::ToolCommand::Upgrade { index, .. } } => (&["tool", "upgrade"], Some(index), None),
@@ -2093,6 +2094,7 @@ mod tests {
         assert_eq!(h(&["-q", "install"]), "install -q");
         assert_eq!(h(&["-v", "-v", "add", "Plack"]), "add -v -v Plack");
         assert_eq!(h(&["-vv", "lib", "install", "-l", "x", "Foo"]), "lib install -vv -l x Foo");
+        assert_eq!(h(&["-q", "lib", "installdeps"]), "lib installdeps -q");
         assert_eq!(h(&["--quiet", "run", "app.pl", "-q"]), "run --quiet app.pl -q");
         // a command that takes none: left for clap to refuse
         assert_eq!(h(&["-q", "exec", "perl"]), "-q exec perl");

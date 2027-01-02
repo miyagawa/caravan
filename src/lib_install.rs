@@ -47,6 +47,13 @@ pub(crate) struct InstallArgs {
     /// `caravan lib look`: unpack the target's release afresh in a work directory and open a
     /// shell there, as `cpanm --look` does; nothing is built or installed
     pub(crate) look: bool,
+    /// `caravan lib installdeps`: the target directory's requirements go into the lib, and it
+    /// doesn't
+    pub(crate) installdeps: bool,
+    /// with `installdeps`: the cpanfile named, instead of the directory's
+    pub(crate) cpanfile: Option<std::path::PathBuf>,
+    /// with `installdeps`: its develop requirements too
+    pub(crate) with_develop: bool,
 }
 
 /// What `caravan lib install` adds to an install of modules
@@ -125,6 +132,9 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // configuring a dist only to read requirements its META leaves to its Makefile.PL
         scandeps: a.dry_run,
         scan_requirements: a.dry_run && a.list_requirements,
+        installdeps: a.installdeps,
+        installdeps_cpanfile: a.cpanfile.clone(),
+        with_develop: a.with_develop,
         ..Default::default()
     };
     let settings = o.settings.clone();
@@ -196,7 +206,14 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         }
     }
     let provider = |m: &str| by_pkg.get(m).copied();
-    let nodes: Vec<usize> = graph.runtime_closure(|_| true, provider);
+    // `caravan lib installdeps`: what the directory's requirements need at run time, and not
+    // the directory
+    let nodes: Vec<usize> = if a.installdeps {
+        let want: std::collections::HashSet<std::path::PathBuf> = engine.installdeps_closure().into_iter().collect();
+        (0..graph.nodes.len()).filter(|&i| want.contains(&graph.nodes[i].0)).collect()
+    } else {
+        graph.runtime_closure(|_| true, provider)
+    };
     // the builds in an order that doesn't depend on which finished first: the first of two
     // dists that install the same file wins (Carton #293)
     let nodes = graph.walk_order(&nodes, provider);
@@ -269,6 +286,12 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     // the dists that went in, not those that were to
     if !installed.is_empty() {
         event::report(&event::Event::Installed { n: installed.len(), into: &where_, kept, perl: Some(lib_perl.cfg("version")), pure_perl: x.pure_perl });
+    }
+    // `caravan lib installdeps` with nothing to install: say so, as `caravan lib install Foo`
+    // says Foo is up to date
+    if a.installdeps && ok && closure.is_empty() {
+        let shown: Vec<&str> = report.roots.iter().map(|(t, _)| t.as_str()).collect();
+        event::say(&format!("The dependencies of {} are up to date in {}", shown.join(", "), event::tilde(&where_)));
     }
     if failed_any {
         print_error(format!("{} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_));

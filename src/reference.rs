@@ -378,9 +378,9 @@ security audit, or run commands. The cpanfile keeps the requirements, and
 
 Caravan reads only the caravan.toml next to the project's cpanfile (or next to
 --cpanfile FILE), never a parent directory's. Only the project commands read
-it, including the aliases' (caravan carton, caravan carmel, caravan cpm install
-with a cpanfile, caravan cpanm --installdeps .). Scripts' environments, caravan
-lib, caravan tool and the aliases' other commands ignore it. The environment (caravan-env(7))
+it, including the aliases' (caravan carton, caravan carmel). Scripts'
+environments, caravan lib, caravan tool and the aliases' other commands (caravan
+cpanm and caravan cpm, --installdeps and cpm install without modules too) ignore it. The environment (caravan-env(7))
 overrides it, and the command line overrides both.",
         entries,
         see_also: "caravan(1), caravan-env(7), caravan-install(1)",

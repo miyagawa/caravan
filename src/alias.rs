@@ -67,8 +67,8 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpm", &["--dev"], ". Use `caravan lib install --dev`."),
     ("cpm", &["-r", "--resolver", "--default-resolvers", "--no-default-resolvers", "--snapshot"], ". Use `caravan lib install -i URL` or `--default-index URL` (a snapshot: `caravan install`)."),
     ("cpm", &["--target-perl"], "; `caravan lib install --perl VERSION` installs for a real perl."),
-    ("cpm", &["--without-test", "--without-develop", "--with-requires", "--without-requires", "--with-configure", "--without-configure", "--with-build", "--without-build", "--with-runtime", "--without-runtime"], "; `caravan install --local` copies the runtime requirements, and --with-test and --with-develop add those phases."),
-    ("cpm", &["--with-recommends", "--without-recommends", "--with-suggests", "--without-suggests"], "; for modules, `caravan lib install --with-recommends` or `--with-suggests`; a cpanfile's recommends aren't installed."),
+    ("cpm", &["--without-test", "--without-develop", "--with-requires", "--without-requires", "--with-configure", "--without-configure", "--with-build", "--without-build", "--with-runtime", "--without-runtime"], "; `caravan lib installdeps` installs the build, test and runtime requirements, and --with-develop adds the develop ones."),
+    ("cpm", &["--with-recommends", "--without-recommends", "--with-suggests", "--without-suggests"], ". Use `caravan lib install --with-recommends` or `caravan lib installdeps --with-recommends` (or `--with-suggests`)."),
     ("cpm", &["--static-install", "--no-static-install"], ". Use `CARAVAN_DISABLE=static` to turn static installs off."),
     ("cpm", &["--configure-timeout", "--build-timeout", "--test-timeout"], ". Use `CARAVAN_CONFIGURE_TIMEOUT`, `CARAVAN_BUILD_TIMEOUT` or `CARAVAN_TEST_TIMEOUT`."),
     ("cpm", &["--cpmfile", "--metafile", "--final-install", "--man-pages", "--progress", "--color", "--no-color", "--experimental-config"], "; caravan has no equivalent."),
@@ -244,43 +244,31 @@ fn indexes(mirrors: &[String], only: bool) -> Vec<String> {
     out
 }
 
-/// A lib DIR that's the project's local/
-fn is_local(dir: &str) -> bool {
-    let d = dir.trim_end_matches('/');
-    d == "local" || d == "./local" || std::env::current_dir().is_ok_and(|c| Path::new(d) == c.join("local"))
-}
-
-/// Options an alias passes on: to both caravan lib install and caravan install, or to one of
-/// them (with the other, refused naming why)
+/// Options an alias passes on: to both caravan lib install and caravan lib installdeps, or to
+/// one of them (with the other, refused naming why)
 #[derive(Default)]
 struct Extra {
     both: Vec<String>,
-    lib: Vec<(String, Vec<String>)>,
-    project: Vec<(String, Vec<String>)>,
+    modules: Vec<(String, Vec<String>)>,
+    deps: Vec<(String, Vec<String>)>,
 }
 
 impl Extra {
-    fn lib(&mut self, name: &str, args: &[&str]) {
-        self.lib.push((name.to_string(), args.iter().map(|a| a.to_string()).collect()));
+    /// an option for installing modules (caravan lib install) only
+    fn modules(&mut self, name: &str, args: &[&str]) {
+        self.modules.push((name.to_string(), args.iter().map(|a| a.to_string()).collect()));
     }
 
-    fn project(&mut self, name: &str, args: &[&str]) {
-        self.project.push((name.to_string(), args.iter().map(|a| a.to_string()).collect()));
+    /// an option for installing a checkout's dependencies (caravan lib installdeps) only
+    fn deps(&mut self, name: &str, args: &[&str]) {
+        self.deps.push((name.to_string(), args.iter().map(|a| a.to_string()).collect()));
     }
 
-    /// `out` with the options caravan install (`project`) or caravan lib install takes
-    fn finish(self, tool: &str, project: bool, out: &mut Vec<String>) -> Result<(), Stop> {
-        let (kept, other) = if project { (self.project, self.lib) } else { (self.lib, self.project) };
+    /// `out` with the options caravan lib installdeps (`deps`) or caravan lib install takes
+    fn finish(self, tool: &str, deps: bool, out: &mut Vec<String>) -> Result<(), Stop> {
+        let (kept, other) = if deps { (self.deps, self.modules) } else { (self.modules, self.deps) };
         if let Some((name, _)) = other.first() {
-            let why = match (project, name.as_str()) {
-                (true, "--perl") => "; a project's perl is its .perl-version: `caravan perl pin VERSION`".to_string(),
-                (true, "--with-recommends" | "--with-suggests") => {
-                    let rel = name.trim_start_matches("--with-");
-                    format!(", which is for installing modules: caravan install installs what the cpanfile requires, not what it {rel}. {}", crate::project::optional_advice(&format!("`{rel}`")))
-                }
-                (true, _) => ", which is for installing modules: caravan install installs what the cpanfile requires".to_string(),
-                (false, _) => ", which is for an install from a cpanfile (caravan install)".to_string(),
-            };
+            let why = if deps { ", which is for installing modules" } else { ", which is for installing a checkout's dependencies (caravan lib installdeps)" };
             return Err(usage(tool, &format!("{name} isn't supported here{why}")));
         }
         out.extend(self.both);
@@ -290,7 +278,7 @@ impl Extra {
 }
 
 /// cpanm: `caravan lib install -t [-l|-L DIR] [-i URL | --default-index URL] [-v|-vv]
-/// [--reinstall] TARGET...`; `--installdeps .` is `caravan install [--local]`, which runs no tests (-n and -f do nothing)
+/// [--reinstall] TARGET...`; `--installdeps [DIR]` is `caravan lib installdeps -t [-l|-L DIR] [DIR]`
 fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result<Vec<String>, Stop> {
     let t = "cpanm";
     let (mut lib, mut mirrors, mut targets, mut extra) = (None::<(String, String)>, vec![], vec![], Extra::default());
@@ -316,7 +304,7 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
                 // for a module install only: refused with --installdeps, by name
                 ("--reinstall", None) => {
                     reinstall = true;
-                    extra.lib(&n, &[]);
+                    extra.modules(&n, &[]);
                 }
                 ("--installdeps", None) => installdeps = true,
                 ("-j" | "--jobs", Some(j)) => extra.both.extend(s(&["-j", j])),
@@ -324,10 +312,10 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
                 ("--pp" | "--pureperl" | "--pureperl-only", None) => extra.both.push("--pure-perl".into()),
                 ("--with-feature", Some(f)) => extra.both.extend(s(&["--feature", f])),
                 ("--with-all-features", None) => extra.both.push("--all-features".into()),
-                ("--perl", Some(p)) => extra.lib(&n, &[&n, p]),
-                ("--dev" | "--with-recommends" | "--with-suggests", None) => extra.lib(&n, &[&n]),
-                ("--with-develop", None) => extra.project(&n, &[&n]),
-                ("--cpanfile", Some(f)) => extra.project(&n, &[&n, f]),
+                ("--perl", Some(p)) => extra.both.extend(s(&[&n, p])),
+                ("--dev" | "--with-recommends" | "--with-suggests", None) => extra.both.push(n.clone()),
+                ("--with-develop", None) => extra.deps(&n, &[&n]),
+                ("--cpanfile", Some(f)) => extra.deps(&n, &[&n, f]),
                 ("-h" | "--help", None) => return Err(Stop::Help),
                 ("-V" | "--version", None) => return Ok(s(&["--version"])),
                 (n, _) => return Err(refused(t, n)),
@@ -343,33 +331,24 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
     }
     let mut out = vec![];
     if installdeps {
-        if targets.iter().any(|d| !matches!(d.as_str(), "." | "./")) {
-            return Err(usage(t, "--installdeps takes `.`: run it in the project's directory (caravan install)"));
+        if targets.len() > 1 {
+            return Err(usage(t, "--installdeps takes one directory: caravan lib installdeps DIR"));
         }
-        let cpanfile = extra.project.iter().find(|(n, _)| n == "--cpanfile").map_or("cpanfile".to_string(), |(_, a)| a[1].clone());
-        if !Path::new(&cpanfile).is_file() {
-            return Err(usage(t, "--installdeps needs a cpanfile; write one listing the dependencies, then run caravan install"));
-        }
-        out.push("install".into());
-        match &lib {
-            Some((f, d)) if f == "-L" && is_local(d) => out.push("--local".into()),
-            None => {}
-            Some((f, d)) => return Err(usage(t, &format!("--installdeps with {f} {d} isn't supported. Use `caravan install --local`, which copies the project's modules into its local/"))),
-        }
+        out.extend(s(&["lib", "installdeps"]));
     } else {
         out.extend(s(&["lib", "install"]));
         if force || reinstall {
             out.push("--reinstall".into());
         }
-        if let Some((f, d)) = lib {
-            out.extend([f, d]);
-        }
-        if !notest {
-            out.push("--test".into());
-        }
     }
-    if !installdeps && !notest && force {
-        out.push("-f".into());
+    if let Some((f, d)) = lib {
+        out.extend([f, d]);
+    }
+    if !notest {
+        out.push("--test".into());
+        if force {
+            out.push("-f".into());
+        }
     }
     // cpanm's levels, one up: its default is the main CLI's -v (each dist's steps), its -q
     // the main CLI's default (what's up to date, and what was installed), and its -v, which
@@ -381,16 +360,14 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
     }
     out.extend(indexes(&mirrors, only));
     extra.finish(t, installdeps, &mut out)?;
-    if !installdeps {
-        for a in &targets {
-            out.push(spell(t, a)?);
-        }
+    for a in &targets {
+        out.push(spell(t, a)?);
     }
     Ok(out)
 }
 
 /// cpm install: modules are `caravan lib install -L DIR` (default local/, or the site library
-/// with -g); none are `caravan install --local [--cpanfile FILE]`
+/// with -g); none are `caravan lib installdeps -L DIR [--cpanfile FILE]`, the checkout's
 fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
     let t = "cpm";
     match args.first().map(String::as_str) {
@@ -422,52 +399,35 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
                 ("--show-build-log-on-failure", None) => extra.both.push("--show-logs".into()),
                 // cpm's -v adds each dist's resolve and fetch, not the commands' output
                 ("-v" | "--verbose", None) => verbose = true,
-                ("--perl", Some(p)) => extra.lib(&n, &[&n, p]),
-                ("--with-develop" | "--with-test", None) => extra.project(&n, &[&n]),
+                ("--perl", Some(p)) => extra.both.extend(s(&[&n, p])),
+                ("--with-develop", None) => extra.deps(&n, &[&n]),
+                // the checkout's test requirements are installed anyway
+                ("--with-test", None) => extra.deps(&n, &[]),
                 ("-h" | "--help", None) => return Err(Stop::Help),
                 (n, _) => return Err(refused(t, n)),
             },
         }
     }
     let mut out = vec![];
-    let project = targets.is_empty();
-    if project {
-        if global {
-            return Err(usage(t, "install -g needs modules; a cpanfile's go into the project with `caravan install`"));
-        }
-        if let Some(d) = lib.as_ref().filter(|d| !is_local(d)) {
-            return Err(usage(t, &format!("install -L {d} without modules isn't supported. Use `caravan install --local`, which copies the cpanfile's modules into the project's local/")));
-        }
-        // one that isn't a regular file (a pipe) is caravan install's to refuse
-        if !Path::new(cpanfile.as_deref().unwrap_or("cpanfile")).exists() {
-            return Err(usage(t, "install needs a cpanfile; write one listing the dependencies, then run caravan install"));
-        }
-        out.extend(s(&["install", "--local"]));
-        if let Some(f) = cpanfile {
-            out.extend(["--cpanfile".into(), f]);
-        }
-        // caravan install runs no dependency tests: --no-test asks for nothing, --test for
-        // what it doesn't do
-        if test == Some(true) {
-            return Err(usage(t, "--test with a cpanfile isn't supported. Run caravan test-deps after caravan install"));
-        }
-    } else {
-        if cpanfile.is_some() {
-            return Err(usage(t, "--cpanfile is for an install without modules (caravan install --cpanfile FILE)"));
-        }
-        out.extend(s(&["lib", "install"]));
-        if !global {
-            out.extend(["-L".into(), lib.unwrap_or_else(|| "local".into())]);
-        }
-        if test == Some(true) {
-            out.push("--test".into());
-        }
+    let deps = targets.is_empty();
+    if !deps && cpanfile.is_some() {
+        return Err(usage(t, "--cpanfile is for an install without modules (caravan lib installdeps --cpanfile FILE)"));
+    }
+    out.extend(s(&["lib", if deps { "installdeps" } else { "install" }]));
+    if !global {
+        out.extend(["-L".into(), lib.unwrap_or_else(|| "local".into())]);
+    }
+    if let Some(f) = cpanfile {
+        out.extend(["--cpanfile".into(), f]);
+    }
+    if test == Some(true) {
+        out.push("--test".into());
     }
     if verbose {
         out.push("-v".into());
     }
     out.extend(indexes(&mirrors, false));
-    extra.finish(t, project, &mut out)?;
+    extra.finish(t, deps, &mut out)?;
     for a in &targets {
         out.push(spell(t, a)?);
     }
@@ -657,19 +617,27 @@ mod tests {
     fn cpanm_refusals() {
         assert_eq!(msg(cpanm_("--scandeps Foo")), "caravan cpanm: --scandeps isn't supported. Use `caravan tree` or `caravan info` in a project, or `caravan lib info` or `caravan lib install --dry-run [-v]` outside one.");
         assert_eq!(msg(cpanm_("--interactive Foo")), "caravan cpanm: --interactive isn't supported; distroprefs can answer a dist's prompts.");
-        assert_eq!(ok(cpanm_("-n --perl=5.36 -j 8 --cooldown 7d --cooldown-exempt Foo --pp --with-feature=pg --with-recommends --dev Foo")), "lib install -v -j 8 --cooldown 7d --cooldown-exempt Foo --pure-perl --feature pg --perl 5.36 --with-recommends --dev Foo");
-        assert!(msg(cpanm_("-n --with-develop Foo")).contains("--with-develop isn't supported here, which is for an install from a cpanfile"));
+        assert_eq!(ok(cpanm_("-n --perl=5.36 -j 8 --cooldown 7d --cooldown-exempt Foo --pp --with-feature=pg --with-recommends --dev Foo")), "lib install -v --perl 5.36 -j 8 --cooldown 7d --cooldown-exempt Foo --pure-perl --feature pg --with-recommends --dev Foo");
+        assert!(msg(cpanm_("-n --with-develop Foo")).contains("--with-develop isn't supported here, which is for installing a checkout's dependencies (caravan lib installdeps)"));
         assert_eq!(msg(cpanm_("-Sn Foo")), "caravan cpanm: -S isn't supported. Use `sudo caravan lib install`, or `-l DIR`.");
         assert!(msg(cpanm_("--bogus Foo")).contains("`caravan cpanm --help`"));
         assert!(msg(cpanm_("-n")).contains("no modules"));
         assert_eq!(cpanm(&v("-n"), || Some(vec![])), Err(Stop::Nothing));
         assert_eq!(ok(cpanm(&v("-n"), || Some(v("Foo Bar")))), "lib install -v Foo Bar");
-        for (opt, rel) in [("--with-recommends", "recommends"), ("--with-suggests", "suggests")] {
-            let mut extra = Extra::default();
-            extra.lib(opt, &[opt]);
-            let want = format!("caravan cpanm: {opt} isn't supported here, which is for installing modules: caravan install installs what the cpanfile requires, not what it {rel}. To install them, change the `{rel}` lines to `requires`, inside a cpanfile `feature` if they're optional");
-            assert_eq!(msg(extra.finish("cpanm", true, &mut vec![]).map(|()| vec![])), want);
-        }
+        assert_eq!(msg(cpanm_("--installdeps --reinstall .")), "caravan cpanm: --reinstall isn't supported here, which is for installing modules");
+    }
+
+    // --installdeps is caravan lib installdeps, with a cpanfile or without: tests run unless -n,
+    // as for modules, and -l, -L, --cpanfile and --with-develop pass on
+    #[test]
+    fn cpanm_installdeps() {
+        assert_eq!(ok(cpanm_("--installdeps .")), "lib installdeps --test -v .");
+        assert_eq!(ok(cpanm_("--installdeps")), "lib installdeps --test -v");
+        assert_eq!(ok(cpanm_("-n -L local --installdeps .")), "lib installdeps -L local -v .");
+        assert_eq!(ok(cpanm_("-q -n -l ~/perl5 --installdeps ../fork")), "lib installdeps -l ~/perl5 ../fork");
+        assert_eq!(ok(cpanm_("-f --installdeps .")), "lib installdeps --test -f -v .");
+        assert_eq!(ok(cpanm_("-n --installdeps --with-develop --cpanfile cpanfile.dev --with-feature pg --with-recommends --perl 5.40 .")), "lib installdeps -v --feature pg --with-recommends --perl 5.40 --with-develop --cpanfile cpanfile.dev .");
+        assert!(msg(cpanm_("--installdeps . ../other")).contains("--installdeps takes one directory"));
     }
 
     #[test]
@@ -683,8 +651,13 @@ mod tests {
         // a git URL's @dev is its branch; a refusal masks a URL's login
         assert_eq!(ok(c("install https://alice:pw@h/Foo.git@dev")), "lib install -L local git+https://alice:pw@h/Foo.git#dev");
         assert!(!msg(c("install --bogus=https://alice:pw@h/x Foo")).contains(":pw@"));
-        assert_eq!(ok(c("install --perl 5.40 --cooldown 3d --feature pg --pp --show-build-log-on-failure Foo")), "lib install -L local --cooldown 3d --feature pg --pure-perl --show-logs --perl 5.40 Foo");
-        assert!(msg(c("install --with-develop Foo")).contains("which is for an install from a cpanfile"));
+        assert_eq!(ok(c("install --perl 5.40 --cooldown 3d --feature pg --pp --show-build-log-on-failure Foo")), "lib install -L local --perl 5.40 --cooldown 3d --feature pg --pure-perl --show-logs Foo");
+        assert!(msg(c("install --with-develop Foo")).contains("which is for installing a checkout's dependencies"));
+        // no modules: the checkout's dependencies, into local/ (or -L DIR, or the site library with -g)
+        assert_eq!(ok(c("install")), "lib installdeps -L local");
+        assert_eq!(ok(c("install -g --with-develop --with-test")), "lib installdeps --with-develop");
+        assert_eq!(ok(c("install -L extlib --cpanfile cpanfile.dev --test")), "lib installdeps -L extlib --cpanfile cpanfile.dev --test");
+        assert!(msg(c("install --cpanfile cpanfile.dev Foo")).contains("--cpanfile is for an install without modules"));
         assert_eq!(ok(c("install -v Foo")), "lib install -L local -v Foo");
         // cpm's -v is on or off: -vv isn't the main CLI's -vv
         assert_eq!(ok(c("install -vv --verbose Foo")), "lib install -L local -v Foo");
