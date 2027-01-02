@@ -35,7 +35,7 @@ for my $f (@files) {
     ok -f $f, "wrote $f";
     like $f->slurp, qr/\A---\nname: caravan\ndescription: \S.*\n---\n.*^caravan skill$/ms, "a pointer that runs caravan skill";
 }
-like $app->stderr, qr{^Installed the skill for Claude Code: ~/\.claude/skills/caravan/SKILL\.md$}m, "says where";
+like $app->stderr, qr{^Installed the skill for Claude Code: ~[/\\]\.claude[/\\]skills[/\\]caravan[/\\]SKILL\.md$}m, "says where";
 $app->run_ok("skill", "install");
 like $app->stderr, qr/^Up to date for Claude Code: /m, "again: nothing to change";
 
@@ -46,7 +46,16 @@ like $app->stderr, qr/^Up to date for Claude Code: /m, "again: nothing to change
     ok -f $home->child("claude-config/skills/caravan/SKILL.md"), "into CLAUDE_CONFIG_DIR/skills";
 }
 
-# a skill caravan didn't write stays, unless --force
+# a skill caravan didn't write stays, unless --force, and the other file stays as it was too
+$files[0]->remove;
+$files[1]->spew("my own\n");
+$app->run_fails("skill", "install");
+ok !-e $files[0], "checks both files before it writes either";
+is $files[1]->slurp, "my own\n", "leaves the one it didn't write";
+$files[1]->spew("> <!-- Written by caravan skill install. Run it again to update this file. -->\n");
+$app->run_fails("skill", "install");
+like $files[1]->slurp, qr/\A> /, "quoting the marker line doesn't make it caravan's";
+$app->run_ok("skill", "install", "--force");
 $files[0]->spew("my own\n");
 $app->run_fails("skill", "install");
 like $app->stderr, qr/^error: .*didn't write: to replace it, pass --force/m, "refuses to replace it";

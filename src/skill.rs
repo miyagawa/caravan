@@ -122,24 +122,32 @@ fn targets(project: bool) -> anyhow::Result<Vec<(&'static str, PathBuf)>> {
 
 fn install(project: bool, force: bool) -> anyhow::Result<()> {
     let want = pointer();
-    let targets = targets(project)?;
-    // check every file before writing any, so a refusal leaves them all as they were
-    for (_, path) in &targets {
-        if let Ok(have) = std::fs::read_to_string(path)
-            && !have.contains(MARKER)
+    // read and check every file, and make their directories, before writing any, so a
+    // refusal or an unwritable place leaves them all as they were
+    let mut plan = vec![];
+    for (agents, path) in targets(project)? {
+        let have = match std::fs::read(&path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => anyhow::bail!("can't read {}: {e}", shown(&path)),
+        };
+        if let Some(b) = &have
+            && !String::from_utf8_lossy(b).lines().any(|l| l == MARKER)
             && !force
         {
-            anyhow::bail!("{} is a caravan skill that caravan skill install didn't write: to replace it, pass --force", shown(path));
+            anyhow::bail!("{} is a caravan skill that caravan skill install didn't write: to replace it, pass --force", shown(&path));
         }
+        plan.push((agents, path, have));
     }
-    for (agents, path) in &targets {
-        let have = std::fs::read_to_string(path).ok();
-        if have.as_deref() == Some(want.as_str()) {
+    for (_, path, _) in &plan {
+        let dir = path.parent().expect("a skill file has a directory");
+        std::fs::create_dir_all(dir).map_err(|e| anyhow::anyhow!("can't create {}: {e}", shown(dir)))?;
+    }
+    for (agents, path, have) in &plan {
+        if have.as_deref() == Some(want.as_bytes()) {
             crate::event::say(&format!("Up to date for {agents}: {}", shown(path)));
             continue;
         }
-        let dir = path.parent().expect("a skill file has a directory");
-        std::fs::create_dir_all(dir).map_err(|e| anyhow::anyhow!("can't create {}: {e}", shown(dir)))?;
         crate::atomic::write_atomic(path, &want, false).map_err(|e| anyhow::anyhow!("can't write {}: {e}", shown(path)))?;
         let verb = if have.is_some() { "Updated" } else { "Installed" };
         crate::event::say(&format!("{verb} the skill for {agents}: {}", shown(path)));
@@ -155,9 +163,10 @@ fn shown(p: &Path) -> String {
 mod tests {
     use super::*;
 
-    /// The `caravan ...` command lines in the skill: each line of a code block, and each
-    /// inline code span, that starts with `caravan `
-    fn command_lines(text: &str) -> Vec<String> {
+    /// The `caravan ...` command lines in the skill: each line of a code block (`true`: it
+    /// must be complete), and each inline code span (a sentence may leave out what a
+    /// command takes), that starts with `caravan `
+    fn command_lines(text: &str) -> Vec<(String, bool)> {
         let mut out = vec![];
         let mut in_block = false;
         for line in text.lines() {
@@ -167,13 +176,13 @@ mod tests {
             }
             if in_block {
                 if line.starts_with("caravan ") {
-                    out.push(line.to_string());
+                    out.push((line.to_string(), true));
                 }
                 continue;
             }
             for (i, span) in line.split('`').enumerate() {
                 if i % 2 == 1 && span.starts_with("caravan ") {
-                    out.push(span.to_string());
+                    out.push((span.to_string(), false));
                 }
             }
         }
@@ -211,8 +220,9 @@ mod tests {
         out
     }
 
-    /// What's wrong with a `caravan ...` line the skill shows, if anything
-    fn check(line: &str) -> Option<String> {
+    /// What's wrong with a `caravan ...` line the skill shows, if anything. `complete`: the
+    /// line is an example to run as it is, so it must have what the command takes.
+    fn check(line: &str, complete: bool) -> Option<String> {
         use clap::error::ErrorKind;
         let argv = words(line);
         let cmd = argv.get(1).map(String::as_str).unwrap_or_default();
@@ -223,16 +233,35 @@ mod tests {
             return (!(["COMMAND", "env", "toml"].contains(&topic.as_str()) || pages.contains(&topic))).then(|| format!("{line}: no such help page"));
         }
         if crate::help::OWN_PARSERS.contains(&cmd) {
-            // clap only describes these (help.rs): check their long options
-            let known = crate::help::options(&[cmd]);
-            let name = argv.iter().filter(|w| w.starts_with("--") && w.len() > 2).map(|w| w.split('=').next().unwrap()).find(|n| !known.iter().any(|k| k == n))?;
-            return Some(format!("{line}: caravan {cmd} has no {name}"));
+            // clap only describes these (help.rs): check the subcommand, if the command has
+            // them (perl), and the long options
+            let mut root = crate::help::command();
+            let top = root.find_subcommand_mut(cmd).expect("an own parser is a command");
+            let mut path = vec![cmd.to_string()];
+            let subs: Vec<String> = top.get_subcommands().map(|s| s.get_name().to_string()).collect();
+            if !subs.is_empty() {
+                match argv.get(2) {
+                    Some(s) if subs.contains(s) => path.push(s.clone()),
+                    Some(s) => return Some(format!("{line}: caravan {cmd} has no {s}")),
+                    None if complete => return Some(format!("{line}: caravan {cmd} needs a subcommand")),
+                    None => {}
+                }
+            }
+            let rest = &argv[1 + path.len()..];
+            let described = path[1..].iter().fold(top, |c, s| c.find_subcommand_mut(s).expect("listed above"));
+            let needs = described.get_arguments().any(|a| a.is_positional() && a.is_required_set() && !a.is_hide_set());
+            if complete && needs && rest.iter().all(|w| w.starts_with('-')) {
+                return Some(format!("{line}: an example of caravan {} needs its arguments", path.join(" ")));
+            }
+            let p: Vec<&str> = path.iter().map(String::as_str).collect();
+            let known = crate::help::options(&p);
+            let name = rest.iter().filter(|w| w.starts_with("--") && w.len() > 2).map(|w| w.split('=').next().unwrap()).find(|n| !known.iter().any(|k| k == n))?;
+            return Some(format!("{line}: caravan {} has no {name}", path.join(" ")));
         }
-        // a command named in a sentence may leave out what it takes
         match crate::help::command().try_get_matches_from(&argv) {
             Ok(_) => None,
-            Err(e) if matches!(e.kind(), ErrorKind::MissingRequiredArgument | ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) => None,
-            Err(e) if e.kind() == ErrorKind::InvalidValue && line.ends_with(" --with") => None,
+            Err(e) if !complete && matches!(e.kind(), ErrorKind::MissingRequiredArgument | ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) => None,
+            Err(e) if !complete && e.kind() == ErrorKind::InvalidValue && line.ends_with(" --with") => None,
             Err(e) => Some(format!("{line}: {e}")),
         }
     }
@@ -242,17 +271,22 @@ mod tests {
         // the written text: the command list comes from the parser itself
         let lines = command_lines(SKILL);
         assert!(lines.len() > 20, "{lines:?}");
-        let bad: Vec<String> = lines.iter().filter_map(|l| check(l)).collect();
+        let bad: Vec<String> = lines.iter().filter_map(|(l, complete)| check(l, *complete)).collect();
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]
     fn the_check_finds_a_wrong_command_line() {
-        for line in ["caravan instal", "caravan install --frozne", "caravan add --tset Foo", "caravan help nope", "caravan lib instal Foo"] {
-            assert!(check(line).is_some(), "{line}");
+        for line in ["caravan instal", "caravan install --frozne", "caravan add --tset Foo", "caravan help nope", "caravan lib instal Foo", "caravan perl instlal 5.44", "caravan run --nope x.pl"] {
+            assert!(check(line, false).is_some(), "{line}");
         }
-        for line in ["caravan info --path MODULE", "caravan add 'Moo>=2.005'", "caravan help lib install", "caravan skill install --project"] {
-            assert_eq!(check(line), None, "{line}");
+        // an example to run needs what the command takes
+        for line in ["caravan info --json", "caravan add --test", "caravan perl", "caravan lib install"] {
+            assert!(check(line, true).is_some(), "{line}");
+            assert_eq!(check(line, false), None, "{line}: fine in a sentence");
+        }
+        for line in ["caravan info --path MODULE", "caravan add 'Moo>=2.005'", "caravan help lib install", "caravan skill install --project", "caravan perl list", "caravan update"] {
+            assert_eq!(check(line, true), None, "{line}");
         }
     }
 
@@ -284,12 +318,15 @@ mod tests {
     #[test]
     fn commands_list_every_command_but_the_aliases() {
         let list = commands();
-        for cmd in ["install", "add", "run", "exec", "lib install", "tool install", "perl install", "audit fix", "skill install"] {
-            assert!(list.contains(&format!("`caravan {cmd}`")), "{cmd}: {list}");
-        }
-        for alias in crate::help::FRONT_ENDS {
-            assert!(!list.contains(&format!("`caravan {alias}`")), "{alias}: {list}");
-        }
-        assert!(!list.contains("`caravan generate`") && !list.contains("`caravan help`"), "{list}");
+        let listed: Vec<&str> = list.lines().map(|l| l.trim_start().strip_prefix("- `").and_then(|l| l.split_once("`: ")).map(|(c, about)| {
+            assert!(!about.is_empty(), "{l}");
+            c
+        }).unwrap_or_else(|| panic!("{l}"))).collect();
+        // every command with a man page, which are the public ones (help.rs tests those)
+        let mut want: Vec<String> = crate::help::pages().into_iter().filter(|(p, _)| !p.is_empty()).map(|(p, _)| format!("caravan {}", p.join(" "))).collect();
+        let mut got: Vec<String> = listed.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want);
     }
 }

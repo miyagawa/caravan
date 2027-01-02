@@ -29,16 +29,20 @@ Caravan looks for the `cpanfile` in the current directory and its parents, up to
   at `local/lib/perl5` yourself.
 - Don't run `caravan look` or `caravan lib look`: they open an interactive shell. To find a
   module's build directory, run `caravan info --path MODULE`.
-- Don't install into a perl's own library unless the user asks. `caravan lib install` changes
-  the perl on PATH. For one script, use `caravan run --with`. For a command on PATH, use
-  `caravan tool install`.
+- Don't install into a perl's own library unless the user asks. Without `-l` or `-L`,
+  `caravan lib install` installs into the site library of the perl it runs with (the perl on
+  PATH, unless `--perl` or `CARAVAN_PERL` names another). For one script, use
+  `caravan run --with`. For a command on PATH, use `caravan tool install`.
 - In CI and in checks, use `caravan install --frozen`. If the snapshot doesn't meet the
   `cpanfile`, it fails and leaves the snapshot as it is.
-- Progress goes to stderr, and the output you asked for goes to stdout. `-q` makes the
-  installing commands quieter. `caravan info`, `caravan lib info` and `caravan audit` take
+- Progress goes to stderr, and the output you asked for goes to stdout. The commands that
+  install (install, add, remove, update, prune, test-deps, run, lib install) take `-q` to print
+  only errors. `caravan info`, `caravan lib info` and `caravan audit` take
   `--json`.
 - If a build fails, the error names the distribution's build log. Read it before you try
   again.
+- On Windows, `caravan tool install` and `caravan perl install` aren't supported yet. Use the
+  perl on PATH (such as Strawberry Perl) with a project or `caravan lib install`.
 
 ## Common tasks
 

@@ -907,9 +907,9 @@ skill prints Caravan's, for the version you run, with the list of its commands.
 
 caravan skill install puts a short SKILL.md where the agents look for skills,
 ~/.claude/skills/caravan and ~/.agents/skills/caravan, so they load it when a
-task needs Caravan. That file runs caravan skill for the rest, so when you
-update Caravan, the agents get the new version's skill without installing it
-again.";
+task needs Caravan. That file tells the agent to run caravan skill for the
+rest, so when you update Caravan, the agents get the new version's skill
+without installing it again.";
 
 pub(crate) const SKILL_EXAMPLES: &str = "Examples:
   caravan skill                      Print the skill
