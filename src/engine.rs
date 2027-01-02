@@ -2253,7 +2253,7 @@ impl Engine {
         w.job.start(Step::Configure(b.target.clone()));
         let ok = crate::static_install::write_mymeta(&dir);
         w.job.ok(if ok { "OK" } else { "N/A" });
-        b.state = ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None };
+        b.state = ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None, declined: None };
         self.build_deps(w)
     }
 
@@ -2274,7 +2274,12 @@ impl Engine {
             // earlier run isn't them)
             if self.installdeps_root(w.depth) {
                 if st.cpanfile.is_none() {
-                    job.fail(&format!("Configuring {} failed, so its requirements aren't known. See {} for details.", b.target, self.log.current_path().display()), true);
+                    let log = self.log.current_path();
+                    let msg = match &st.declined {
+                        Some(d) => d.message(&b.target, " Its requirements aren't known.", &log),
+                        None => format!("Configuring {} failed, so its requirements aren't known. See {} for details.", b.target, log.display()),
+                    };
+                    job.fail(&msg, true);
                 }
                 return Next::Done(w, DepOutcome::Failed);
             }
@@ -2366,7 +2371,9 @@ impl Engine {
                     }
                 }
             }
-            None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases, true) {
+            // a configure script that failed or declined is reported as such when the build
+            // doesn't start
+            None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases, b.skip_configure || !(b.state.configured && !b.state.configured_ok)) {
                 Ok(d) => d,
                 Err(e) => {
                     job.fail(&format!("{}: {e}", dist.distvname), true);
@@ -2500,7 +2507,12 @@ impl Engine {
                 // a target's plan is only what its META says, and the run fails; a
                 // dependency's is marked in the plan
                 if depth == 0 {
-                    job.fail(&format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, self.log.current_path().display()), true);
+                    let log = self.log.current_path();
+                    let msg = match &b.state.declined {
+                        Some(d) => d.message(&b.distname, " Its plan is only what its META says.", &log),
+                        None => format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, log.display()),
+                    };
+                    job.fail(&msg, true);
                     return Next::Done(w, DepOutcome::Failed);
                 }
             }
@@ -2595,6 +2607,10 @@ impl Engine {
             self.make_build(job, dir, meta)
                 && self.test(job, dir, meta, vec![self.make.clone(), "test".into()], distname)
         } else {
+            if let Some(d) = b.state.declined.as_ref().filter(|_| !b.state.configured_ok) {
+                job.fail(&d.message(distname, "", &self.log.current_path()), true);
+                return None;
+            }
             let why = if b.state.configured && !b.state.configured_ok {
                 format!("Configure failed for {distname}.")
             } else {
@@ -2944,6 +2960,28 @@ pub(super) struct ConfigureState {
     configured_ok: bool,
     use_module_build: bool,
     cpanfile: Option<CpanFile>,
+    /// the configure script exited 0 without writing a build script (N/A)
+    declined: Option<Declined>,
+}
+
+/// A configure script that declined to configure on this system
+pub(super) struct Declined {
+    /// Makefile.PL or Build.PL
+    script: &'static str,
+    /// the last non-empty lines of its output, which say why
+    said: Vec<String>,
+    /// the command and its output's tail, for the failed step
+    tail: String,
+}
+
+impl Declined {
+    /// "Foo-1.0 declined to configure on this system: its Makefile.PL exited without writing a
+    /// Makefile.", `then`, the script's last lines (which say why) and the log
+    fn message(&self, distname: &str, then: &str, log: &Path) -> String {
+        let wrote = if self.script == "Build.PL" { "Build script" } else { "Makefile" };
+        let said: String = self.said.iter().map(|l| format!("\n  | {l}")).collect();
+        format!("{distname} declined to configure on this system: its {} exited without writing a {wrote}.{then}{said}\n  See {} for details.", self.script, log.display())
+    }
 }
 
 /// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:

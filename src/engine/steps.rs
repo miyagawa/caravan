@@ -172,7 +172,7 @@ impl Engine {
             return match loaded {
                 Ok(cf) => {
                     let _ = self.picker.cpanfile.set(cf.clone());
-                    ConfigureState { configured: true, configured_ok: true, use_module_build: false, cpanfile: Some(cf) }
+                    ConfigureState { configured: true, configured_ok: true, use_module_build: false, cpanfile: Some(cf), declined: None }
                 }
                 Err(e) => {
                     job.fail(&e.to_string(), true);
@@ -182,7 +182,7 @@ impl Engine {
         }
         if self.opts.scandeps && meta.dynamic_config == Some(false) {
             // Menlo: configured_ok => exists $dist->{meta}{prereqs}
-            return ConfigureState { configured: true, configured_ok: meta.has_prereqs, use_module_build: false, cpanfile: None };
+            return ConfigureState { configured: true, configured_ok: meta.has_prereqs, use_module_build: false, cpanfile: None, declined: None };
         }
         let mut st = ConfigureState::default();
         let pid = std::process::id().to_string();
@@ -227,7 +227,7 @@ impl Engine {
             job.chat("Running Build.PL\n");
             let spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
             match self.run_step(&spec, self.opts.settings.timeouts().configure) {
-                Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
+                Outcome::Ok => st.configured_ok = dir.join("Build").is_file() || declined(&mut st, "Build.PL"),
                 Outcome::TimedOut => self.timed_out(job, self.opts.settings.timeouts().configure),
                 Outcome::Failed => {}
             }
@@ -235,11 +235,12 @@ impl Engine {
             st.configured = true;
         }
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
+            st.declined = None;
             job.chat("Running Makefile.PL\n");
             let mut spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
             self.name_gnu_make(&mut spec);
             match self.run_step(&spec, self.opts.settings.timeouts().configure) {
-                Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
+                Outcome::Ok => st.configured_ok = dir.join("Makefile").exists() || declined(&mut st, "Makefile.PL"),
                 Outcome::TimedOut => self.timed_out(job, self.opts.settings.timeouts().configure),
                 Outcome::Failed => {}
             }
@@ -247,6 +248,15 @@ impl Engine {
                 st.use_module_build = false;
             }
             st.configured = true;
+        }
+        // a tail is a failure's only if the configure failed: a Build.PL that failed or
+        // declined before a Makefile.PL that worked isn't one
+        match &mut st.declined {
+            Some(d) if !st.configured_ok && !d.tail.is_empty() => runner::set_last_failure(std::mem::take(&mut d.tail)),
+            _ if st.configured_ok => {
+                runner::take_last_failure();
+            }
+            _ => {}
         }
         st
     }
@@ -718,6 +728,20 @@ fn installer_running_env() -> [(String, String); 2] {
     let pid = std::process::id().to_string();
     [("PERL5_CPAN_IS_RUNNING".to_string(), pid.clone()), ("PERL5_CPANPLUS_IS_RUNNING".to_string(), pid)]
 }
+
+/// `script` exited 0 but wrote no build script: by the CPAN "N/A" convention, the dist
+/// declined to configure on this system (a C library it needs is missing, say). Its output's
+/// tail is kept for the failed step, and its last lines say why. Returns false.
+fn declined(st: &mut ConfigureState, script: &'static str) -> bool {
+    let tail = runner::take_last_output().unwrap_or_default();
+    let mut said: Vec<String> = tail.lines().skip(1).map(str::trim_end).filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    said.drain(..said.len().saturating_sub(DECLINED_LINES));
+    st.declined = Some(Declined { script, said, tail });
+    false
+}
+
+/// How many of a declining configure's last lines its message shows
+const DECLINED_LINES: usize = 3;
 
 #[cfg(test)]
 mod tests {
