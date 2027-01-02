@@ -481,11 +481,11 @@ resolve -> fetch -> unpack -> [configure requires] -> configure -> (read MYMETA)
 - **Signals**: `runner::forward_signal` catches `SIGINT`, `SIGTERM`, and `SIGHUP`, sets `runner::interrupted` (suppressing further event output via `event::unless_interrupted`), clears any live status line, runs registered cleanup (`runner::undo_on_signal`, e.g., restoring `cpanfile` on `caravan add`), sends `SIGTERM` to the child process groups, flushes buffered `build.log` blocks if it can take the locks without waiting, and re-raises the signal.
 - **Tests that guard the scheduler**: cycles (`tests/cpm/t/31_circular_dep.t`, `tests/caravan/t/global_merge_inflight.t`), a failing dist failing exactly its dependents (`tests/cpm/t/36_fail.t`, `tests/cpanm/t/bailout.t`, `tests/caravan/t/build_failure.t`), timeouts (`28_timeout.t`, `configure_timeout.t`), the thread count (`thread_budget.t`), parallel make (`parallel_make.t`), configure ordering (`config_deps.t`, `22_toolchain.t`), MYMETA dropping a META requirement (`mymeta.t`, `features.t`), a build that needs an undeclared runtime requirement (`build_needs_runtime.t`), and the build lock and import (`build_lock.t`, `import_staging_dir.t`, `rollout_replaced_artifact.t`, `rollout_installs_nothing.t`).
 
-### Build shortcuts (`CARAVAN_DISABLE`, `CARAVAN_ENABLE`)
+### Features (`CARAVAN_DISABLE`, `CARAVAN_ENABLE`)
 
-`CARAVAN_DISABLE` (or `caravan.toml` `install.disable`) accepts `all` or a comma-separated list of build shortcuts to turn off, to isolate build issues. The names and what each turns off are in one table, `reference::DISABLE`, which `caravan-env(7)`, `caravan-toml(5)` and the website's command reference list. If a name isn't in it, `Settings::disable` warns and goes on without it. A unit test checks that the code asks `Settings::disabled` only for names in the table, and for all of them.
+`CARAVAN_DISABLE` (or `caravan.toml` `install.disable`) accepts `all` or a comma-separated list of Caravan's features to turn off, to isolate build issues or measure what one is worth. Some features make installs faster (`static`, `make-j`, the `mm-` Makefile shortcuts), some are scheduling policies (`config-first`, `xs-first`, `long-first`, `chain-first`), and some change other behavior (`distroprefs`, `plenv-shim`, `quiet-cc`). The names and what each turns off are in one table, `reference::DISABLE`, which `caravan-env(7)`, `caravan-toml(5)` and the website's command reference list. If a name isn't in it, `Settings::disable` warns and goes on without it. A unit test checks that the code asks `Settings::disabled` only for names in the table, and for all of them.
 
-`CARAVAN_ENABLE` (or `install.enable`) is the same for the shortcuts that are off by default, which `reference::ENABLE` lists. If `disable` names one too, or `all`, it stays off. A shortcut starts there while it is new, and moves to `reference::DISABLE` when it becomes the default.
+`CARAVAN_ENABLE` (or `install.enable`) is the same for the features that are off by default, which `reference::ENABLE` lists. If `disable` names one too, or `all`, Caravan leaves it off. A feature starts there while it is new, and moves to `reference::DISABLE` when it becomes the default.
 
 `caravan-make` (`engine/steps.rs`, `make/`), off by default: the build's `make`, `make test` and `make install` steps run in the caravan process (see below). With it on, the `mm-shell`, `mm-dirs` and `mm-noop` macros aren't passed: they're for the system make. With it off, they are.
 
@@ -668,7 +668,7 @@ Support policy: 5.24 and newer is supported and run in CI (`perl::SUPPORTED_PERL
 | `[install]` `lock-test-deps` | `CARAVAN_LOCK_TEST_DEPS` | `false` | Main CLI projects only: installs pin what the dependencies' tests need. `[install]` `test` and `CARAVAN_TEST` are gone: the key is an error, the variable a warning |
 | `[install]` `verify-pause-signatures` | `CARAVAN_VERIFY_PAUSE_SIGNATURES` | `false` | Public CPAN's archives need PAUSE's signature before their hash is recorded |
 | `[install]` `distroprefs` | `CARAVAN_DISTROPREFS` | empty | Paths in `caravan.toml` resolve relative to the file |
-| `[install]` `disable` | `CARAVAN_DISABLE` | empty | `all` or comma-separated shortcut names |
+| `[install]` `disable` | `CARAVAN_DISABLE` | empty | `all` or comma-separated feature names |
 | `[install]` `show-logs` | `CARAVAN_SHOW_LOGS` | auto | Append build log tails on failure. Auto: when stderr isn't a terminal or the live status line was used |
 | `[install]` `configure-timeout` | `CARAVAN_CONFIGURE_TIMEOUT` | `300` | Idle seconds (`Timeouts::default`) |
 | `[install]` `build-timeout` | `CARAVAN_BUILD_TIMEOUT` | `3600` | Idle seconds |

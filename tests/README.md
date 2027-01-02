@@ -144,7 +144,7 @@ tests/diff/loadtest OUT/caravan/l                # require every .pm with only t
 ```
 
 `caravan-off` is Caravan with `CARAVAN_DISABLE=all`: a difference that it shares with `caravan` comes
-from Caravan's design, not from a shortcut. `caravan`/`caravan-off` run `caravan cpm` (store and
+from Caravan's design, not from a feature that `CARAVAN_DISABLE` turns off. `caravan`/`caravan-off` run `caravan cpm` (store and
 copy, as cpm: no install hooks); `caravan-cpanm` runs `caravan cpanm` (a real `make install`). Every mode resolves from www.cpan.org's 02packages
 and has its own home and download cache under OUT. `run` installs in batches (200 targets
 by default) under `ulimit -u` and `tests/bin/thread-guard`, because a single 1,970-target run
