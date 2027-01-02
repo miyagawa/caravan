@@ -9,6 +9,7 @@ fn distvname(distfile: &str) -> String {
 
 impl App {
     pub(super) fn cmd_update(&self, modules: &[String]) -> Result<()> {
+        self.refuse_below_develop_floor("update")?;
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to update yet: run `caravan install` first\n", self.snapshot_name()))?;
         // a module whose lookup asks for another release than its pin is re-picked against
         // the floor, though this perl's core satisfies it (`repick`, set as update_or_install

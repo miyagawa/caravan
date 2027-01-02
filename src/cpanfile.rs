@@ -101,6 +101,12 @@ impl CpanFile {
         self.prereqs.get("runtime", "requires")?.get("perl").cloned()
     }
 
+    /// The cpanfile's `on develop => sub { requires 'perl', V }`, if it has one: the floor
+    /// of the author's tools, which may be newer than the dist's own
+    pub fn develop_requires_perl(&self) -> Option<String> {
+        self.prereqs.get("develop", "requires")?.get("perl").cloned()
+    }
+
     /// The cpanfile as perl on each of these OSes reads it: evaluated with `$^O` set to each
     /// (in one perl), so `if ($^O eq 'MSWin32') { ... }` and `osname` blocks follow it. An OS
     /// whose evaluation dies (the cpanfile loads a module only that OS has) is left out.

@@ -23,6 +23,7 @@ use std::process::ExitCode;
 use std::sync::OnceLock;
 
 mod command;
+mod develop;
 mod diff;
 mod exec;
 
@@ -516,6 +517,9 @@ struct App {
     perl: OnceLock<Perl>,
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
+    /// the develop requirements' own floor (`on develop => sub { requires 'perl', V }`): the
+    /// second stage of the install resolves them (`App::install_in_stages`)
+    develop: develop::DevelopState,
     /// the cpanfile, parsed once per run
     cpanfile: OnceLock<std::result::Result<CpanFile, String>>,
     http: Http,
@@ -559,7 +563,7 @@ impl App {
     fn new(ctx: Ctx) -> App {
         // a project's downloads retry as its caravan.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), failures: Default::default(), walk_too_new: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), prune: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), failures: Default::default(), walk_too_new: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), prune: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), develop: Default::default(), running_core: OnceLock::new(), on_core: Default::default(), on_inc: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -703,8 +707,9 @@ impl App {
         let cf = self.cpanfile()?;
         let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !features.contains(n)).collect();
         let prereqs = cf.prereqs_with(&feats)?;
-        // the build phase is left to the dists' own builds
-        let phases: Vec<&str> = ["runtime", "test", "develop"].into_iter().filter(|p| !phases.contains(p)).collect();
+        // the build phase is left to the dists' own builds; develop, on a perl below its floor
+        let skip_develop = self.develop_skipped();
+        let phases: Vec<&str> = ["runtime", "test", "develop"].into_iter().filter(|p| !phases.contains(p) && !(skip_develop && *p == "develop")).collect();
         prereqs.merged_requirements(&phases, "requires", Some("the cpanfile")).map_err(|e| anyhow!("{e}\n"))
     }
 
@@ -720,6 +725,9 @@ impl App {
     /// With `requires 'perl'`, the modules core in every perl from that one up, each at its
     /// lowest version among them; None without one.
     fn core_floor(&self) -> Option<crate::perl::CoreList> {
+        if let Some(c) = self.develop.core_list.get() {
+            return Some(c.clone());
+        }
         let m = self.min_perl()?;
         Some(crate::perl::CoreList::load_for(self.perl(), Some(&format!("{}+", m.canonical())))).filter(|c| c.known)
     }
@@ -732,6 +740,9 @@ impl App {
     /// (`perl::core_count`, with the same list as its floor, or self-contained on this perl's).
     /// Cached per perl.
     fn core(&self) -> &HashMap<String, String> {
+        if let Some(c) = self.develop.core_list.get() {
+            return self.develop.core.get_or_init(|| c.satisfying());
+        }
         self.core.get_or_init(|| self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl())).satisfying())
     }
 
@@ -1134,8 +1145,9 @@ impl App {
         picker.share_indexes(&self.indexes);
         picker.share_git_revs(&self.git_revs);
         if perl_ceiling && let Some(v) = self.perl_ceiling() {
-            // the cpanfile's `requires 'perl'`, not the perl in use
-            picker.set_perl_ceiling(v);
+            // the cpanfile's `requires 'perl'`, not the perl in use; its develop one in the
+            // second stage of a two-stage install
+            picker.set_perl_ceiling(v, self.develop.stage.get());
         }
         std::sync::Arc::new(picker)
     }
@@ -1239,7 +1251,8 @@ impl App {
     /// newest and fail. Not with --frozen (the snapshot decides) or --cached (offline:
     /// vendor/cache has what it has)
     fn perl_ceiling(&self) -> Option<Version> {
-        self.min_perl().filter(|_| !self.frozen.get() && !self.ctx.cached)
+        let floor = if self.develop.stage.get() { self.develop_floor() } else { self.min_perl() };
+        floor.filter(|_| !self.frozen.get() && !self.ctx.cached)
     }
 
     // ---- install / update -----------------------------------------------------------
@@ -1269,8 +1282,9 @@ impl App {
             return Ok(());
         }
         let prereqs = self.cpanfile()?.prereqs_with(&self.selected_features()?)?;
-        const PHASES: [&str; 3] = ["runtime", "test", "develop"];
-        let required = |m: &str| PHASES.iter().any(|p| prereqs.get(p, "requires").is_some_and(|r| r.contains_key(m)));
+        // not develop's on a perl below its floor, which the install left out
+        let phases: &[&str] = if self.develop_skipped() { &["runtime", "test"] } else { &["runtime", "test", "develop"] };
+        let required = |m: &str| phases.iter().any(|p| prereqs.get(p, "requires").is_some_and(|r| r.contains_key(m)));
         let repo = self.repo();
         let on_inc = self.on_inc.borrow();
         let installed: Vec<&Artifact> = on_inc.iter().filter_map(|p| repo.by_path(p)).collect();
@@ -1283,7 +1297,7 @@ impl App {
             }
         };
         let skipped = |rel: &str| -> BTreeSet<&str> {
-            let named = PHASES.iter().filter_map(|p| prereqs.get(p, rel)).flatten();
+            let named = phases.iter().filter_map(|p| prereqs.get(p, rel)).flatten();
             named.filter(|(m, want)| *m != "perl" && !required(m) && !there(m, want)).map(|(m, _)| m.as_str()).collect()
         };
         if let Some(note) = optional_note(&skipped("recommends"), &skipped("suggests")) {
@@ -1296,6 +1310,7 @@ impl App {
     /// (made if there's none), then install; the cpanfile is restored if that fails.
     /// Its names were looked up before the lock (`main_cli::execute`).
     fn cmd_add(&self, a: AddArgs) -> Result<()> {
+        self.refuse_below_develop_floor("add")?;
         // the command line's -i / --default-index go into caravan.toml: `caravan add`'s alone
         self.add_specs(a, true)
     }
@@ -1384,6 +1399,7 @@ impl App {
 
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
     fn cmd_remove(&self, modules: &[String]) -> Result<()> {
+        self.refuse_below_develop_floor("remove")?;
         let path = self.cpanfile_path();
         let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
         let text = crate::cpanfile_edit::edit(&path, &old.text, &self.edit_perl()?.path, &[], modules).map_err(|e| anyhow!("{e}\n"))?;
@@ -1527,6 +1543,7 @@ impl App {
     /// the snapshot without the old pins that only other machines' records and test-only
     /// leftovers kept (`prune`)
     fn cmd_prune(&self) -> Result<()> {
+        self.refuse_below_develop_floor("prune")?;
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no {} to prune: run `caravan install` first\n", self.snapshot_name()))?;
         self.prune.set(true);
         self.prefer_latest.set(true);
@@ -1541,7 +1558,11 @@ impl App {
             self.check_rollout_owner(dir)?;
             check_rollout_target(dir)?;
         }
-        let graph = self.install(root.clone(), snapshot)?;
+        self.below_develop_floor(snapshot)?;
+        let graph = self.install(root.clone(), snapshot).map_err(|e| match self.read_only_note() {
+            note if note.is_empty() => e,
+            note => anyhow!("{e}{note}"),
+        })?;
         crate::trace::mark(|| "resolved".into());
         let repo = self.repo();
         let arts: Vec<&Artifact> = graph.paths().iter().filter_map(|p| repo.by_path(p)).collect();
@@ -1690,7 +1711,10 @@ impl App {
     }
 
     fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
-        let graph = self.resolve_and_build(root, snapshot, None)?;
+        let graph = match self.develop_stages(&root)? {
+            Some(strict) => self.install_in_stages(root, strict, snapshot)?,
+            None => self.resolve_and_build(root, snapshot, None)?,
+        };
         {
             // before anything is written (MySetup, snapshot, local/)
             let arts: Vec<&Artifact> = graph.artifacts().map(|(a, _)| a).collect();
@@ -1868,10 +1892,26 @@ impl App {
         check_kept_one_release_each(&snap)?;
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot
         // there: the snapshot as it's written, the pins it keeps from the old one included
+        // (what only the develop requirements need, against their own floor)
         if let Some(min) = self.min_perl() {
-            let too_new: Vec<TooNew> = snap.dists.iter().filter_map(|d| self.snapshot_dist_too_new(d, &min)).collect();
+            let develop = self.develop_floor().map(|f| (f, self.develop_only_in(&snap, artifacts)));
+            let (mut too_new, mut dev_too_new) = (vec![], vec![]);
+            for d in &snap.dists {
+                match &develop {
+                    Some((floor, only)) if only.contains(&d.name) => dev_too_new.extend(self.snapshot_dist_too_new(d, floor)),
+                    _ => too_new.extend(self.snapshot_dist_too_new(d, &min)),
+                }
+            }
+            let mut said = String::new();
             if !too_new.is_empty() {
-                bail!("cpanfile.snapshot isn't written: {}", perl_too_new_error(&min, &too_new));
+                said += &perl_too_new_error(&min, &too_new, false);
+                said += &self.develop_floor_hint(&too_new);
+            }
+            if let Some((floor, _)) = develop.as_ref().filter(|_| !dev_too_new.is_empty()) {
+                said += &perl_too_new_error(floor, &dev_too_new, true);
+            }
+            if !said.is_empty() {
+                bail!("cpanfile.snapshot isn't written: {said}");
             }
         }
         self.stage_integrity(artifacts, &kept, publication)?;

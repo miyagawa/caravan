@@ -458,6 +458,21 @@ on develop => sub {
 };
 ```
 
+#### My author tools need a newer perl than my module supports. What do I do?
+
+Give the develop requirements a `requires 'perl'` of their own. Keep the top-level one at the perl your module promises its users:
+
+```perl
+requires 'perl', '5.010';
+
+on develop => sub {
+    requires 'perl', '5.024';
+    requires 'Test::MinimumVersion::Fast';
+};
+```
+
+Caravan checks a release that only the develop requirements need against 5.024, and a release that runtime or test also needs against 5.010. If your perl is older than 5.024, as in a CI job that tests on 5.16, `caravan install` leaves the develop requirements out and says so. It installs the rest from `cpanfile.snapshot` without changing it. To change the snapshot, with `caravan add`, `caravan update` or an edited cpanfile, use perl 5.024 or newer. CPAN clients ignore develop requirements, so the line doesn't change which perls your module installs on.
+
 #### Is this project vibe-coded?
 
 AI agents wrote all of the code, but it took a lot of engineering experience to get it right. I'm the author of cpanm, Carton and Carmel. I know how these tools work inside, so I can tell when an agent gets something wrong and how it should be fixed.
