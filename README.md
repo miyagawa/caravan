@@ -315,6 +315,10 @@ Each command links to its page in the [command reference](https://caravan.cpanmi
 - [`caravan tool`](https://caravan.cpanmin.us/commands/tool): Install CPAN commands on your `PATH`, each in its own environment.
 - [`caravan perl`](https://caravan.cpanmin.us/commands/perl): List, download, and pin perls.
 
+**Coding agents**
+
+- [`caravan skill`](https://caravan.cpanmin.us/commands/skill): Print the skill file that tells Claude Code, Codex and other coding agents how to use Caravan. `caravan skill install` makes them load it.
+
 **Settings**
 
 - [Environment variables](https://caravan.cpanmin.us/commands/env) (`caravan help env`): Set package indexes, logins, proxies, the cooldown, timeouts, and more.
@@ -388,6 +392,10 @@ Caravan does the jobs of all four tools in one binary. With its aliases (`carava
 #### How do I run a Perl script that needs CPAN modules?
 
 Name the modules with `--with`, like `caravan run --with Text::Table::Tiny report.pl`. You don't need a project, `sudo`, or local::lib, and Caravan doesn't touch the system perl's library. Caravan puts the modules in an environment under `~/.caravan`. When you run the same command again, Caravan installs nothing. If you want to keep the list with the script so you can run it without `--with`, put it in a `=for cpanfile` block. See [Run a script](#run-a-script).
+
+#### How do I use Caravan with a coding agent?
+
+Run `caravan skill install`. Caravan puts a short skill in `~/.claude/skills/caravan` for Claude Code and in `~/.agents/skills/caravan` for Codex and other agents that read `~/.agents/skills`. When a task needs Caravan, the agent runs `caravan skill`, which prints the rules and commands for the Caravan you have installed, so the skill stays current when you update Caravan. To set it up for one project and commit it, run `caravan skill install --project`. For an agent that doesn't read skills, tell it to run `caravan skill`.
 
 #### Can my team keep using Carton, Carmel or cpm?
 

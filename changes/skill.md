@@ -1,0 +1,1 @@
+- Added `caravan skill`, which prints a skill file that tells coding agents such as Claude Code and Codex how to use Caravan. `caravan skill install` puts a short skill in `~/.claude/skills` and `~/.agents/skills` that loads the full one from the installed Caravan, so it stays current when you update Caravan. `caravan --help` points agents at it.

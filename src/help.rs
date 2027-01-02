@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// The commands of the main CLI that clap only passes arguments to, described here
-const OWN_PARSERS: &[&str] = &["add", "remove", "update", "prune", "diff", "test-deps", "exec", "run", "perl"];
+pub(crate) const OWN_PARSERS: &[&str] = &["add", "remove", "update", "prune", "diff", "test-deps", "exec", "run", "perl"];
 
 /// The front ends: no man pages, a short help page each
 pub(crate) const FRONT_ENDS: &[&str] = &["cpanm", "cpm", "carmel", "carton"];
@@ -892,7 +892,49 @@ pub(crate) const CARAVAN_EXAMPLES: &str = "Examples:
   caravan tool install Perl::Tidy  Run perltidy anywhere, with modules of its own
 
   caravan perl install 5.44        Download a ready-to-use perl
-  caravan cpanm -nL mylib Plack    Install with cpanm's options (caravan cpm: cpm's)";
+  caravan cpanm -nL mylib Plack    Install with cpanm's options (caravan cpm: cpm's)
+
+Coding agent? Run caravan skill, unless its skill is already loaded.";
+
+/// The last line of caravan -h, as of caravan --help
+pub(crate) const AGENT_POINTER: &str = "Coding agent? Run caravan skill, unless its skill is already loaded.";
+
+pub(crate) const SKILL_LONG: &str = "Print the skill file that tells coding agents how to use caravan.
+
+A skill is a SKILL.md file that Claude Code, Codex and other coding agents read
+to learn a tool: when to use it, its rules and its common commands. caravan
+skill prints Caravan's, for the version you run, with the list of its commands.
+
+caravan skill install puts a short SKILL.md where the agents look for skills,
+~/.claude/skills/caravan and ~/.agents/skills/caravan, so they load it when a
+task needs Caravan. That file runs caravan skill for the rest, so when you
+update Caravan, the agents get the new version's skill without installing it
+again.";
+
+pub(crate) const SKILL_EXAMPLES: &str = "Examples:
+  caravan skill                      Print the skill
+  caravan skill install              For your agents in every project
+  caravan skill install --project    For this project only";
+
+pub(crate) const SKILL_INSTALL_LONG: &str = "Point Claude Code, Codex and other coding agents at Caravan's skill.
+
+caravan skill install writes a short SKILL.md into ~/.claude/skills/caravan,
+for Claude Code (into $CLAUDE_CONFIG_DIR/skills/caravan when it's set), and
+into ~/.agents/skills/caravan, for Codex and the other agents that read
+~/.agents/skills. The file tells the agent to run caravan skill and follow what
+it prints, so it stays right when you update Caravan.
+
+With --project, it writes them into .claude/skills/caravan and
+.agents/skills/caravan in the project's directory instead, for everyone who
+works on the project. Commit them if you want your team's agents to use them.
+
+If a caravan skill is already there and caravan skill install didn't write it,
+it stops and changes nothing, unless you pass --force. Running it again
+updates the files it wrote.";
+
+pub(crate) const SKILL_INSTALL_EXAMPLES: &str = "Examples:
+  caravan skill install
+  caravan skill install --project";
 
 pub(crate) const VERSION_LONG: &str = "Print caravan's version, the same as caravan --version (or -V): the
 program's name and its version number.";
@@ -1677,7 +1719,7 @@ mod tests {
     /// The most lines `caravan CMD -h` may print, so it fits a terminal
     const SHORT_HELP_LINES: usize = 25;
     /// `caravan -h`, which lists every command too
-    const TOP_HELP_LINES: usize = 35;
+    const TOP_HELP_LINES: usize = 38;
 
     #[test]
     fn every_command_has_short_help_that_fits() {
@@ -1749,10 +1791,10 @@ mod tests {
         // the public commands, listed here and not taken from the parser, so a command
         // hidden by mistake fails
         let mut want: Vec<String> = ["caravan.1", "caravan-toml.5", "caravan-env.7"].map(String::from).to_vec();
-        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "prune", "remove", "run", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
+        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "prune", "remove", "run", "skill", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
             want.push(format!("caravan-{c}.1"));
         }
-        for (c, subs) in [("audit", &["ack", "fix"][..]), ("lib", &["info", "install", "list", "look", "uninstall"]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
+        for (c, subs) in [("audit", &["ack", "fix"][..]), ("lib", &["info", "install", "list", "look", "uninstall"]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("skill", &["install", "show"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
             want.extend(subs.iter().map(|s| format!("caravan-{c}-{s}.1")));
         }
         let (mut got, mut want) = (names.clone(), want);
