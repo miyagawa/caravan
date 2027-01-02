@@ -232,6 +232,8 @@ pub(crate) struct Picker {
     /// the cpanfile's `requires 'perl'`: a release whose META needs a newer perl fails,
     /// before it's configured (`check_perl`)
     ceiling: OnceLock<Version>,
+    /// the ceiling is the cpanfile's `on develop` requires 'perl', as the message says
+    ceiling_develop: OnceLock<bool>,
     /// module -> the snapshot's release for it, where the walk found that dist isn't built
     snapshot_pins: Mutex<HashMap<String, Found>>,
     /// module -> the build the walk picked for it, and the module's version there
@@ -316,6 +318,7 @@ impl Picker {
             pins_index: OnceLock::new(),
             cpanfile: OnceLock::new(),
             ceiling: OnceLock::new(),
+            ceiling_develop: OnceLock::new(),
             snapshot_pins: Mutex::new(HashMap::new()),
             picks: Mutex::new(HashMap::new()),
             perl_too_new: Mutex::new(BTreeMap::new()),
@@ -372,8 +375,9 @@ impl Picker {
     }
 
     /// Fail a release whose META needs a newer perl than `v`, the cpanfile's `requires 'perl'`
-    pub(crate) fn set_perl_ceiling(&self, v: Version) {
+    pub(crate) fn set_perl_ceiling(&self, v: Version, develop: bool) {
         let _ = self.ceiling.set(v);
+        let _ = self.ceiling_develop.set(develop);
     }
 
     /// Count core by `list` (see `core`). The first list set stays: `--target-perl`'s
@@ -1473,7 +1477,8 @@ impl Picker {
         };
         let version = known(&dist.module_version).or_else(|| known(&Some(dist.version.clone()))).or_else(|| known(&Some(meta.version.clone()))).unwrap_or_default();
         let pinned = dist.source != crate::dist::Source::Cpan || dist.dir.is_some() || self.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some());
-        job.fail(&format!("{name} needs perl {want}, and the cpanfile's requires 'perl' allows {}", ceiling.canonical()), true);
+        let which = if self.ceiling_develop.get() == Some(&true) { "on develop requires 'perl'" } else { "requires 'perl'" };
+        job.fail(&format!("{name} needs perl {want}, and the cpanfile's {which} allows {}", ceiling.canonical()), true);
         self.perl_too_new.lock().unwrap().entry(name.clone()).or_insert_with(|| super::TooNew { name, module: module.to_string(), version, want, pinned });
         false
     }

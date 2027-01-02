@@ -4,9 +4,9 @@
 use super::*;
 
 /// What's wrong with `releases`, each of which needs a newer perl than `min`, the
-/// cpanfile's requires 'perl', and the cpanfile line that skips each (for one the cpanfile
-/// takes from a source, a change to that source)
-pub(super) fn perl_too_new_error(min: &Version, releases: &[TooNew]) -> String {
+/// cpanfile's requires 'perl' (`develop`: its `on develop` one), and the cpanfile line that
+/// skips each (for one the cpanfile takes from a source, a change to that source)
+pub(super) fn perl_too_new_error(min: &Version, releases: &[TooNew], develop: bool) -> String {
     let lines: String = releases
         .iter()
         .map(|t| match t.pinned || t.version.is_empty() {
@@ -14,7 +14,8 @@ pub(super) fn perl_too_new_error(min: &Version, releases: &[TooNew]) -> String {
             true => format!("  {} needs perl {}; change the cpanfile's source for {} (its dist, url, git ref or path)\n", t.name, t.want, t.module),
         })
         .collect();
-    format!("the cpanfile's requires 'perl' allows perl {}, and\n{lines}Change the cpanfile so (an older release may need a newer perl too), or raise requires 'perl'.\n", min.canonical())
+    let (which, raise) = if develop { ("on develop requires 'perl'", "raise the on develop requires 'perl'") } else { ("requires 'perl'", "raise requires 'perl'") };
+    format!("the cpanfile's {which} allows perl {}, and\n{lines}Change the cpanfile so (an older release may need a newer perl too), or {raise}.\n", min.canonical())
 }
 
 impl App {
@@ -249,13 +250,16 @@ impl App {
     /// requires 'perl' (`Failures::perl_too_new`), all of them, and what to do
     /// the builds the walk took that need one too (`walk_too_new`)
     pub(super) fn explain_perl_too_new_releases(&self) -> Option<String> {
-        let min = self.min_perl()?;
+        // the second stage of a two-stage install checks against the develop floor
+        let develop = self.develop.stage.get();
+        let min = if develop { self.develop_floor()? } else { self.min_perl()? };
         let mut found = self.walk_too_new.borrow().clone();
         found.extend(self.failures.borrow().perl_too_new.clone());
         if found.is_empty() {
             return None;
         }
-        Some(format!("error: {}", perl_too_new_error(&min, &found.into_values().collect::<Vec<_>>())))
+        let found: Vec<TooNew> = found.into_values().collect();
+        Some(format!("error: {}{}", perl_too_new_error(&min, &found, develop), self.develop_floor_hint(&found)))
     }
 
     /// Whether the cpanfile takes `module` from a dist, url or git repository: a `< V`
