@@ -1,0 +1,1 @@
+- Fixed a bug where `caravan add --help` listed a `--ref` option that `caravan add` refuses. To add a module from a Git branch, tag or commit, name it in the source: `caravan add Foo@git+https://github.com/me/foo.git#v1`.

@@ -184,6 +184,8 @@ like $dir->child('cpanfile')->slurp, qr{^requires 'Caravan::Test::Tg', url => 'f
 $before = $dir->child('cpanfile')->slurp;
 $app->run("add", "--ref", "v1", "Foo");
 isnt $app->exit_code, 0, "no --ref";
+$app->run_ok("add", "--help");
+unlike $app->stdout, qr/--ref\b/, "and add's help doesn't list it";
 
 # an exact version, side by side with a source
 $app->run_ok("add", "Try::Tiny==0.31");

@@ -117,9 +117,6 @@ struct AddHelp {
     /// Write in this section: runtime, test, develop, build or configure
     #[arg(long, value_name = "NAME", hide_short_help = true)]
     phase: Option<String>,
-    /// For a Git repository: the branch, tag or commit
-    #[arg(long = "ref", value_name = "REF")]
-    git_ref: Option<String>,
     #[command(flatten)]
     pure_perl: PurePerlOpts,
     #[command(flatten)]
