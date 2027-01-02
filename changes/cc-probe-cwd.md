@@ -1,0 +1,1 @@
+- Fixed a bug where `caravan lib install ./` in a checkout could build a pure-Perl distribution as XS and fail to link. Caravan's compiler check left a temporary `.c` file in the working directory while the checkout's `Makefile.PL` was looking for C sources there. The check now runs in Caravan's cache directory (#45).

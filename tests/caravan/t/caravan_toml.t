@@ -118,12 +118,19 @@ subtest 'unknown and refused keys' => sub {
     $app->run("exec", "perl", "-e1");
     like $app->stderr, qr{caravan\.toml:1: }, "every project command of the main CLI reads it";
 
-    # the front-end aliases run the main CLI's commands, which read it
+    # the front-end aliases run the main CLI's commands: Carton's and Carmel's installs are
+    # project installs, which read it; cpm's and cpanm's are caravan lib installdeps, which
+    # doesn't, as no caravan lib command does
     $app->write_file('caravan.toml', "[install]\njobs = 4\nfeatures = [\"nope\"]\n");
-    for my $cmd (["carton", "install"], ["cpm", "install"], ["cpanm", "-L", "local", "--installdeps", "."]) {
+    for my $cmd (["carton", "install"], ["carmel", "install"]) {
         $app->run(@$cmd);
         isnt $app->exit_code, 0, "caravan @$cmd reads it";
         like $app->stderr, qr/caravan\.toml/, "and names it";
+    }
+    for my $cmd (["cpm", "install"], ["cpanm", "-L", "local", "--installdeps", "."]) {
+        $app->run(@$cmd);
+        is $app->exit_code, 0, "caravan @$cmd doesn't" or diag $app->stderr;
+        unlike $app->stderr, qr/caravan\.toml/;
     }
 };
 

@@ -1,6 +1,7 @@
 # caravan cpm, the cpm alias: each cpm install form it keeps runs the main CLI's command,
 # checked by what it installed: modules with -L DIR (default local/) or -g (caravan lib
-# install), no modules with a cpanfile (caravan install --local), -w N (-j N), --test (-t)
+# install), no modules (caravan lib installdeps -L DIR, the checkout's cpanfile or
+# Makefile.PL), -w N (-j N), --test (-t)
 # and --mirror URL (-i URL; a relative file: one from the working directory). Other options
 # are refused, exit 2, naming the main-CLI form.
 use strict;
@@ -74,11 +75,11 @@ subtest '-L DIR with modules, and --mirror URL' => sub {
     is installed_version($lib, "Caravan-CpmAliasTwo"), "0.02", "with what it needs";
 };
 
-subtest 'no modules: the cpanfile' => sub {
+subtest 'no modules: the checkout\'s dependencies' => sub {
     my $app = cli(clean => 1);
     $app->run("cpm", "install");
-    is $app->exit_code, 2, "without a cpanfile";
-    like $app->stderr, qr/^caravan cpm: install needs a cpanfile/m;
+    is $app->exit_code, 2, "without a cpanfile, Makefile.PL or Build.PL";
+    like $app->stderr, qr/^error: \. has no cpanfile, Makefile\.PL or Build\.PL$/m;
 
     $app->write_cpanfile("requires 'Caravan::CpmAliasThree';\n");
     $app->run("cpm", "install", @pan);
@@ -86,32 +87,41 @@ subtest 'no modules: the cpanfile' => sub {
     my $local = $app->dir->child("local");
     is installed_version($local, "Caravan-CpmAliasThree"), "0.03", "the cpanfile's module, into local/";
     is installed_version($local, "Caravan-CpmAliasTwo"), "0.02", "with what it needs";
-    like $app->dir->child("cpanfile.snapshot")->slurp, qr/^  Caravan-CpmAliasThree-0\.03$/m, "caravan install: the snapshot";
+    ok !$app->dir->child("cpanfile.snapshot")->exists, "caravan lib installdeps: no snapshot";
+    ok !$app->dir->child(".caravan")->exists, "no .caravan/";
 
     my $other = cli(clean => 1);
     $other->write_file("other.cpanfile", "requires 'Caravan::CpmAliasTwo';\n");
     $other->run("cpm", "install", "--cpanfile", "other.cpanfile", @pan);
     is $other->exit_code, 0 or diag $other->stderr;
-    ok $other->dir->child("other.cpanfile.snapshot")->exists, "--cpanfile FILE: caravan install --cpanfile FILE";
+    ok !$other->dir->child("other.cpanfile.snapshot")->exists, "--cpanfile FILE: no snapshot";
     is installed_version($other->dir->child("local"), "Caravan-CpmAliasTwo"), "0.02", "into local/";
 
-    # --no-test is taken (caravan install runs no tests); --with-develop copies the develop
-    # requirements; --test without modules is refused
+    # a Makefile.PL and no cpanfile: its requirements, as MYMETA has them
+    my $mm = cli(clean => 1);
+    $mm->write_file("Makefile.PL", "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'My::App', VERSION => '1', PREREQ_PM => { 'Caravan::CpmAliasThree' => 0 });\n");
+    $mm->run("cpm", "install", @pan);
+    is $mm->exit_code, 0 or diag $mm->stderr;
+    is installed_version($mm->dir->child("local"), "Caravan-CpmAliasThree"), "0.03", "Makefile.PL's requirement, into local/";
+    ok !installed_version($mm->dir->child("local"), "My-App"), "not the checkout";
+
+    # --no-test and --with-test are taken; --with-develop installs the develop requirements;
+    # --test runs the dependencies' tests
     {
         my $t = cli(clean => 1);
         $t->write_cpanfile("requires 'Caravan::CpmAliasFlunks', url => 'file://$flunks';\non develop => sub { requires 'Caravan::CpmAliasTwo' };\n");
-        $t->run("cpm", "install", "--no-test", "--with-develop", @pan);
+        $t->run("cpm", "install", "--no-test", "--with-test", "--with-develop", @pan);
         is $t->exit_code, 0, "--no-test: no tests" or diag $t->stderr;
         is installed_version($t->dir->child("local"), "Caravan-CpmAliasFlunks"), "0.01";
         is installed_version($t->dir->child("local"), "Caravan-CpmAliasTwo"), "0.02", "--with-develop: into local/ too";
-        $t->run("cpm", "install", "--test", @pan);
-        is $t->exit_code, 2, "--test with a cpanfile";
-        like $t->stderr, qr/^caravan cpm: --test with a cpanfile isn't supported\. Run caravan test-deps after caravan install$/m;
+        $t->run("cpm", "install", "-L", "tested", "--test", @pan);
+        is $t->exit_code, 1, "--test: its tests fail";
+        ok !installed_version($t->dir->child("tested"), "Caravan-CpmAliasFlunks"), "and it isn't installed";
     }
 
     $app->run("cpm", "install", "-L", "elsewhere", @pan);
-    is $app->exit_code, 2, "-L DIR other than local/, without modules";
-    like $app->stderr, qr/Use `caravan install --local`/;
+    is $app->exit_code, 0, "-L DIR, without modules" or diag $app->stderr;
+    is installed_version($app->dir->child("elsewhere"), "Caravan-CpmAliasThree"), "0.03", "into DIR";
 };
 
 subtest 'refused options' => sub {

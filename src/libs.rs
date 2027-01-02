@@ -16,6 +16,9 @@ pub(crate) enum LibCommand {
     /// Install modules and their dependencies into a perl's site library or a local::lib
     #[command(long_about = crate::help::LIB_INSTALL_LONG, after_long_help = crate::help::LIB_INSTALL_EXAMPLES)]
     Install(LibInstallArgs),
+    /// Install a checkout's dependencies, from its cpanfile, or its Makefile.PL or Build.PL
+    #[command(long_about = crate::help::LIB_INSTALLDEPS_LONG, after_long_help = crate::help::LIB_INSTALLDEPS_EXAMPLES)]
+    Installdeps(LibInstalldepsArgs),
     /// Describe the release of a module that caravan lib install would pick, and what's installed
     #[command(long_about = crate::help::LIB_INFO_LONG, after_long_help = crate::help::LIB_INFO_EXAMPLES)]
     Info(LibInfoArgs),
@@ -115,6 +118,81 @@ pub(crate) struct LibInstallArgs {
     cooldown: crate::help::CooldownOpts,
     #[command(flatten)]
     index: crate::help::IndexOpts,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct LibInstalldepsArgs {
+    /// The checkout, written as a path (./x, ../x, /x, ~/x)
+    #[arg(value_name = "DIR", default_value = ".")]
+    dir: String,
+    /// Read the requirements from FILE, not from the checkout's cpanfile, Makefile.PL or Build.PL
+    #[arg(long, value_name = "FILE")]
+    cpanfile: Option<String>,
+    /// Install into the local::lib DIR; the perl's site library counts as installed too
+    #[arg(short = 'l', long = "local-lib", value_name = "DIR", conflicts_with = "contained")]
+    local_lib: Option<String>,
+    /// Install into DIR with every non-core dependency; only core modules count as installed
+    #[arg(short = 'L', long = "local-lib-contained", value_name = "DIR")]
+    contained: Option<String>,
+    /// perl to install for, and to run Makefile.PL or Build.PL with: a version (downloaded if needed) or a path
+    #[arg(long, value_name = "VERSION|PATH")]
+    perl: Option<String>,
+    /// Also install the develop requirements
+    #[arg(long)]
+    with_develop: bool,
+    /// Run the tests of the dependencies built (the checkout's test requirements are installed either way)
+    #[arg(long = "test", short = 't')]
+    test: bool,
+    /// With -t, install even if tests fail
+    #[arg(short = 'f', long, requires = "test")]
+    force: bool,
+    /// Build this many distributions at once (default is CPU count)
+    #[arg(short = 'j', long)]
+    jobs: Option<usize>,
+    /// Also install recommended modules
+    #[arg(long)]
+    with_recommends: bool,
+    /// Also install suggested modules
+    #[arg(long, hide_short_help = true)]
+    with_suggests: bool,
+    /// Enable an optional feature of the checkout (repeat for more)
+    #[arg(long = "feature", value_name = "NAME")]
+    features: Vec<String>,
+    /// Enable all optional features of the checkout
+    #[arg(long)]
+    all_features: bool,
+    /// Print the end of the build log on failure
+    #[arg(long, overrides_with = "no_show_logs", hide_short_help = true)]
+    show_logs: bool,
+    /// Omit the build log on failure
+    #[arg(long, hide_short_help = true)]
+    no_show_logs: bool,
+    /// Show each dist's steps; -vv also shows the build commands' output
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
+    /// Print only errors
+    #[arg(short, long)]
+    quiet: bool,
+    /// Build pure-Perl, without compiled XS where a dist can, for hosts without a compiler
+    #[arg(long)]
+    pure_perl: bool,
+    /// Take developer (TRIAL) releases too, where one is newer
+    #[arg(long, hide_short_help = true)]
+    dev: bool,
+    #[command(flatten)]
+    cooldown: crate::help::CooldownOpts,
+    #[command(flatten)]
+    index: crate::help::IndexOpts,
+}
+
+impl LibInstalldepsArgs {
+    pub(crate) fn index(&self) -> &crate::help::IndexOpts {
+        &self.index
+    }
+
+    pub(crate) fn cooldown(&self) -> &crate::help::CooldownOpts {
+        &self.cooldown
+    }
 }
 
 #[derive(clap::Args)]
@@ -284,6 +362,7 @@ pub(crate) fn main(cmd: LibCommand) -> ExitCode {
     isolate_env();
     match cmd {
         LibCommand::Install(a) => install(a),
+        LibCommand::Installdeps(a) => installdeps(a),
         LibCommand::Look(a) => look(a),
         LibCommand::Info(a) => {
             crate::perls::READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -370,6 +449,95 @@ fn install(a: LibInstallArgs) -> ExitCode {
     // see (isolate_env): pure-Perl builds, and a warning for one that compiled XS anyway
     let pure_perl = a.pure_perl || shell().pure_perl;
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest, use_install_command: a.use_install_command, indexes, pure_perl, dev: a.dev })
+}
+
+/// What `caravan lib installdeps` installs from: the checkout, the cpanfile named, and the
+/// cpanfile it reads (that one, or the checkout's). Err: a usage error's message
+#[allow(clippy::type_complexity)]
+fn installdeps_target(dir: &str, cpanfile: Option<&str>) -> Result<(crate::engine::Target, Option<PathBuf>, Option<PathBuf>), String> {
+    let shown = dir;
+    let dir = match crate::target::parse_lib(dir)? {
+        crate::target::Target::Source(crate::target::Source::Dir(d)) => d,
+        crate::target::Target::Module { .. } => return Err(format!("{shown} isn't a path: caravan lib installdeps takes a directory, so write it as a path, such as ./{shown} or a full path")),
+        _ => return Err(format!("{shown} isn't a directory: caravan lib installdeps takes a checkout's directory, written as a path")),
+    };
+    let cpanfile = match cpanfile {
+        Some("") => return Err("--cpanfile needs a file".into()),
+        Some(f) => {
+            let p = absolute(f);
+            if !p.is_file() {
+                return Err(format!("--cpanfile {f}: {}", if p.exists() { "it isn't a regular file" } else { "there's no such file" }));
+            }
+            Some(p)
+        }
+        None => None,
+    };
+    if cpanfile.is_none() && !["cpanfile", "Makefile.PL", "Build.PL"].iter().any(|f| dir.join(f).is_file()) {
+        let dzil = if dir.join("dist.ini").is_file() {
+            ". It's a Dist::Zilla checkout (dist.ini): run `dzil build`, then `caravan lib installdeps` in the directory it builds, or install what `dzil listdeps --missing` lists"
+        } else {
+            ""
+        };
+        return Err(format!("{shown} has no cpanfile, Makefile.PL or Build.PL{dzil}"));
+    }
+    let reads = cpanfile.clone().or_else(|| Some(dir.join("cpanfile")).filter(|p| p.is_file()));
+    Ok((crate::engine::Target::typed(shown, crate::target::Target::Source(crate::target::Source::Dir(dir))), cpanfile, reads))
+}
+
+/// `caravan lib installdeps`: the checkout's requirements (its cpanfile, or the MYMETA its
+/// Makefile.PL or Build.PL writes) installed into the lib, as `cpanm --installdeps .` does, and
+/// not the checkout itself
+fn installdeps(a: LibInstalldepsArgs) -> ExitCode {
+    let (target, cpanfile, reads) = match installdeps_target(&a.dir, a.cpanfile.as_deref()) {
+        Ok(t) => t,
+        Err(e) => return usage_error(&["lib", "installdeps"], &e),
+    };
+    let dest = match (&a.local_lib, &a.contained) {
+        (Some(d), _) => Dest::Local(absolute(d)),
+        (None, Some(d)) => Dest::Contained(absolute(d)),
+        (None, None) => Dest::Site,
+    };
+    let ia = crate::lib_install::InstallArgs {
+        targets: vec![target],
+        installdeps: true,
+        cpanfile,
+        with_develop: a.with_develop,
+        test: a.test,
+        jobs: a.jobs,
+        force: a.force,
+        perl: a.perl,
+        with_recommends: a.with_recommends,
+        with_suggests: a.with_suggests,
+        features: a.features,
+        all_features: a.all_features,
+        show_logs: a.show_logs,
+        no_show_logs: a.no_show_logs,
+        verbose: a.verbose >= 2 && !a.quiet,
+        quiet: a.quiet,
+        ..Default::default()
+    };
+    crate::event::set_verbosity(crate::event::Verbosity::from_flags(a.quiet, a.verbose));
+    // the command line's and the environment's indexes, then the cpanfile's `mirror` lines and
+    // the indexes its modules name, as a project install takes them (but not caravan.toml's,
+    // which no caravan lib command reads). A cpanfile that doesn't load fails in the install.
+    let cf = reads.and_then(|p| crate::cpanfile::CpanFile::load(&p, None).ok().and_then(|mut cf| cf.absolute_mirrors(&p).ok().map(|()| cf)));
+    let indexes = match cf {
+        Some(cf) => match crate::indexes::for_run(Some(&cf), None) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => crate::indexes::outside_project(),
+    };
+    let indexes = Some(indexes).filter(|s| s.is_custom());
+    if let Some(s) = &indexes {
+        s.trace();
+    }
+    warn_dev_unused(a.dev, indexes.as_ref());
+    let pure_perl = a.pure_perl || shell().pure_perl;
+    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest, use_install_command: false, indexes, pure_perl, dev: a.dev })
 }
 
 /// `caravan lib look`: the engine's look (cpanm --look) for one target, with the perl, the

@@ -403,6 +403,9 @@ pub struct Engine {
     /// `Options::scan_requirements`), and the dists whose configure failed
     scan_reqs: Mutex<HashMap<TaskId, Vec<Dep>>>,
     scan_unconfigured: Mutex<HashSet<TaskId>>,
+    /// `caravan lib installdeps`: what the target directories' requirements resolved to,
+    /// the roots of the graph whose runtime closure the lib gets
+    installdeps_roots: Mutex<Vec<crate::resolve::Resolved>>,
     checks: ArchiveChecks,
     /// the builds `passes_lock` turned down, by directory, with their stamp then
     rejected: Mutex<HashMap<PathBuf, String>>,
@@ -693,6 +696,7 @@ impl Engine {
             scan_nodes: Mutex::new(vec![]),
             scan_reqs: Mutex::new(HashMap::new()),
             scan_unconfigured: Mutex::new(HashSet::new()),
+            installdeps_roots: Mutex::new(vec![]),
             checks: ArchiveChecks::default(),
             rejected: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
@@ -1323,7 +1327,7 @@ impl Engine {
             let dir = match dist.dir.clone() {
                 // a pure-Perl build of a directory of the user's: in a clean copy of it, as a
                 // compiled build there left blib/arch with its extension in it
-                Some(d) if self.opts.pure_perl && !d.starts_with(&self.base) && !self.opts.scandeps => {
+                Some(d) if self.opts.pure_perl && !d.starts_with(&self.base) && !self.opts.scandeps && !self.installdeps_root(w.depth) => {
                     let copy = self.base.join(format!(".pure-perl-{}", sanitize(&d.to_string_lossy())));
                     match crate::store::clean_source_copy(&d, &copy) {
                         Ok(()) => Some(copy),
@@ -1782,6 +1786,27 @@ impl Engine {
         let _ = self.picker.cpanfile.set(cf);
     }
 
+    /// `caravan lib installdeps`: the run's graph with the target directories' requirements
+    /// as its roots (their configure, build, test, runtime and, with --with-develop, develop
+    /// ones), not the directories
+    pub fn installdeps_graph(&self) -> crate::resolve::GraphRec {
+        let roots = self.installdeps_roots.lock().unwrap().clone();
+        crate::resolve::GraphRec::from_builds(&self.artifacts(), &self.edges.lock().unwrap(), roots.into_iter())
+    }
+
+    /// `caravan lib installdeps`, a target (depth 0): its requirements are installed, it isn't
+    fn installdeps_root(&self, depth: usize) -> bool {
+        self.opts.installdeps && depth == 0
+    }
+
+    /// The cpanfile a target directory's requirements come from: with `caravan lib installdeps`,
+    /// the one named or the one in it; with `--dry-run`, the one in it
+    fn root_cpanfile(&self, dir: &Path, depth: usize) -> Option<PathBuf> {
+        let named = self.installdeps_root(depth).then(|| self.opts.installdeps_cpanfile.clone()).flatten();
+        let cf = named.unwrap_or_else(|| dir.join("cpanfile"));
+        (self.opts.scandeps || self.installdeps_root(depth)).then_some(cf).filter(|cf| cf.exists())
+    }
+
     /// Artifacts built or used in this run.
     pub fn artifacts(&self) -> Vec<PathBuf> {
         self.artifacts.lock().unwrap().clone()
@@ -1905,9 +1930,16 @@ impl Engine {
             }
             if dep.module == "perl" {
                 if dep.is_requirement() && !self.check_perl_version(&dep.version) {
-                    job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl.version), false);
+                    // outside a project, said as the install goes, as cpanm says it: a project
+                    // names the perl requirement when the run stops (`explain_perl_too_new_releases`)
+                    // once a version: a cpanfile's `requires 'perl'` is merged into every
+                    // dependency's, as cpanm merges it
+                    let mut failures = self.failures.lock().unwrap();
+                    if !failures.perl_needed.values().any(|v| *v == dep.version) {
+                        job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl.version), !self.opts.project);
+                    }
                     fail.push("perl".to_string());
-                    self.failures.lock().unwrap().perl_needed.insert(target.to_string(), dep.version.clone());
+                    failures.perl_needed.insert(target.to_string(), dep.version.clone());
                 }
             } else if self.should_install(job, &dep.module, &dep.version) {
                 install.push(dep);
@@ -2143,9 +2175,9 @@ impl Engine {
 
         let features = self.features_for(&meta, depth);
 
-        let cpanfile_root = self.opts.scandeps && dir.join("cpanfile").exists();
+        let cpanfile_root = self.root_cpanfile(dir, depth).is_some();
         // configure_args go to a Makefile.PL, which a static install doesn't run
-        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && !self.opts.settings.disabled("static") && has_meta && !cpanfile_root && !self.opts.scandeps && crate::platform::unsupported("static install").is_none() && crate::static_install::opts_in(dir, &meta);
+        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && !self.opts.settings.disabled("static") && has_meta && !cpanfile_root && !self.installdeps_root(depth) && !self.opts.scandeps && crate::platform::unsupported("static install").is_none() && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             match meta.effective_prereqs(&features).and_then(|p| deps_from_prereqs(&p, &["configure"], &self.opts.install_types)) {
                 Ok(d) => d,
@@ -2230,9 +2262,22 @@ impl Engine {
         let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
         let job = &mut w.job;
         job.start(Step::Configure(b.target.clone()));
-        let st = self.configure_this(job, &dist, &dir, &b.meta);
+        // `caravan lib installdeps`: where its requirements come from, and a script of the
+        // user's that runs in their checkout, said before it runs
+        if self.installdeps_root(w.depth) {
+            job.diag(&installdeps_source(&dir, &w.module, self.root_cpanfile(&dir, w.depth).as_deref()), true);
+        }
+        let st = self.configure_this(job, &dist, &dir, &b.meta, w.depth);
         if !st.configured_ok {
             job.record_failure(&format!("Configuring {}", b.target));
+            // `caravan lib installdeps`: its requirements aren't known (a MYMETA left by an
+            // earlier run isn't them)
+            if self.installdeps_root(w.depth) {
+                if st.cpanfile.is_none() {
+                    job.fail(&format!("Configuring {} failed, so its requirements aren't known. See {} for details.", b.target, self.log.current_path().display()), true);
+                }
+                return Next::Done(w, DepOutcome::Failed);
+            }
         }
         if st.configured_ok
             && let Some(a) = &job.pref
@@ -2259,8 +2304,27 @@ impl Engine {
 
         // a dry run's plan (`--format plan`) has the test requirements only with tests on, as
         // the install would
-        let want_phases: Vec<&str> = if self.opts.notest { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
+        // `caravan lib installdeps`: the target's test requirements even without tests, as cpanm
+        // --installdeps has them, and its develop ones with --with-develop
+        let want_phases: Vec<&str> = if self.installdeps_root(depth) {
+            let mut p = vec!["build", "test", "runtime"];
+            if self.opts.with_develop {
+                p.push("develop");
+            }
+            p
+        } else if self.opts.notest {
+            vec!["build", "runtime"]
+        } else {
+            vec!["build", "test", "runtime"]
+        };
 
+        // `caravan lib installdeps`: a script that ran but wrote no MYMETA left its
+        // requirements unknown, not empty
+        if self.installdeps_root(depth) && b.state.cpanfile.is_none() && !["MYMETA.json", "MYMETA.yml"].iter().any(|f| dir.join(f).is_file()) {
+            job.fail(&format!("Configuring {} wrote no MYMETA.json, so its requirements aren't known. Its toolchain is too old?", b.target), true);
+            w.build = Some(b);
+            return Next::Done(w, DepOutcome::Failed);
+        }
         let mut deps = match &b.state.cpanfile {
             Some(cf) => {
                 let feats = self.features_from(&cf.features, depth);
@@ -2349,6 +2413,7 @@ impl Engine {
         // ones install alongside the build and must be done before the artifact is saved
         // (Moose's make would otherwise wait on Class::Load::XS's chain, which it doesn't use)
         let split = self.opts.notest
+            && !self.installdeps_root(depth)
             && self.opts.jobs > 1
             && b.state.cpanfile.is_none()
             && !self.opts.scandeps
@@ -2422,6 +2487,13 @@ impl Engine {
         let (id, depth) = (w.id, w.depth);
         let job = &mut w.job;
         crate::trace::mark(|| format!("buildable {}", trace_name(&dir)));
+
+        if self.installdeps_root(depth) {
+            // its requirements are built: what they need at run time goes into the lib, and the
+            // target isn't built
+            self.installdeps_roots.lock().unwrap().extend(job.providers.iter().cloned());
+            return Next::Done(w, DepOutcome::Satisfied);
+        }
 
         if self.opts.scandeps {
             if !b.state.configured_ok && !b.skip_configure {
@@ -3004,6 +3076,21 @@ pub fn satisfy_version(version: &str, want: &str) -> bool {
     match Requirement::parse(want) {
         Ok(r) => r.accepts_str(if version.is_empty() { "0" } else { version }),
         Err(_) => false,
+    }
+}
+
+/// `caravan lib installdeps`: the line that names where a directory's requirements come
+/// from: its cpanfile (or the one named), else the Build.PL or Makefile.PL run in it
+fn installdeps_source(dir: &Path, shown: &str, cpanfile: Option<&Path>) -> String {
+    let scripts: Vec<&str> = ["Build.PL", "Makefile.PL"].into_iter().filter(|f| dir.join(f).is_file()).collect();
+    match cpanfile {
+        Some(cf) => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let cf = cf.strip_prefix(&cwd).map(|p| p.display().to_string()).unwrap_or_else(|_| crate::event::tilde(&cf.display().to_string()));
+            let not_run = if scripts.is_empty() { String::new() } else { format!(" ({} isn't run)", scripts.join(" and ")) };
+            format!("Reading the requirements from {cf}{not_run}\n")
+        }
+        None => format!("Running {} in {shown} to read its requirements\n", scripts.first().copied().unwrap_or("Makefile.PL")),
     }
 }
 

@@ -57,8 +57,11 @@ like $app->stderr, qr/^Skipped the cpanfile's recommends Try::Tiny\. /m, "unless
 $app->run_ok("install", "-q");
 is $app->stdout . $app->stderr, "", "-q: nothing";
 
-$app->run("cpanm", "--installdeps", ".", "--with-recommends");
-is $app->exit_code, 2, "cpanm --installdeps . --with-recommends is refused";
-like $app->stderr, qr/^caravan cpanm: --with-recommends isn't supported here.* change the `recommends` lines to `requires`, $advice/m, "with the same advice" or diag $app->stderr;
+# cpanm --installdeps . is caravan lib installdeps, which takes --with-recommends
+$app->write_cpanfile("requires 'Test::Fatal';\nrecommends 'Try::Tiny';\n");
+$app->run("cpanm", "-n", "-L", "local", "--installdeps", ".", "--with-recommends");
+is $app->exit_code, 0, "cpanm --installdeps . --with-recommends" or diag $app->stderr;
+like $app->stderr, qr/^Installed \d+ dists? into /m, "installs them";
+unlike $app->stderr, qr/Skipped/, "and says nothing of skipped ones";
 
 done_testing;

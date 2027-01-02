@@ -1,5 +1,6 @@
 # caravan cpanm, the cpanm alias: each cpanm form it keeps runs the main CLI's command
-# (caravan lib install, or caravan install for --installdeps .), checked by what it installed.
+# (caravan lib install, or caravan lib installdeps for --installdeps .), checked by what it
+# installed.
 # PERL_CPANM_OPT and targets on stdin go through the same translation; any other option
 # is refused, exit 2, naming the main-CLI form. caravan run as `cpanm` (a symlink) is the
 # alias too.
@@ -134,26 +135,35 @@ subtest 'file: URLs' => sub {
 subtest '--installdeps .' => sub {
     my $app = cli(clean => 1);
     $app->run("cpanm", "--installdeps", ".");
-    is $app->exit_code, 2, "without a cpanfile";
-    like $app->stderr, qr/^caravan cpanm: --installdeps needs a cpanfile; write one listing the dependencies, then run caravan install$/m;
+    is $app->exit_code, 2, "without a cpanfile, Makefile.PL or Build.PL";
+    like $app->stderr, qr/^error: \. has no cpanfile, Makefile\.PL or Build\.PL$/m;
 
     $app->write_cpanfile("requires 'Caravan::AcThree';\n");
     $app->run("cpanm", "-n", "-L", "local", @only, "--installdeps", ".");
     is $app->exit_code, 0 or diag $app->stderr;
-    like $app->dir->child("cpanfile.snapshot")->slurp, qr/^  Caravan-AcThree-0\.03$/m, "caravan install: the snapshot";
-    is installed_version($app->dir->child("local"), "Caravan-AcThree"), "0.03", "-L local: --local copies into local/";
+    is installed_version($app->dir->child("local"), "Caravan-AcThree"), "0.03", "-L local: into local/";
+    ok !$app->dir->child("cpanfile.snapshot")->exists, "caravan lib installdeps: no snapshot";
+    $app->run("cpanm", "-n", "-L", "elsewhere", @only, "--installdeps", ".");
+    is $app->exit_code, 0, "-L DIR" or diag $app->stderr;
+    is installed_version($app->dir->child("elsewhere"), "Caravan-AcThree"), "0.03", "into DIR";
 
-    # --installdeps . runs no tests, with or without -n (and -f is taken)
+    # a Makefile.PL and no cpanfile: what MYMETA requires
+    my $mm = cli(clean => 1);
+    $mm->write_file("Makefile.PL", "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'My::App', VERSION => '1', PREREQ_PM => { 'Caravan::AcThree' => 0 });\n");
+    $mm->run("cpanm", "-n", "-L", "local", @only, "--installdeps", ".");
+    is $mm->exit_code, 0 or diag $mm->stderr;
+    is installed_version($mm->dir->child("local"), "Caravan-AcThree"), "0.03", "Makefile.PL's requirement";
+
+    # the dependencies' tests run unless -n, as for modules; -f installs anyway
     $app->write_cpanfile("requires 'Caravan::AcFlunks', url => 'file://$flunks';\n");
-    for my $opts ([], ["-n"], ["-f"]) {
+    $app->run("cpanm", "-L", "tested", "--installdeps", ".");
+    is $app->exit_code, 1, "--installdeps: the tests run, and fail";
+    ok !installed_version($app->dir->child("tested"), "Caravan-AcFlunks"), "not installed";
+    for my $opts (["-n"], ["-f"]) {
         $app->run("cpanm", @$opts, "-L", "local", "--installdeps", ".");
-        is $app->exit_code, 0, "@$opts --installdeps: no tests" or diag $app->stderr;
-        is installed_version($app->dir->child("local"), "Caravan-AcFlunks"), "0.01", "the dist whose tests fail is installed";
+        is $app->exit_code, 0, "@$opts --installdeps" or diag $app->stderr;
+        is installed_version($app->dir->child("local"), "Caravan-AcFlunks"), "0.01", "@$opts: installed";
     }
-
-    $app->run("cpanm", "-n", "-L", "elsewhere", "--installdeps", ".");
-    is $app->exit_code, 2, "-L DIR other than local/";
-    like $app->stderr, qr/Use `caravan install --local`/;
 };
 
 subtest 'refused options' => sub {

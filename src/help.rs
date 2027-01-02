@@ -761,12 +761,12 @@ exit status are Caravan's.
   cpanm (no -v or -q)          -v: each dist's steps, as cpanm shows them (this and
                                the next row go with every command above)
   cpanm -q / -v                no -q: what's up to date and the summary / -vv
-  cpanm --installdeps .        caravan install (needs a cpanfile; -L local: --local;
-                               --with-develop, --cpanfile FILE). It runs no tests,
-                               with or without -n: caravan test-deps runs them
+  cpanm --installdeps .        caravan lib installdeps -t . (the cpanfile's requirements,
+                               else MYMETA's after Makefile.PL or Build.PL; -n, -f,
+                               -l DIR, -L DIR as above; --with-develop, --cpanfile FILE)
   --perl, -j, --cooldown, --cooldown-exempt, --dev, --pp, --with-feature,
   --with-all-features, --with-recommends, --with-suggests: caravan lib install's
-  (--with-recommends and --with-suggests don't go with --installdeps)
+  and caravan lib installdeps'
 
 Targets: modules, PAUSE paths (AUTHOR/Dist-1.0.tar.gz), paths, archive URLs and git URLs
 (URL.git@REF is git+URL#REF). A bare word is a module even when a file has its
@@ -785,11 +785,14 @@ Caravan's.
   cpm install Plack            caravan lib install -L local Plack
   cpm install -L DIR Plack     caravan lib install -L DIR Plack
   cpm install -g Plack         caravan lib install Plack (the perl's site library)
-  cpm install                  caravan install --local (needs a cpanfile)
-  --cpanfile FILE              caravan install --local --cpanfile FILE
-  -w N / --test / --mirror URL -j N / -t / -i URL (--test with modules only: for a
-                               cpanfile's, run caravan test-deps)
-  --with-test, --with-develop  caravan install --local's (without modules)
+  cpm install                  caravan lib installdeps -L local (the cpanfile's
+                               requirements, else MYMETA's after Makefile.PL or
+                               Build.PL; -L DIR and -g as above)
+  --cpanfile FILE              caravan lib installdeps --cpanfile FILE
+  -w N / --test / --mirror URL -j N / -t / -i URL
+  --with-develop               caravan lib installdeps --with-develop (without
+                               modules; --with-test is accepted: the test
+                               requirements are installed anyway)
   -v / --verbose               -v: each dist's steps
   --perl, --cooldown, --cooldown-exempt, --feature, --pp,
   --show-build-log-on-failure: caravan lib install's (--pp is --pure-perl,
@@ -1668,6 +1671,36 @@ pub(crate) const LIB_INSTALL_EXAMPLES: &str = "Examples:
   caravan lib install ./Foo-1.0.tar.gz ../fork  A local archive and a directory
   caravan lib install git+https://github.com/me/Foo.git#v1  A Git repository, at a tag";
 
+pub(crate) const LIB_INSTALLDEPS_LONG: &str = "Install a checkout's dependencies into a perl's site library or a local::lib, as cpanm --installdeps . does.
+
+Use it to work on a module from its repository: install what it needs, then run
+its tests with plain perl (prove -lr t, or prove -Ilocal/lib/perl5 -lr t after
+-L local). The checkout itself isn't built or installed, and Caravan writes no
+snapshot and no .caravan/ in it.
+
+If DIR (the current directory by default) has a cpanfile, or --cpanfile names
+one, Caravan installs its requirements. Otherwise Caravan installs the
+configure requirements from the checkout's META.json or META.yml (Module::Build
+for a Build.PL when there's no META), then runs Build.PL or Makefile.PL in DIR
+with that perl, and installs the requirements in the MYMETA.json it writes. If
+DIR has both, Build.PL runs. Makefile.PL can choose requirements for this
+machine and perl, so another machine may get others. It leaves Makefile (or
+Build) and MYMETA.* in DIR, as cpanm does.
+
+Caravan installs the build, test and runtime requirements, and the develop ones
+with --with-develop. --feature and --all-features choose the checkout's optional
+features. Where the modules go, and what counts as installed already, is as for
+caravan lib install: see caravan lib install --help.
+
+A Dist::Zilla checkout (dist.ini, with no Makefile.PL) has to be built first:
+run dzil build, then caravan lib installdeps in the directory it builds.";
+
+pub(crate) const LIB_INSTALLDEPS_EXAMPLES: &str = "Examples:
+  caravan lib installdeps                   This checkout's dependencies, into the PATH perl's site library
+  caravan lib installdeps -L local          Into ./local, with every non-core dependency
+  caravan lib installdeps --with-develop    The develop requirements too
+  caravan lib installdeps ../fork           Another checkout's";
+
 pub(crate) const LIB_LIST_LONG: &str = "List the distributions installed in a perl's site library or a local::lib.
 
 Only distributions installed there with a .packlist (the list of files an
@@ -1811,7 +1844,7 @@ mod tests {
         for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "prune", "remove", "run", "skill", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
             want.push(format!("caravan-{c}.1"));
         }
-        for (c, subs) in [("audit", &["ack", "fix"][..]), ("lib", &["info", "install", "list", "look", "uninstall"]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("skill", &["install", "show"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
+        for (c, subs) in [("audit", &["ack", "fix"][..]), ("lib", &["info", "install", "installdeps", "list", "look", "uninstall"]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("skill", &["install", "show"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
             want.extend(subs.iter().map(|s| format!("caravan-{c}-{s}.1")));
         }
         let (mut got, mut want) = (names.clone(), want);

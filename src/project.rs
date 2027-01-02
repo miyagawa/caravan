@@ -25,6 +25,22 @@ use std::sync::OnceLock;
 mod command;
 mod diff;
 mod exec;
+
+/// `caravan exec` with no project install: a local::lib in `local` that something else
+/// installed (`caravan lib installdeps -L local`, `caravan cpm install`, cpanm -L local, Carton)
+/// is usable without exec. The line that says so, if `local/lib/perl5` is there.
+pub(crate) fn local_lib_hint(local: &std::path::Path) -> Option<String> {
+    let lib = local.join("lib/perl5");
+    if !lib.is_dir() {
+        return None;
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let shown = match std::path::absolute(&lib).unwrap_or(lib).strip_prefix(&cwd) {
+        Ok(rel) => format!("./{}", rel.display()),
+        Err(_) => crate::event::tilde(&std::path::absolute(local.join("lib/perl5")).unwrap_or_default().display().to_string()),
+    };
+    Some(format!("Found {shown}. To use it without caravan exec, add it to PERL5LIB."))
+}
 mod explain;
 mod info;
 mod integrity;
