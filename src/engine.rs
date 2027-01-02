@@ -2262,6 +2262,11 @@ impl Engine {
         let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
         let job = &mut w.job;
         job.start(Step::Configure(b.target.clone()));
+        // `caravan lib installdeps`: where its requirements come from, and a script of the
+        // user's that runs in their checkout, said before it runs
+        if self.installdeps_root(w.depth) {
+            job.diag(&installdeps_source(&dir, &w.module, self.root_cpanfile(&dir, w.depth).as_deref()), true);
+        }
         let st = self.configure_this(job, &dist, &dir, &b.meta, w.depth);
         if !st.configured_ok {
             job.record_failure(&format!("Configuring {}", b.target));
@@ -3064,6 +3069,21 @@ pub fn satisfy_version(version: &str, want: &str) -> bool {
     match Requirement::parse(want) {
         Ok(r) => r.accepts_str(if version.is_empty() { "0" } else { version }),
         Err(_) => false,
+    }
+}
+
+/// `caravan lib installdeps`: the line that names where a directory's requirements come
+/// from: its cpanfile (or the one named), else the Build.PL or Makefile.PL run in it
+fn installdeps_source(dir: &Path, shown: &str, cpanfile: Option<&Path>) -> String {
+    let scripts: Vec<&str> = ["Build.PL", "Makefile.PL"].into_iter().filter(|f| dir.join(f).is_file()).collect();
+    match cpanfile {
+        Some(cf) => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let cf = cf.strip_prefix(&cwd).map(|p| p.display().to_string()).unwrap_or_else(|_| crate::event::tilde(&cf.display().to_string()));
+            let not_run = if scripts.is_empty() { String::new() } else { format!(" ({} isn't run)", scripts.join(" and ")) };
+            format!("Reading the requirements from {cf}{not_run}\n")
+        }
+        None => format!("Running {} in {shown} to read its requirements\n", scripts.first().copied().unwrap_or("Makefile.PL")),
     }
 }
 

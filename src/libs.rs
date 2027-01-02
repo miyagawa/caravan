@@ -458,7 +458,7 @@ fn installdeps_target(dir: &str, cpanfile: Option<&str>) -> Result<(crate::engin
     let shown = dir;
     let dir = match crate::target::parse_lib(dir)? {
         crate::target::Target::Source(crate::target::Source::Dir(d)) => d,
-        crate::target::Target::Module { .. } => return Err(format!("{shown} isn't a path: caravan lib installdeps takes a directory, so write it as ./{shown}")),
+        crate::target::Target::Module { .. } => return Err(format!("{shown} isn't a path: caravan lib installdeps takes a directory, so write it as a path, such as ./{shown} or a full path")),
         _ => return Err(format!("{shown} isn't a directory: caravan lib installdeps takes a checkout's directory, written as a path")),
     };
     let cpanfile = match cpanfile {

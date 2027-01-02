@@ -58,6 +58,7 @@ subtest 'a Makefile.PL' => sub {
     $app->write_file("Makefile.PL", $makefile_pl);
     $app->run("lib", "installdeps", "-L", "local", @pan);
     is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/^Running Makefile\.PL in \. to read its requirements$/m, "says it runs Makefile.PL";
     my $local = $app->dir->child("local");
     is installed_version($local, "Caravan-IdRun"), "0.01", "the runtime requirement";
     is installed_version($local, "Caravan-IdTest"), "0.01", "the test requirement";
@@ -70,6 +71,9 @@ subtest 'a Makefile.PL' => sub {
     is $app->exit_code, 0 or diag $app->stderr;
     is installed_version($local, "Caravan-IdDev"), "0.01", "--with-develop";
 
+    $app->run("lib", "installdeps", "-L", "local", "--with-develop", "-q", @pan);
+    is $app->exit_code, 0 or diag $app->stderr;
+    is $app->stderr, "", "-q: nothing";
     $app->run("lib", "installdeps", "-L", "local", "--with-develop", @pan);
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->stderr, qr/^The dependencies of \. are up to date in \S+local$/m, "again: up to date";
@@ -100,6 +104,7 @@ PL
     $app->run("lib", "installdeps", "-L", "local", @pan);
     is $app->exit_code, 0 or diag $app->stderr;
     my $local = $app->dir->child("local");
+    like $app->stderr, qr/^Running Build\.PL in \. to read its requirements$/m, "says it runs Build.PL";
     is installed_version($local, "Caravan-IdConf"), "0.01", "the configure requirement, which Build.PL loaded";
     is installed_version($local, "Caravan-IdRun"), "0.01", "MYMETA's requirement";
 };
@@ -111,6 +116,7 @@ subtest 'a cpanfile' => sub {
     $app->run("lib", "installdeps", "-L", "local", @pan);
     is $app->exit_code, 0 or diag $app->stderr;
     my $local = $app->dir->child("local");
+    like $app->stderr, qr/^Reading the requirements from cpanfile \(Makefile\.PL isn't run\)$/m, "says it reads the cpanfile";
     is installed_version($local, "Caravan-IdRun"), "0.01", "the cpanfile's, not Makefile.PL's";
     is installed_version($local, "Caravan-IdTest"), "0.01", "its test requirement";
     ok !installed_version($local, "Caravan-IdDev"), "not its develop one";
@@ -120,6 +126,7 @@ subtest 'a cpanfile' => sub {
     $app->write_file("other.cpanfile", "requires 'Caravan::IdOther';\n");
     $app->run("lib", "installdeps", "-L", "other", "--cpanfile", "other.cpanfile", @pan);
     is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/^Reading the requirements from other\.cpanfile \(Makefile\.PL isn't run\)$/m;
     is installed_version($app->dir->child("other"), "Caravan-IdOther"), "0.01", "--cpanfile FILE";
     ok !installed_version($app->dir->child("other"), "Caravan-IdRun"), "instead of the checkout's";
 };
@@ -180,7 +187,7 @@ subtest 'refused' => sub {
     $app->write_file("app/Makefile.PL", $makefile_pl);
     $app->run("lib", "installdeps", "-L", "local", "app");
     is $app->exit_code, 2, "a bare word";
-    like $app->stderr, qr/^error: app isn't a path: caravan lib installdeps takes a directory, so write it as \.\/app$/m;
+    like $app->stderr, qr/^error: app isn't a path: caravan lib installdeps takes a directory, so write it as a path, such as \.\/app or a full path$/m;
     $app->run("lib", "installdeps", "-L", "local", "./app", "--cpanfile", "nope");
     like $app->stderr, qr/^error: --cpanfile nope: there's no such file$/m, "--cpanfile that isn't there";
     ok !$app->dir->child("local")->exists, "nothing installed";

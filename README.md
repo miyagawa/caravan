@@ -276,6 +276,7 @@ If you're working on someone else's module, you can install its dependencies the
 ```console
 $ git clone https://github.com/jmcnamara/excel-writer-xlsx && cd excel-writer-xlsx
 $ caravan cpanm -nL local --installdeps .
+Running Makefile.PL in . to read its requirements
 Installed 1 dist into …/excel-writer-xlsx/local (perl 5.34.1)
 To use …/excel-writer-xlsx/local in your shell:
   export PERL5LIB="…/excel-writer-xlsx/local/lib/perl5${PERL5LIB:+:$PERL5LIB}"
