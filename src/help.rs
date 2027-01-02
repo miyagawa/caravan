@@ -564,7 +564,7 @@ pub(crate) fn reference_json() -> serde_json::Value {
         subs.sort_by_key(|s| s.get_display_order());
         let subcommands: Vec<serde_json::Value> = subs.iter().map(|s| json!({"name": s.get_name(), "about": text(s.get_about()), "page": has_page(s).then(|| format!("{name}-{}", s.get_name())), "aliases": s.get_visible_aliases().collect::<Vec<_>>()})).collect();
         // as the man page splits it: an after-help that starts "Examples:" is the examples
-        let after = c.get_after_long_help().map(|a| a.to_string());
+        let after = c.get_after_long_help().map(|a| without_pointer(&a.to_string()));
         let examples = after.as_deref().and_then(|a| a.strip_prefix("Examples:\n"));
         let notes = after.as_deref().filter(|a| !a.starts_with("Examples:\n"));
         commands.push(json!({
@@ -655,7 +655,7 @@ pub(crate) fn man_page(path: &[&str]) -> String {
         }
     }
     if let Some(after) = c.get_after_long_help() {
-        let after = after.to_string();
+        let after = without_pointer(&after.to_string());
         match after.strip_prefix("Examples:\n") {
             Some(ex) => {
                 roff.control("SH", ["EXAMPLES"]);
@@ -896,18 +896,24 @@ pub(crate) const CARAVAN_EXAMPLES: &str = "Examples:
 
 Coding agent? Run caravan skill, unless its skill is already loaded.";
 
+/// caravan --help's examples without the line for coding agents, which the man page and the
+/// website leave out: it's for an agent that runs caravan --help
+fn without_pointer(after: &str) -> String {
+    after.strip_suffix(&format!("\n\n{AGENT_POINTER}")).unwrap_or(after).to_string()
+}
+
 /// The last line of caravan -h, as of caravan --help
 pub(crate) const AGENT_POINTER: &str = "Coding agent? Run caravan skill, unless its skill is already loaded.";
 
-pub(crate) const SKILL_LONG: &str = "Print the skill file that tells coding agents how to use caravan.
+pub(crate) const SKILL_LONG: &str = "Print the skill file that tells coding agents how to use Caravan.
 
 A skill is a SKILL.md file that Claude Code, Codex and other coding agents read
 to learn a tool: when to use it, its rules and its common commands. caravan
 skill prints Caravan's, for the version you run, with the list of its commands.
 
 caravan skill install puts a short SKILL.md where the agents look for skills,
-~/.claude/skills/caravan and ~/.agents/skills/caravan, so they load it when a
-task needs Caravan. That file tells the agent to run caravan skill for the
+~/.claude/skills/caravan and ~/.agents/skills/caravan, so they can load it when
+a task needs Caravan. That file tells the agent to run caravan skill for the
 rest, so when you update Caravan, the agents get the new version's skill
 without installing it again.";
 
@@ -918,19 +924,22 @@ pub(crate) const SKILL_EXAMPLES: &str = "Examples:
 
 pub(crate) const SKILL_INSTALL_LONG: &str = "Point Claude Code, Codex and other coding agents at Caravan's skill.
 
-caravan skill install writes a short SKILL.md into ~/.claude/skills/caravan,
-for Claude Code (into $CLAUDE_CONFIG_DIR/skills/caravan when it's set), and
-into ~/.agents/skills/caravan, for Codex and the other agents that read
-~/.agents/skills. The file tells the agent to run caravan skill and follow what
-it prints, so it stays right when you update Caravan.
+caravan skill install writes a short SKILL.md into ~/.claude/skills/caravan for
+Claude Code, and into ~/.agents/skills/caravan for Codex and the other agents
+that read ~/.agents/skills. If you set CLAUDE_CONFIG_DIR, Caravan writes Claude
+Code's under $CLAUDE_CONFIG_DIR/skills/caravan instead. The file tells the
+agent to run caravan skill and follow what it prints, so it stays right when
+you update Caravan.
 
-With --project, it writes them into .claude/skills/caravan and
-.agents/skills/caravan in the project's directory instead, for everyone who
-works on the project. Commit them if you want your team's agents to use them.
+If you pass --project, Caravan writes them into .claude/skills/caravan and
+.agents/skills/caravan next to the project's cpanfile instead, for everyone
+who works on the project. Commit them if you want your team's agents to use
+them. An agent finds them when it works in that directory.
 
 If a caravan skill is already there and caravan skill install didn't write it,
-it stops and changes nothing, unless you pass --force. Running it again
-updates the files it wrote.";
+Caravan stops and changes nothing, unless you pass --force. When one of them is
+a symbolic link, Caravan writes the file it points to. When you run caravan
+skill install again, Caravan updates the files it wrote.";
 
 pub(crate) const SKILL_INSTALL_EXAMPLES: &str = "Examples:
   caravan skill install
@@ -1770,6 +1779,16 @@ mod tests {
         let settings: Vec<&str> = json["settings"].as_array().unwrap().iter().map(|s| s["page"].as_str().unwrap()).collect();
         assert_eq!(settings, ["caravan-env", "caravan-toml"]);
         assert!(json["settings"][0]["entries"].as_array().unwrap().iter().any(|e| e[0] == "CARAVAN_HOME"));
+    }
+
+    #[test]
+    fn agents_are_pointed_at_the_skill_in_help_only() {
+        // caravan -h shows AGENT_POINTER, and --help's copy must say the same
+        assert!(super::CARAVAN_EXAMPLES.ends_with(&format!("\n\n{}", super::AGENT_POINTER)));
+        assert!(super::render(&[], false).trim_end().ends_with(super::AGENT_POINTER));
+        assert!(super::render(&[], true).trim_end().ends_with(super::AGENT_POINTER));
+        assert!(!super::man_page(&[]).contains("Coding agent"));
+        assert!(!super::reference_json().to_string().contains("Coding agent"));
     }
 
     #[test]

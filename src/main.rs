@@ -276,7 +276,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Print the skill file that tells coding agents how to use caravan
+    /// Print the skill file that tells coding agents how to use Caravan
     #[command(long_about = help::SKILL_LONG, after_long_help = help::SKILL_EXAMPLES)]
     Skill {
         #[command(subcommand)]

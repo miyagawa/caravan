@@ -1,48 +1,56 @@
 ---
 name: caravan
-description: Install CPAN modules, manage Perl projects (cpanfile, cpanfile.snapshot) and perl versions with Caravan, and run Perl scripts and tests with a project's modules. Use when a directory has a cpanfile, cpanfile.snapshot or caravan.toml, or when asked to add a CPAN module, run a Perl script or test suite, or install a perl or a CPAN command.
+description: Manage Perl projects (cpanfile, cpanfile.snapshot, caravan.toml) and install CPAN modules, CPAN commands and perls with Caravan, and run Perl scripts and Perl tests with a project's modules. Replaces cpanm, Carton, Carmel and cpm.
 ---
 
 # Caravan
 
 Caravan ({version}) installs CPAN modules and manages Perl projects and perl versions. One
-`caravan` binary does what cpanm, Carton, Carmel, cpm and plenv do.
+`caravan` binary handles the common jobs of cpanm, Carton, Carmel, cpm and plenv.
 
-This text comes from the installed `caravan`, so it matches that version. `caravan help COMMAND`
-prints any command's options in full.
+This text comes from the installed `caravan`, so it matches that version. `caravan COMMAND --help`
+prints a command's options in full.
 
 ## Is this a Caravan project?
 
 A project is a directory with a `cpanfile`. Caravan records the exact versions in
-`cpanfile.snapshot`, and each archive's checksum in `cpanfile.snapshot.sha256`. It may also have
-`caravan.toml` (settings) and `.perl-version` (the perl to use). Carton and Carmel write the same
-snapshot, so if a project has a `cpanfile.snapshot`, Caravan can install it too.
+`cpanfile.snapshot`, and the checksums of the CPAN archives in `cpanfile.snapshot.sha256`. It may
+also have `caravan.toml` (settings) and `.perl-version` (the perl to use). Carton and Carmel write
+the same snapshot, so if a project has a `cpanfile.snapshot`, Caravan can install it too.
 
 Caravan looks for the `cpanfile` in the current directory and its parents, up to the Git root.
+If `--cpanfile FILE` or `CARAVAN_CPANFILE` names one, Caravan uses that instead: check before you
+change requirements.
 
 ## Rules
 
 - Change requirements with `caravan add` and `caravan remove`. If you edit the `cpanfile` by
   hand, run `caravan install` after. Never edit `cpanfile.snapshot` or
   `cpanfile.snapshot.sha256` by hand.
-- Run code with `caravan run` or `caravan exec --`. Don't set `PERL5LIB`, and don't point perl
-  at `local/lib/perl5` yourself.
-- Don't run `caravan look` or `caravan lib look`: they open an interactive shell. To find a
-  module's build directory, run `caravan info --path MODULE`.
+- Run code with `caravan exec --` or `caravan run`. Don't set `PERL5LIB`, and don't point perl
+  at `local/lib/perl5` yourself. `caravan exec` never installs anything or changes a file. In a
+  project, `caravan run` first installs the project if it has changed, which can update
+  `cpanfile.snapshot`.
+- Don't run `caravan look` or `caravan lib look`: they open an interactive shell. In a project,
+  `caravan info --path MODULE` prints the build directory of a module. Don't change files there:
+  other projects share those builds.
 - Don't install into a perl's own library unless the user asks. Without `-l` or `-L`,
   `caravan lib install` installs into the site library of the perl it runs with (the perl on
-  PATH, unless `--perl` or `CARAVAN_PERL` names another). For one script, use
-  `caravan run --with`. For a command on PATH, use `caravan tool install`.
-- In CI and in checks, use `caravan install --frozen`. If the snapshot doesn't meet the
-  `cpanfile`, it fails and leaves the snapshot as it is.
-- Progress goes to stderr, and the output you asked for goes to stdout. The commands that
-  install (install, add, remove, update, prune, test-deps, run, lib install) take `-q` to print
-  only errors. `caravan info`, `caravan lib info` and `caravan audit` take
-  `--json`.
+  PATH, unless `--perl` or `CARAVAN_PERL` names another). Outside a project, use
+  `caravan run --with` for one script. For a command on PATH, use `caravan tool install`.
+- If the project commits `cpanfile.snapshot`, use `caravan install --frozen` in CI and in
+  checks. It fails if the snapshot doesn't meet the `cpanfile`, and never changes the snapshot.
+  Some CPAN module repositories don't commit a snapshot: then use `caravan install`.
+- Progress goes to stderr. The commands that install (install, add, remove, update, prune,
+  test-deps, run, lib install) take `-q` to leave out the progress. `caravan info`,
+  `caravan lib info` and `caravan audit` take `--json`. `caravan list --outdated` and
+  `caravan audit` exit with status 1 when they find something.
+- On a terminal, `caravan help COMMAND` opens the man page if it's installed. Run
+  `caravan COMMAND --help` instead.
 - If a build fails, the error names the distribution's build log. Read it before you try
   again.
-- On Windows, `caravan tool install` and `caravan perl install` aren't supported yet. Use the
-  perl on PATH (such as Strawberry Perl) with a project or `caravan lib install`.
+- On Windows, support isn't finished. Caravan can't download a perl or install a tool there:
+  use the perl on PATH (such as Strawberry Perl) with a project or `caravan lib install`.
 
 ## Common tasks
 
@@ -102,11 +110,17 @@ List and install perls:
 ```sh
 caravan perl list
 caravan perl install 5.44
+```
+
+Pin the project to a perl (this changes `.perl-version`):
+
+```sh
 caravan perl pin 5.44
 ```
 
-Commit `cpanfile`, `cpanfile.snapshot` and `cpanfile.snapshot.sha256` together, and
-`.perl-version` if there is one. `local/` and `.caravan/` stay out of Git.
+If the project commits its snapshot, commit `cpanfile`, `cpanfile.snapshot` and
+`cpanfile.snapshot.sha256` together, and `.perl-version` and `caravan.toml` if they're there.
+`local/` and `.caravan/` stay out of Git.
 
 ## Commands
 
@@ -114,7 +128,7 @@ Commit `cpanfile`, `cpanfile.snapshot` and `cpanfile.snapshot.sha256` together, 
 
 ## More
 
-- `caravan help COMMAND`: a command's options and examples.
-- `caravan help env` and `caravan help toml`: the settings (`CARAVAN_` variables and
-  `caravan.toml`).
+- `caravan COMMAND --help`: a command's options and examples.
+- `caravan help env | cat` and `caravan help toml | cat`: the settings (`CARAVAN_` variables
+  and `caravan.toml`), as text.
 - https://caravan.cpanmin.us/commands/: the same reference on the web.

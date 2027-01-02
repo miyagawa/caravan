@@ -63,6 +63,48 @@ is $files[0]->slurp, "my own\n", "and leaves it";
 $app->run_ok("skill", "install", "--force");
 like $files[0]->slurp, qr/^caravan skill$/m, "--force replaces it";
 
+# an older pointer caravan wrote is updated, without --force
+my $marker = "<!-- Written by caravan skill install. Run it again to update this file. -->";
+$_->spew("---\nname: caravan\n---\n\n$marker\n\nold\n") for @files;
+$app->run_ok("skill", "install");
+like $app->stderr, qr/^Updated the skill for Claude Code: /m, "updates an older pointer";
+like $_->slurp, qr/^caravan skill$/m, "$_ is the new one" for @files;
+
+# a directory it can't write to leaves both files as they were
+SKIP: {
+    skip "root writes anywhere", 3 if $> == 0;
+    skip "no directory modes on Windows", 3 if $^O eq 'MSWin32';
+    $_->spew("---\nname: caravan\n---\n\n$marker\n\nold\n") for @files;
+    chmod 0555, $files[1]->parent or die;
+    $app->run_fails("skill", "install");
+    chmod 0755, $files[1]->parent;
+    like $app->stderr, qr/^error: can't write the skill: /m, "says it can't write";
+    like $_->slurp, qr/^old$/m, "$_ is as it was" for @files;
+}
+
+# a symbolic link, as from a dotfiles repository, is written through; one that names
+# nothing is a skill caravan didn't write
+SKIP: {
+    skip "no symlinks on Windows", 5 if $^O eq 'MSWin32';
+    my $dotfiles = $app->dir->child("dotfiles");
+    $dotfiles->mkpath;
+    my $real = $dotfiles->child("SKILL.md");
+    $real->spew("$marker\nold\n");
+    $files[0]->remove;
+    symlink "$real", "$files[0]" or die "symlink: $!";
+    $app->run_ok("skill", "install");
+    ok -l $files[0], "the link stays";
+    like $real->slurp, qr/^caravan skill$/m, "and the file it names is the new pointer";
+    $real->remove;
+    $app->run_fails("skill", "install");
+    like $app->stderr, qr/didn't write: to replace it, pass --force/, "a link that names nothing stops it";
+    ok !-e $real, "and it writes nothing there";
+    $app->run_ok("skill", "install", "--force");
+    like $real->slurp, qr/^caravan skill$/m, "--force writes the file the link names";
+    $files[0]->remove;
+    $app->run_ok("skill", "install");
+}
+
 # --project: into the project's directory
 $app->run_fails("skill", "install", "--project");
 like $app->stderr, qr/^error: no cpanfile here/m, "--project needs a project";

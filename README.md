@@ -317,7 +317,7 @@ Each command links to its page in the [command reference](https://caravan.cpanmi
 
 **Coding agents**
 
-- [`caravan skill`](https://caravan.cpanmin.us/commands/skill): Print the skill file that tells Claude Code, Codex and other coding agents how to use Caravan. `caravan skill install` makes them load it.
+- [`caravan skill`](https://caravan.cpanmin.us/commands/skill): Print the skill file that tells Claude Code, Codex, and other coding agents how to use Caravan. `caravan skill install` puts a short skill where they look for skills.
 
 **Settings**
 
@@ -395,7 +395,9 @@ Name the modules with `--with`, like `caravan run --with Text::Table::Tiny repor
 
 #### How do I use Caravan with a coding agent?
 
-Run `caravan skill install`. Caravan puts a short skill in `~/.claude/skills/caravan` for Claude Code and in `~/.agents/skills/caravan` for Codex and other agents that read `~/.agents/skills`. When a task needs Caravan, the agent runs `caravan skill`, which prints the rules and commands for the Caravan you have installed, so the skill stays current when you update Caravan. To set it up for one project and commit it, run `caravan skill install --project`. For an agent that doesn't read skills, tell it to run `caravan skill`.
+Run `caravan skill install`. Caravan puts a short skill in `~/.claude/skills/caravan` for Claude Code, and in `~/.agents/skills/caravan` for Codex and other agents that read `~/.agents/skills`. If you set `CLAUDE_CONFIG_DIR`, Caravan writes Claude Code's skill under that directory. When a task needs Caravan, the agent runs `caravan skill`, which prints the rules and commands for the Caravan you have installed, so the skill stays current when you update Caravan. If the agent doesn't pick the skill on its own, ask for it by name: `/caravan` in Claude Code, or `$caravan` in Codex.
+
+To set it up for one project, run `caravan skill install --project` and commit the files it writes. If your agent doesn't read skills, tell it to run `caravan skill`.
 
 #### Can my team keep using Carton, Carmel or cpm?
 
