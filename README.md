@@ -249,7 +249,7 @@ $ caravan run -e 'print "$^V\n"'
 v5.42.3
 ```
 
-relocatable-perl has builds for macOS and for glibc Linux (amd64 and arm64). On musl Linux, such as Alpine, Caravan doesn't download a perl: install one with `apk add perl`, or start from an official `perl:*-alpine` image, and Caravan uses the perl on `PATH`.
+relocatable-perl has builds for macOS and for glibc Linux (amd64 and arm64). On musl Linux, such as Alpine, Caravan doesn't download a perl: install one with `apk add perl`, and Caravan uses the perl on `PATH`. If the project pins a version in `.perl-version`, also set `CARAVAN_PERL=system`.
 
 In this example, Caravan picked plenv's 5.42.3 for `caravan perl pin 5.42`, because it is the newest 5.42 installed. plenv reads the same `.perl-version` file. If plenv doesn't have that version, use `caravan run` or `caravan exec`, or install it with `plenv install`. See [`caravan perl`](https://caravan.cpanmin.us/commands/perl).
 

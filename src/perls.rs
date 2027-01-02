@@ -259,6 +259,10 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
             return perl_at(spec).map(Some);
         }
     }
+    // no prebuilt perl for this system (musl Linux, Windows): say so, not `caravan perl install`
+    if let Err(e) = platform_asset() {
+        bail!("perl {spec} isn't installed, and {e:#}{}", system_perl_fix());
+    }
     if !AUTO_INSTALL.load(Ordering::Relaxed) || !download {
         bail!("perl {spec} isn't installed: run `caravan perl install {spec}`");
     }
@@ -268,9 +272,6 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
     // --cached is offline
     if !crate::sources::allowed(crate::sources::Service::GitHub) {
         bail!("perl {spec} isn't installed, and {}: run `caravan perl install {spec}` first", crate::sources::current().why());
-    }
-    if let Err(e) = platform_asset() {
-        bail!("perl {spec} isn't installed, and {e:#}{}", path_perl_hint().map(|h| format!("\n  To fix: {h}")).unwrap_or_default());
     }
     eprintln!("perl {spec} isn't installed; installing it");
     match install(spec, false) {
@@ -298,6 +299,13 @@ fn path_perl_hint() -> Option<String> {
     let p = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))?;
     let perl = crate::perl::Perl::detect_cached(&p).ok()?;
     Some(format!("set CARAVAN_PERL=system to use the perl on PATH ({}, {})", crate::perl::dotted(&perl.version), p.display()))
+}
+
+/// What to do when no perl can be downloaded for this system: use the perl on PATH, which a
+/// pin or a --perl version would otherwise pass over
+fn system_perl_fix() -> String {
+    let with = path_perl_hint().map_or_else(|| "install perl with the system's package manager, then set CARAVAN_PERL=system".to_string(), |h| h.replacen("set CARAVAN_PERL=system", "set CARAVAN_PERL=system (or pass --perl system)", 1));
+    format!("\n  To fix: {with}")
 }
 
 /// relocatable-perl has no build of the version asked for; `nearest`: its newest build of
@@ -344,6 +352,9 @@ pub fn check_pin(ctx: Option<&Ctx>) -> Result<()> {
         None => "the perl CARAVAN_PERL names".to_string(),
     };
     if !v.contains('/') && parse_version(&v).is_some() {
+        if let Err(e) = platform_asset() {
+            bail!("{named} ({v}) isn't installed, and {e:#}{}", system_perl_fix());
+        }
         bail!("{named} ({v}) isn't installed: run `caravan install` or `caravan perl install {v}`");
     }
     // one line: exec and run print an error without its causes
@@ -1218,6 +1229,24 @@ mod tests {
         b
     }
 
+    fn elf32_be(interp: &str) -> Vec<u8> {
+        let mut b = vec![0u8; 52];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 1; // 32-bit
+        b[5] = 2; // big-endian
+        b[28..32].copy_from_slice(&52u32.to_be_bytes()); // e_phoff
+        b[42..44].copy_from_slice(&32u16.to_be_bytes()); // e_phentsize
+        b[44..46].copy_from_slice(&1u16.to_be_bytes()); // e_phnum
+        let s = format!("{interp}\0");
+        let mut ph = vec![0u8; 32];
+        ph[..4].copy_from_slice(&3u32.to_be_bytes());
+        ph[4..8].copy_from_slice(&84u32.to_be_bytes()); // p_offset
+        ph[16..20].copy_from_slice(&(s.len() as u32).to_be_bytes()); // p_filesz
+        b.extend(ph);
+        b.extend(s.bytes());
+        b
+    }
+
     #[test]
     fn libc_detection() {
         let base = std::env::temp_dir().join(format!("caravan-perls-libc-{}", std::process::id()));
@@ -1248,6 +1277,11 @@ mod tests {
         // a static /bin/sh: the loaders decide
         assert_eq!(libc_under(&root("static-musl", Some(elf64(None)), &["lib/ld-musl-x86_64.so.1"])), Libc::Musl);
         assert_eq!(libc_under(&root("static-both", Some(elf64(None)), &["lib/ld-musl-x86_64.so.1", "lib64/ld-linux-x86-64.so.2"])), Libc::Unknown);
+        // 32-bit big-endian (e.g. mips), and a truncated file
+        assert_eq!(elf_interpreter(&root("be32", Some(elf32_be("/lib/ld-musl-mips.so.1")), &[]).join("bin/sh")).as_deref(), Some("/lib/ld-musl-mips.so.1"));
+        let mut cut = elf64(Some("/lib/ld-musl-x86_64.so.1"));
+        cut.truncate(100);
+        assert_eq!(elf_interpreter(&root("truncated", Some(cut), &[]).join("bin/sh")), None);
         // not ELF, or nothing there
         assert_eq!(libc_under(&root("script", Some(b"#!/bin/busybox\n".to_vec()), &[])), Libc::Unknown);
         assert_eq!(libc_under(&root("empty", None, &[])), Libc::Unknown);
