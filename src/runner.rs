@@ -365,7 +365,7 @@ pub fn take_last_failure() -> Option<String> {
 }
 
 /// The command and output tail of the last step on this thread that succeeded, if any: a
-/// configure step that exits 0 yet declines to configure (the CPAN "N/A" convention) failed
+/// configure step that exits 0 yet writes no build script (the CPAN Testers "N/A" convention) failed
 /// all the same
 pub fn take_last_output() -> Option<String> {
     LAST_OUTPUT.with(|l| l.borrow_mut().take())

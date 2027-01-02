@@ -2253,7 +2253,7 @@ impl Engine {
         w.job.start(Step::Configure(b.target.clone()));
         let ok = crate::static_install::write_mymeta(&dir);
         w.job.ok(if ok { "OK" } else { "N/A" });
-        b.state = ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None, declined: None };
+        b.state = ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None, na: None };
         self.build_deps(w)
     }
 
@@ -2275,7 +2275,7 @@ impl Engine {
             if self.installdeps_root(w.depth) {
                 if st.cpanfile.is_none() {
                     let log = self.log.current_path();
-                    let msg = match &st.declined {
+                    let msg = match &st.na {
                         Some(d) => d.message(&b.target, " Its requirements aren't known.", &log),
                         None => format!("Configuring {} failed, so its requirements aren't known. See {} for details.", b.target, log.display()),
                     };
@@ -2371,7 +2371,7 @@ impl Engine {
                     }
                 }
             }
-            // a configure script that failed or declined is reported as such when the build
+            // a configure script that failed or said N/A is reported as such when the build
             // doesn't start
             None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases, b.skip_configure || !(b.state.configured && !b.state.configured_ok)) {
                 Ok(d) => d,
@@ -2508,7 +2508,7 @@ impl Engine {
                 // dependency's is marked in the plan
                 if depth == 0 {
                     let log = self.log.current_path();
-                    let msg = match &b.state.declined {
+                    let msg = match &b.state.na {
                         Some(d) => d.message(&b.distname, " Its plan is only what its META says.", &log),
                         None => format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, log.display()),
                     };
@@ -2607,7 +2607,7 @@ impl Engine {
             self.make_build(job, dir, meta)
                 && self.test(job, dir, meta, vec![self.make.clone(), "test".into()], distname)
         } else {
-            if let Some(d) = b.state.declined.as_ref().filter(|_| !b.state.configured_ok) {
+            if let Some(d) = b.state.na.as_ref().filter(|_| !b.state.configured_ok) {
                 job.fail(&d.message(distname, "", &self.log.current_path()), true);
                 return None;
             }
@@ -2961,11 +2961,11 @@ pub(super) struct ConfigureState {
     use_module_build: bool,
     cpanfile: Option<CpanFile>,
     /// the configure script exited 0 without writing a build script (N/A)
-    declined: Option<Declined>,
+    na: Option<NotApplicable>,
 }
 
-/// A configure script that declined to configure on this system
-pub(super) struct Declined {
+/// A configure script that said the dist doesn't support this system (the CPAN Testers N/A)
+pub(super) struct NotApplicable {
     /// Makefile.PL or Build.PL
     script: &'static str,
     /// the last non-empty lines of its output, which say why
@@ -2974,13 +2974,13 @@ pub(super) struct Declined {
     tail: String,
 }
 
-impl Declined {
-    /// "Foo-1.0 declined to configure on this system: its Makefile.PL exited without writing a
+impl NotApplicable {
+    /// "Foo-1.0 doesn't support this system (N/A): its Makefile.PL exited without writing a
     /// Makefile.", `then`, the script's last lines (which say why) and the log
     fn message(&self, distname: &str, then: &str, log: &Path) -> String {
         let wrote = if self.script == "Build.PL" { "Build script" } else { "Makefile" };
         let said: String = self.said.iter().map(|l| format!("\n  | {l}")).collect();
-        format!("{distname} declined to configure on this system: its {} exited without writing a {wrote}.{then}{said}\n  See {} for details.", self.script, log.display())
+        format!("{distname} doesn't support this system (N/A): its {} exited without writing a {wrote}.{then}{said}\n  See {} for details.", self.script, log.display())
     }
 }
 
