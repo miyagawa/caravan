@@ -249,6 +249,15 @@ impl Engine {
             }
             st.configured = true;
         }
+        // a tail is a failure's only if the configure failed: a Build.PL that failed or
+        // declined before a Makefile.PL that worked isn't one
+        match &mut st.declined {
+            Some(d) if !st.configured_ok && !d.tail.is_empty() => runner::set_last_failure(std::mem::take(&mut d.tail)),
+            _ if st.configured_ok => {
+                runner::take_last_failure();
+            }
+            _ => {}
+        }
         st
     }
 
@@ -722,15 +731,12 @@ fn installer_running_env() -> [(String, String); 2] {
 
 /// `script` exited 0 but wrote no build script: by the CPAN "N/A" convention, the dist
 /// declined to configure on this system (a C library it needs is missing, say). Its output's
-/// tail is kept as a failed step's is, and its last lines say why. Returns false.
+/// tail is kept for the failed step, and its last lines say why. Returns false.
 fn declined(st: &mut ConfigureState, script: &'static str) -> bool {
     let tail = runner::take_last_output().unwrap_or_default();
     let mut said: Vec<String> = tail.lines().skip(1).map(str::trim_end).filter(|l| !l.trim().is_empty()).map(String::from).collect();
     said.drain(..said.len().saturating_sub(DECLINED_LINES));
-    st.declined = Some(Declined { script, said });
-    if !tail.is_empty() {
-        runner::set_last_failure(tail);
-    }
+    st.declined = Some(Declined { script, said, tail });
     false
 }
 

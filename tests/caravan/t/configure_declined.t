@@ -27,6 +27,7 @@ sub dist {
 my $na    = dist("Caravan-NA", { "Makefile.PL" => $declines });
 my $needs = dist("Caravan-NeedsNA", undef, ["Caravan::NA"]);
 my $nab   = dist("Caravan-NABuild", { "Build.PL" => $declines, "META.json" => '{"name":"Caravan-NABuild","version":"0.01","meta-spec":{"version":2},"prereqs":{}}' });
+my $fallback = dist("Caravan-NAFallback", { "Build.PL" => $declines, "Makefile.PL" => "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'Caravan::NAFallback', VERSION => '0.01', NO_MYMETA => 1);\n", "META.json" => '{"name":"Caravan-NAFallback","version":"0.01","meta-spec":{"version":2},"prereqs":{}}' });
 my $dies  = dist("Caravan-Dies", { "Makefile.PL" => "print qq{Cannot find -lbar\\n};\nexit 1;\n" });
 
 subtest 'Makefile.PL declines' => sub {
@@ -51,6 +52,18 @@ subtest 'Build.PL declines' => sub {
     isnt $app->exit_code, 0;
     like $app->stderr, qr/^! Caravan-NABuild-0\.01 declined to configure on this system: its Build\.PL exited without writing a Build script\.\n  \| Checking for libfoo\.\.\.\n  \| Cannot find -lfoo\n  \| NA: this distribution needs libfoo$/m or diag $app->stderr;
     unlike $app->stderr, qr/toolchain is too old/;
+};
+
+subtest 'Build.PL declines, then Makefile.PL works' => sub {
+    my $app = cli(clean => 1);
+    # with a dist that fails, so the run lists its failed steps
+    $app->write_cpanfile("requires 'Caravan::NAFallback', url => 'file://$fallback';\nrequires 'Caravan::Dies', url => 'file://$dies';\n");
+    $app->run("install");
+    isnt $app->exit_code, 0;
+    # it wrote no MYMETA: the toolchain warning, with no failure tail from the Build.PL
+    like $app->stderr, qr/^! Caravan-NAFallback-0\.01: No MYMETA file is found after configure/m;
+    unlike $app->stderr, qr/NAFallback.*declined|NAFallback.*The end of its build log|Cannot find -lfoo/, "the Build.PL that declined isn't a failure" or diag $app->stderr;
+    like $app->stderr, qr/^Configuring Caravan-Dies-0\.01 failed\. The end of its build log:/m, "the failure that is one" or diag $app->stderr;
 };
 
 subtest 'a script that fails: no toolchain guess either' => sub {

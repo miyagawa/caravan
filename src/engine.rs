@@ -2371,8 +2371,9 @@ impl Engine {
                     }
                 }
             }
-            // a configure that failed or declined is reported as such when the build doesn't start
-            None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases, !(b.state.configured && !b.state.configured_ok)) {
+            // a configure script that failed or declined is reported as such when the build
+            // doesn't start
+            None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases, b.skip_configure || !(b.state.configured && !b.state.configured_ok)) {
                 Ok(d) => d,
                 Err(e) => {
                     job.fail(&format!("{}: {e}", dist.distvname), true);
@@ -2969,6 +2970,8 @@ pub(super) struct Declined {
     script: &'static str,
     /// the last non-empty lines of its output, which say why
     said: Vec<String>,
+    /// the command and its output's tail, for the failed step
+    tail: String,
 }
 
 impl Declined {
